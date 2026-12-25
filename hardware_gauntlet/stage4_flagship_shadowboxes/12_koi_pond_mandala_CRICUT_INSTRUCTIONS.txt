@@ -1,0 +1,35 @@
+CARDSTOCK STUDIO - CRICUT JOY XTRA BUNDLE (aes_12_japanese_koi_pond_e9c1be)
+Mode: shadowbox_framed | Size: 152.40 x 152.40 mm
+Layers: 9 | Mats: 9 | Pen Layers: 0
+Est. Cut Time: 10.6 min | Est. Material Cost: $2.52
+QA Certification: 10/10 PASS
+
+RECOMMENDED MATERIALS:
+- Cardstock: 65-80 lb (176-216 gsm) solid-core matte cardstock
+- Mat: Cricut Joy Xtra LightGrip Mat (8.5 x 11 in) + Fine-Point Blade
+- Adhesive: 0.8 mm double-sided foam tape (2.5-3.0 mm strips & 4.0 mm mini foam squares) + precision tacky glue (for FLAT_GLUE layers)
+- Included Guides: preview_25d.png (front view), assembly_blueprint.png (back-side foam map), 3d_explorer.html
+
+CRICUT DESIGN SPACE IMPORT (4 STEPS):
+1. Upload cricut_joy_xtra.svg to Cricut Design Space (auto-sized 1:1 mm for Joy Xtra).
+2. Select the imported design and click Ungroup (all layers are Basic Cut).
+3. Confirm every layer is set to Basic Cut on its assigned cardstock color.
+   Pen Layers Detected: none (all layers are Basic Cut).
+4. Click Make It -> On Mat -> 8.5 x 11 in LightGrip Mat.
+
+PHYSICAL ASSEMBLY ERGONOMICS:
+- Alignment Pins: Thread two 1.8 mm toothpicks/dowels through the corner registration pinholes across all layers while stacking.
+- Foam Blueprint Orientation: assembly_blueprint.png shows the BACK side of each layer MIRRORED HORIZONTALLY (flip each cutout left-to-right face-down). CYAN = human-sized foam strips & 4 mm square pads (exact dimensions listed below); FLAT GLUE layers glue flush onto their listed host.
+- Foam Spacer Block (L02): Use a ~2.4 mm thick craft-foam strip (or 3x stacked 0.8 mm foam-tape squares) along the marked back zones so L02 sits level above adjacent foreground layers.
+- Foam Spacer Block (L06): Use a ~1.6 mm thick craft-foam strip (or 2x stacked 0.8 mm foam-tape squares) along the marked back zones so L06 sits level above adjacent foreground layers.
+
+LAYER ASSEMBLY STACK (BACK TO FRONT):
+  L00: Deep Ocean Blue (#154360) - BASE_SHEET
+  L01: Ocean Teal (#227C88) - FOAM_TAPE [Mount on L00] | Strips: 3.0x46.4mm, 3.0x45.4mm | Pads: 6x 4.0x4.0mm
+  L02: Meadow Green (#4F9A49) - FOAM_TAPE (3x0.8mm spacer) [Mount on L00] | Strips: 3.0x51mm, 3.0x41.8mm, 3.0x34.2mm, 3.0x31.4mm, 3.0x33.6mm, 3.0x21.8mm, 3.0x24.8mm, 3.0x22.6mm
+  L03: Warm Ivory (#F6F1E3) - FLAT_GLUE [Mount on L00]
+  L04: Tangerine (#EB7A2D) - FLAT_GLUE [Mount on L00]
+  L05: Dusty Rose (#D99499) - FLAT_GLUE [Mount on L02]
+  L06: Oatmeal Cream (#DDD0B8) - FOAM_TAPE (2x0.8mm spacer) [Mount on L02] | Strips: 3.0x51.6mm, 3.0x26.8mm, 3.0x34.8mm, 3.0x32.2mm, 3.0x38.4mm, 3.0x22.2mm, 3.0x18.4mm, 3.0x17.4mm
+  L07: Slate Navy (#28374E) - FOAM_TAPE [Mount on L06] | Strips: 3.0x52.4mm, 3.0x50.2mm, 3.0x35.6mm, 3.0x33mm, 3.0x38.4mm, 3.0x23mm, 3.0x25.8mm, 3.0x25.2mm
+  L08: Cream Parchment (#EFE3C8) - FOAM_TAPE [Mount on L07] | Strips: 3.0x50.2mm, 3.0x25.4mm, 3.0x31mm, 3.0x27.2mm, 3.0x22.6mm, 3.0x20mm, 3.0x26.8mm, 3.0x20.2mm

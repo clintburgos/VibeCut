@@ -1,0 +1,46 @@
+# Environment, secrets, keys, and cookies
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*cookies*.json
+*cookies*.txt
+*credentials*.json
+*service_account*.json
+
+# Python & Node environments / caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+node_modules/
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# Runtime project outputs & tournament runs
+projects/
+research_tournament/results*/
+
+# Generated archives, masks, logs, backups, and visual diffs
+*.zip
+*.npz
+*.log
+*.pre_vm_backup.svg
+qa/ui_goldens/*.diff.png
+
+# Proprietary third-party Cricut Design Space WASM/JS/catalog assets
+# (Keep repo-authored audit scripts such as qa/wasm/audit_joy_xtra.mjs tracked)
+*.wasm
+qa/wasm/CriCanvas.wasm
+qa/wasm/cricanvas_test_bundle.mjs
+qa/wasm/found_MachineFamilies.json

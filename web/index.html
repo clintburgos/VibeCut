@@ -1,0 +1,878 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Cardstock Studio — Paper-Craft Atelier &amp; Cricut Joy Xtra Assistant</title>
+  <script>
+    (function () {
+      try {
+        var pref = localStorage.getItem("cardstock_theme") || "system";
+        if (pref === "dark" || pref === "light") {
+          document.documentElement.dataset.theme = pref;
+        } else {
+          delete document.documentElement.dataset.theme;
+        }
+      } catch (_e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="styles.css?v=20261224d" />
+</head>
+<body>
+  <div class="atelier-shell">
+    <!-- Top Studio Atelier Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <span class="swatch-stack swatch-1"></span>
+          <span class="swatch-stack swatch-2"></span>
+          <span class="swatch-stack swatch-3"></span>
+        </div>
+        <div class="brand-text">
+          <h1>Cardstock Studio</h1>
+          <p class="brand-subtitle">Paper-Craft Creative Partner &bull; Cricut Joy Xtra</p>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <span id="active-session-pill" class="session-pill" title="New Craft Session">
+          <span id="active-session-pill-text" class="session-pill-text">New Craft Session</span>
+        </span>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="new-craft-btn" type="button" class="btn btn-ghost btn-sm" title="Start a fresh design conversation">
+          + New Craft
+        </button>
+        <button id="toggle-projects-btn" type="button" class="btn btn-secondary btn-sm" aria-expanded="false">
+          Saved Crafts <span id="projects-count-badge" class="count-badge">0</span>
+        </button>
+        <button id="toggle-controls-btn" type="button" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="studio-controls-drawer">
+          Controls <span id="revealed-controls-count" class="count-badge hidden">0</span>
+        </button>
+        <button id="theme-toggle-btn" type="button" class="btn btn-ghost btn-sm theme-toggle-btn" aria-label="Toggle color theme" title="Color theme: System (Auto)">
+          <span id="theme-toggle-icon" class="theme-toggle-icon" aria-hidden="true"></span>
+          <span id="theme-toggle-label">Auto</span>
+        </button>
+        <span id="server-status-pill" class="status-pill status-pill--muted" title="Studio backend connection">
+          <span class="status-dot"></span>
+          <span id="server-status-text">Connecting&hellip;</span>
+        </span>
+      </div>
+    </header>
+
+    <!-- Collapsible Sticky Saved Crafts Drawer -->
+    <section id="saved-projects-strip" class="saved-projects-strip hidden" aria-label="Saved Crafts">
+      <div class="saved-projects-header">
+        <div class="saved-projects-title-group">
+          <h2>Saved Crafts</h2>
+          <input
+            id="saved-projects-filter"
+            type="search"
+            class="saved-projects-filter"
+            placeholder="Filter crafts by title or prompt&hellip;"
+            aria-label="Filter saved crafts"
+          />
+        </div>
+        <div class="saved-projects-actions">
+          <button id="refresh-projects-btn" type="button" class="btn btn-ghost btn-xs">Refresh</button>
+          <button id="close-projects-btn" type="button" class="btn btn-ghost btn-xs">Close</button>
+        </div>
+      </div>
+      <div id="saved-projects-list" class="saved-projects-list">
+        <p class="empty-hint">No saved crafts yet. Describe your first piece below.</p>
+      </div>
+    </section>
+
+    <!-- Main Studio Surface (Blank-Canvas Entry -> Emergent Sidebar + Chat + Light Table) -->
+    <main class="atelier-main atelier-main--minimal" id="atelier-main">
+      <!-- Emergent Studio Sidebar (progressive control disclosure) -->
+      <div id="controls-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+      <aside id="studio-controls-drawer" class="controls-drawer emergent-sidebar hidden" aria-label="Studio Controls" aria-hidden="true">
+        <div class="controls-drawer-header">
+          <div>
+            <h2>Craft Controls</h2>
+            <p id="sidebar-controls-subtitle" class="field-hint">Revealed as we shape your brief.</p>
+          </div>
+          <button id="close-controls-btn" type="button" class="btn btn-ghost btn-xs">Hide</button>
+        </div>
+
+        <div class="controls-drawer-body">
+          <form id="generate-form" class="studio-form" novalidate>
+            <!-- Emergent Declarative Controls (revealed progressively via revealedControls or Show All) -->
+            <section class="drawer-card emergent-control-card hidden" data-control-key="size">
+              <div class="field">
+                <label for="size-select" class="field-label">Physical Size</label>
+                <select id="size-select" name="size_preset">
+                  <option value="5x7" selected>5&times;7&Prime; (127&times;178 mm)</option>
+                  <option value="6in">6&times;6&Prime; (152&times;152 mm)</option>
+                  <option value="8x8">8&times;8&Prime; (203&times;203 mm)</option>
+                  <option value="4in">4&Prime; (102&times;102 mm)</option>
+                </select>
+              </div>
+            </section>
+
+            <section class="drawer-card emergent-control-card hidden" data-control-key="mode">
+              <div class="field">
+                <label for="mode-select" class="field-label">Craft Mode</label>
+                <select id="mode-select" name="mode">
+                  <option value="shadowbox_framed" selected>Framed Shadow Box</option>
+                  <option value="photo_shadowbox">Photo Shadow Box</option>
+                  <option value="led_lightbox">LED Backlit Lightbox</option>
+                  <option value="diecut_cake_topper">Die-Cut Cake Topper</option>
+                  <option value="diecut_ornament">Die-Cut Ornament</option>
+                </select>
+              </div>
+            </section>
+
+            <section class="drawer-card emergent-control-card hidden" data-control-key="frame_shape">
+              <div class="field" id="frame-field">
+                <label for="frame-select" class="field-label">Frame Aperture</label>
+                <select id="frame-select" name="frame_shape">
+                  <option value="arch" selected>Arch</option>
+                  <option value="oval">Oval / Circle</option>
+                  <option value="scalloped">Scalloped</option>
+                  <option value="none">Frameless</option>
+                </select>
+              </div>
+            </section>
+
+            <section class="drawer-card emergent-control-card hidden" data-control-key="filigree_style">
+              <div class="field" id="filigree-field">
+                <label for="filigree-select" class="field-label">Corner Filigree</label>
+                <select id="filigree-select" name="filigree_style">
+                  <option value="none" selected>Clean (None)</option>
+                  <option value="botanical">Botanical</option>
+                  <option value="mandala">Mandala Lace</option>
+                  <option value="art_deco">Art Deco</option>
+                </select>
+              </div>
+            </section>
+
+            <section class="drawer-card emergent-control-card hidden" data-control-key="layer_count">
+              <div class="field">
+                <div class="slider-header">
+                  <label for="layers-slider" class="field-label">Cardstock Layers</label>
+                  <span id="layers-value" class="slider-badge">10 layers</span>
+                </div>
+                <input id="layers-slider" name="max_layers" type="range" min="6" max="14" step="1" value="10" />
+              </div>
+            </section>
+
+            <section class="drawer-card emergent-control-card hidden" id="custom-palette-section" data-control-key="palette">
+              <div class="drawer-card-header">
+                <span class="field-label">Cardstock Palette</span>
+                <span id="palette-locked-pill" class="palette-lock-pill hidden" title="Strict Color Lock — zero unowned swatches">Strict Color Lock</span>
+                <button id="clear-custom-palette-btn" type="button" class="btn btn-ghost btn-xs hidden">Clear</button>
+              </div>
+              <div class="field" id="pack-field">
+                <select id="pack-select" name="pack_theme" aria-label="Cardstock Color Pack">
+                  <option value="Custom_72_Swatch" selected>Full 72-Swatch Cardstock Library</option>
+                  <option value="Autumn_Terracotta">Autumn Terracotta (5-Sheet Pack)</option>
+                  <option value="Coastal_Breeze">Coastal Breeze (5-Sheet Pack)</option>
+                  <option value="Pastel_Nursery">Pastel Nursery (5-Sheet Pack)</option>
+                  <option value="Midnight_Gold">Midnight Gold (5-Sheet Pack)</option>
+                </select>
+              </div>
+              <div id="custom-palette-chips" class="custom-palette-chips"></div>
+              <p id="custom-palette-hint" class="field-hint">Optional: lock 2&ndash;14 exact swatches from the 72-color library.</p>
+              <div class="custom-hex-row">
+                <input id="custom-hex-picker" type="color" value="#C8232C" aria-label="Pick hex color" />
+                <input id="custom-hex-input" type="text" value="#C8232C" maxlength="7" placeholder="#C8232C" aria-label="Custom hex color" />
+                <button id="add-custom-hex-btn" type="button" class="btn btn-secondary btn-xs">Add</button>
+                <button id="toggle-swatch-picker-btn" type="button" class="btn btn-ghost btn-xs" aria-expanded="false">
+                  72 Swatches
+                </button>
+              </div>
+              <div id="swatch-picker-drawer" class="swatch-picker-drawer hidden">
+                <input id="swatch-search-input" type="search" placeholder="Search 72 cardstock swatches (e.g., Crimson, Pine)&hellip;" />
+                <div id="swatch-catalog-grid" class="swatch-catalog-grid"></div>
+              </div>
+            </section>
+
+            <section class="drawer-card emergent-control-card hidden" id="banner-text-field" data-control-key="custom_text">
+              <div class="field">
+                <label for="banner-text-input" class="field-label">Single-Piece Stencil Plaque</label>
+                <input id="banner-text-input" name="custom_text" type="text" maxlength="40" placeholder="e.g., MERRY CHRISTMAS" />
+              </div>
+            </section>
+
+            <section class="drawer-card emergent-control-card hidden" data-control-key="enable_pen_accents">
+              <label class="toggle-row" for="enable-pen-accents-toggle">
+                <input id="enable-pen-accents-toggle" name="enable_pen_accents" type="checkbox" />
+                <span><strong>Joy Pen Accents (Opt-In)</strong> &mdash; 0.40 mm Fine-Point Pen lines</span>
+              </label>
+            </section>
+
+            <section class="drawer-card emergent-control-card hidden" id="sheet-topology-field" data-control-key="allow_multipiece_applique">
+              <span class="field-label">Sheet Topology</span>
+              <div id="sheet-topology-group" class="segmented-group segmented-group--two" role="radiogroup" aria-label="Sheet Topology">
+                <button type="button" class="segmented-btn active" role="radio" aria-checked="true" data-allow-multipiece="false">1-Piece Sheets</button>
+                <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-allow-multipiece="true">Multi-Piece Appliqu&eacute;</button>
+              </div>
+            </section>
+
+            <section class="drawer-card emergent-control-card hidden" id="adaptation-latitude-field" data-control-key="adaptation_fidelity">
+              <div class="controls-grid">
+                <div class="field field-span-2">
+                  <span class="field-label">Adaptation Fidelity</span>
+                  <div id="adaptation-latitude-group" class="segmented-group" role="radiogroup" aria-label="Adaptation Latitude">
+                    <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-adaptation-latitude="faithful">Faithful</button>
+                    <button type="button" class="segmented-btn active" role="radio" aria-checked="true" data-adaptation-latitude="balanced">Balanced</button>
+                    <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-adaptation-latitude="bold">Bold</button>
+                  </div>
+                </div>
+                <div class="field field-span-2">
+                  <label for="converter-select" class="field-label">Converter Engine</label>
+                  <select id="converter-select" name="converter_id">
+                    <option value="semantic_adaptation" selected>semantic_adaptation &mdash; Semantic Paper Plan</option>
+                    <option value="v8_peel_hardened">v8_peel_hardened &mdash; Peel-Hardened Classic</option>
+                  </select>
+                </div>
+              </div>
+            </section>
+
+            <!-- Power-User Controls (shown only when "Show all controls" is toggled on) -->
+            <div id="sidebar-advanced-section" class="sidebar-advanced-section hidden">
+              <section class="drawer-card">
+                <div class="drawer-card-header">
+                  <label for="prompt-input" class="section-label">Craft Brief Prompt</label>
+                  <button id="optimize-prompt-btn" type="button" class="btn btn-outline-accent btn-xs">
+                    Optimize &amp; Copy
+                  </button>
+                </div>
+                <textarea
+                  id="prompt-input"
+                  name="prompt"
+                  rows="3"
+                  placeholder="Describe your layered cardstock craft&hellip;"
+                  required
+                ></textarea>
+                <div id="optimized-prompt-box" class="optimized-prompt-box hidden">
+                  <div class="optimized-prompt-header">
+                    <span class="field-hint">Cardstock-Native Prompt (copied)</span>
+                    <button id="close-optimized-btn" type="button" class="btn btn-ghost btn-xs">Hide</button>
+                  </div>
+                  <textarea id="optimized-prompt-text" rows="3" readonly aria-label="Optimized cardstock prompt"></textarea>
+                </div>
+              </section>
+
+              <section class="drawer-card">
+                <div class="section-label">Artwork Source &amp; API Key</div>
+                <div class="segmented-tabs" role="tablist" aria-label="Image Source">
+                  <button type="button" class="seg-tab active" role="tab" aria-selected="true" data-source-tab="gallery">
+                    Starter Gallery
+                  </button>
+                  <button type="button" class="seg-tab" role="tab" aria-selected="false" data-source-tab="upload">
+                    Upload Art
+                  </button>
+                  <button type="button" class="seg-tab" role="tab" aria-selected="false" data-source-tab="gemini">
+                    Gemini Key
+                  </button>
+                </div>
+
+                <div id="source-tab-gallery" class="source-tab-panel active" role="tabpanel">
+                  <div id="samples-grid" class="samples-grid">
+                    <p class="empty-hint">Loading starter gallery&hellip;</p>
+                  </div>
+                </div>
+
+                <div id="source-tab-upload" class="source-tab-panel hidden" role="tabpanel">
+                  <input id="file-input" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" tabindex="-1" class="sr-only" />
+                  <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop artwork image or click to browse">
+                    <div id="dropzone-placeholder" class="dropzone-placeholder">
+                      <p><strong>Drop artwork here</strong> or click to browse</p>
+                      <span class="field-hint">PNG, JPG, or WebP</span>
+                    </div>
+                  </div>
+                  <div id="upload-preview-wrap" class="upload-preview-wrap hidden">
+                    <img id="upload-preview-img" alt="Uploaded artwork preview" />
+                    <div class="upload-preview-meta">
+                      <span id="upload-filename" class="upload-filename"></span>
+                      <button id="clear-upload-btn" type="button" class="btn btn-ghost btn-xs">Remove</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="source-tab-gemini" class="source-tab-panel hidden" role="tabpanel">
+                  <label for="gemini-key-input" class="field-label">Gemini API Key (optional override)</label>
+                  <input id="gemini-key-input" name="api_key" type="password" autocomplete="off" placeholder="AIza... (or server env key)" />
+                  <p id="gemini-key-hint" class="field-hint">Uses server GEMINI_API_KEY / GOOGLE_API_KEY automatically when set.</p>
+                </div>
+              </section>
+
+              <section class="drawer-card">
+                <div class="section-label">Quality Council &amp; Build</div>
+                <div class="controls-grid">
+                  <div class="field field-span-2">
+                    <div class="slider-header">
+                      <label for="swarm-personas-slider" class="field-label">Swarm Critique Personas</label>
+                      <span id="swarm-personas-value" class="slider-badge">3 Personas</span>
+                    </div>
+                    <input id="swarm-personas-slider" name="swarm_personas" type="range" min="1" max="4" step="1" value="3" />
+                    <div id="swarm-persona-pills" class="swarm-persona-pills">
+                      <span class="swarm-persona-pill active" data-persona-level="1">1: Director</span>
+                      <span class="swarm-persona-pill active" data-persona-level="2">2: + Spirit</span>
+                      <span class="swarm-persona-pill active" data-persona-level="3">3: + Architect</span>
+                      <span class="swarm-persona-pill" data-persona-level="4">4: + Cricut</span>
+                    </div>
+                  </div>
+
+                  <div class="field field-span-2">
+                    <label class="toggle-row" for="medium-autonomy-toggle">
+                      <input id="medium-autonomy-toggle" name="medium_autonomy" type="checkbox" checked />
+                      <span><strong>Full Medium Autonomy</strong> &mdash; allow backed windows &amp; optimal layer count</span>
+                    </label>
+                  </div>
+
+                  <div class="field field-span-2">
+                    <label for="orchestration-rounds-select" class="field-label">Quality Loop Depth</label>
+                    <select id="orchestration-rounds-select" name="max_orchestration_rounds">
+                      <option value="1">1 &mdash; Fast Single Pass</option>
+                      <option value="2">2 &mdash; Quick Critique</option>
+                      <option value="3" selected>3 &mdash; Balanced Convergence</option>
+                      <option value="4">4 &mdash; Deep Quality Loop</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="drawer-submit-row">
+                  <button id="generate-btn" type="submit" class="btn btn-primary btn-sm">
+                    One-Shot Build Full Craft
+                  </button>
+                  <button id="reconvert-btn" type="button" class="btn btn-secondary btn-sm hidden">
+                    Re-convert Locked Source
+                  </button>
+                </div>
+              </section>
+
+              <section class="drawer-card" id="drawer-edit-card">
+                <div class="section-label">Direct Layer Edit &amp; Checkpoint Re-run</div>
+                <form id="edit-form" class="inline-edit-form" novalidate>
+                  <input id="edit-prompt-input" type="text" placeholder="e.g., Switch to oval frame with mandala lace" />
+                  <button id="apply-edit-btn" type="submit" class="btn btn-secondary btn-xs">Apply</button>
+                </form>
+                <p id="edit-feedback" class="field-hint"></p>
+                <div class="quick-pills" id="quick-edit-pills">
+                  <button type="button" class="quick-pill" data-modes="shadowbox_framed,photo_shadowbox,led_lightbox" data-skip-when="frame:oval" data-edit-prompt="Switch to an oval frame">Oval Frame</button>
+                  <button type="button" class="quick-pill" data-modes="shadowbox_framed,photo_shadowbox,led_lightbox" data-skip-when="frame:scalloped" data-edit-prompt="Switch to a scalloped frame">Scalloped Frame</button>
+                  <button type="button" class="quick-pill" data-modes="shadowbox_framed,photo_shadowbox" data-requires-frame="true" data-edit-prompt="Add 4-corner mandala lace">Mandala Lace</button>
+                  <button type="button" class="quick-pill" data-modes="shadowbox_framed,photo_shadowbox" data-requires-frame="true" data-edit-prompt="Add botanical vine filigree">Botanical Filigree</button>
+                  <button type="button" class="quick-pill" data-modes="shadowbox_framed,photo_shadowbox,diecut_cake_topper,diecut_ornament" data-skip-when="pack:Midnight_Gold" data-edit-prompt="Recolor with Midnight Gold pack">Midnight Gold</button>
+                  <button type="button" class="quick-pill" data-min-layers="9" data-edit-prompt="Simplify to 8 layers">Simplify to 8L</button>
+                </div>
+
+                <div class="resume-buttons-row" id="resume-triggers-row">
+                  <button type="button" class="btn btn-ghost btn-xs" data-resume-trigger="source">Re-adapt from Source</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-resume-trigger="adapted">Rebuild from Plan</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-resume-trigger="layers">Recompile Layers</button>
+                </div>
+                <div id="resume-drawer" class="resume-subpanel hidden">
+                  <div id="resume-notes-wrap">
+                    <label for="resume-iterative-notes" class="field-label">Direction Notes</label>
+                    <textarea id="resume-iterative-notes" rows="2" placeholder="Optional refinement notes&hellip;"></textarea>
+                  </div>
+                  <div class="resume-subpanel-actions">
+                    <button id="resume-cancel-btn" type="button" class="btn btn-ghost btn-xs">Cancel</button>
+                    <button id="resume-run-btn" type="button" class="btn btn-primary btn-xs">Run</button>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </form>
+        </div>
+
+        <div class="sidebar-footer">
+          <div id="sidebar-apply-bar" class="sidebar-apply-bar hidden" role="region" aria-label="Pending Control Changes">
+            <span id="sidebar-apply-summary" class="sidebar-apply-summary">1 pending change</span>
+            <div class="sidebar-apply-actions">
+              <button id="sidebar-reset-btn" type="button" class="btn btn-ghost btn-xs">Reset</button>
+              <button id="sidebar-apply-btn" type="button" class="btn btn-primary btn-xs">Apply Changes</button>
+            </div>
+          </div>
+          <button id="toggle-show-all-controls-btn" type="button" class="link-btn sidebar-show-all-link">
+            Show all controls
+          </button>
+        </div>
+      </aside>
+
+      <!-- Primary Pane: Conversational Creative Partner (centered on blank-canvas entry) -->
+      <section class="chat-pane" id="chat-pane" aria-label="Design Conversation">
+        <div class="chat-scroll" id="chat-scroll">
+          <!-- Calm Minimal Blank-Canvas Welcome -->
+          <div id="chat-welcome" class="chat-welcome">
+            <p class="welcome-eyebrow">Cardstock Atelier</p>
+            <h2 class="welcome-title">What shall we cut and layer today?</h2>
+            <p class="welcome-lead">
+              Describe a shadow box, holiday card, or ornament &mdash; or drop a reference image below.
+              Controls emerge only as we shape your design together.
+            </p>
+          </div>
+
+          <!-- Active Conversational Stream -->
+          <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+
+          <!-- Inline Working / Tool Activity Indicator -->
+          <div id="chat-tool-activity" class="tool-activity-card hidden" aria-live="polite">
+            <div class="tool-activity-top">
+              <span class="tool-spinner" aria-hidden="true"></span>
+              <div class="tool-activity-copy">
+                <strong id="tool-activity-label">Working in studio&hellip;</strong>
+                <span id="tool-activity-detail">Preparing cardstock procedure</span>
+              </div>
+              <span id="tool-activity-elapsed" class="tool-activity-elapsed">0s</span>
+              <button id="progress-cancel-btn" type="button" class="btn btn-ghost btn-xs">Cancel</button>
+            </div>
+            <div class="tool-progress-track">
+              <div id="tool-progress-fill" class="tool-progress-fill" style="width: 12%"></div>
+            </div>
+            <div id="tool-activity-physics" class="tool-physics-strip hidden"></div>
+          </div>
+        </div>
+
+        <!-- Conversational Composer (Centered hero on blank canvas; docked at bottom once active) -->
+        <div class="chat-composer-wrap" id="chat-composer-wrap">
+          <div id="chat-drop-hint" class="chat-drop-overlay hidden">
+            Drop an illustration or photo to bring it into the conversation
+          </div>
+          <div class="chat-brief-strip hidden" id="chat-brief-strip">
+            <span id="composer-brief-summary" class="composer-brief-summary">5&times;7&Prime; Card &middot; Arch Frame &middot; 10 layers &middot; Cut-Only</span>
+            <button id="composer-controls-link" type="button" class="link-btn">Show all controls</button>
+          </div>
+          <form id="chat-form" class="chat-composer" novalidate>
+            <input id="chat-file-input" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" class="sr-only" />
+            <button id="chat-upload-btn" type="button" class="composer-icon-btn" title="Attach or drop a reference image (PNG, JPG, WebP)" aria-label="Upload artwork">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/>
+              </svg>
+            </button>
+            <textarea
+              id="chat-input"
+              rows="2"
+              placeholder="Describe what your cardstock shadow box should depict..."
+              aria-label="Message Cardstock Studio assistant"
+            ></textarea>
+            <button id="chat-send-btn" type="submit" class="btn btn-primary composer-send-btn">
+              Send
+            </button>
+          </form>
+
+          <!-- Subtle Inspiration Chips (quietly tucked below composer on blank canvas) -->
+          <div id="starter-inspiration-row" class="starter-inspiration-row">
+            <div class="starter-chips-grid" id="starter-idea-chips">
+              <button
+                type="button"
+                class="idea-card"
+                data-idea-prompt="5x7 Christmas card shadow box with an arched frame, cozy glowing stone fireplace, crimson stockings hanging on the mantel, evergreen pine garland, and warm flickering candles"
+                data-idea-preset="5x7"
+                data-idea-frame="arch"
+                data-idea-palette="#1B432C,#C8232C,#F6F1E3,#D4962A,#4E2B18,#1B2A4A"
+              >
+                <strong>Christmas Eve Fireplace Card</strong>
+                <span>5&times;7&Prime; Arch</span>
+              </button>
+              <button
+                type="button"
+                class="idea-card"
+                data-idea-prompt="5x7 festive Christmas shadow box with a grand decorated pine tree, golden baubles, crimson poinsettias, wrapped gifts, and a classic wooden nutcracker"
+                data-idea-preset="5x7"
+                data-idea-frame="arch"
+                data-idea-palette="#6E1E29,#1B432C,#D4962A,#F6F1E3,#1B2A4A,#C8232C"
+              >
+                <strong>Nutcracker &amp; Poinsettia Tree</strong>
+                <span>5&times;7&Prime; Arch</span>
+              </button>
+              <button
+                type="button"
+                class="idea-card"
+                data-idea-prompt="6x6 square holiday shadow box with an oval frame featuring a bright crimson cardinal perched on snowy pine boughs framed by holly leaves, berries, and a velvet bow"
+                data-idea-preset="6in"
+                data-idea-frame="oval"
+                data-idea-palette="#1B2A4A,#C8232C,#1B432C,#F6F1E3,#86BEE0,#D4962A"
+              >
+                <strong>Winter Cardinal &amp; Holly Wreath</strong>
+                <span>6&times;6&Prime; Oval</span>
+              </button>
+              <button
+                type="button"
+                class="idea-card"
+                data-idea-prompt="5x7 winter shadow box with an arched frame of a cozy snow-covered log cabin with glowing golden windows tucked among pine trees under a starry aurora sky"
+                data-idea-preset="5x7"
+                data-idea-frame="arch"
+                data-idea-palette="#1B2A4A,#156B70,#7CC3C8,#F6F1E3,#8FAE8B,#D4962A"
+              >
+                <strong>Snowy Cabin Under Aurora</strong>
+                <span>5&times;7&Prime; Arch</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Pane: Contextual Live Visual Canvas / Light Table (reveals on mockup/build) -->
+      <section class="stage-pane hidden" id="stage-pane" aria-label="Live Visual Workbench">
+        <header class="stage-header">
+          <div class="stage-title-group">
+            <div class="stage-title-row">
+              <h2 id="project-id-label">Studio Light Table</h2>
+              <span id="project-version-badge" class="version-badge hidden">v1</span>
+              <span id="qa-certified-pill" class="qa-pill qa-pill--draft hidden">Draft</span>
+            </div>
+            <p id="stage-subtitle" class="stage-subtitle">Live cardstock preview &amp; physical inspection surface</p>
+          </div>
+
+          <div class="stage-tabs" role="tablist" aria-label="Workbench Views">
+            <button type="button" class="stage-tab active" role="tab" aria-selected="true" data-preview-tab="25d">
+              Visual
+            </button>
+            <button type="button" class="stage-tab" role="tab" aria-selected="false" data-preview-tab="3d" id="tab-btn-3d">
+              3D Stack
+            </button>
+            <button type="button" class="stage-tab" role="tab" aria-selected="false" data-preview-tab="bom" id="tab-btn-bom">
+              Layers &amp; Swatches
+            </button>
+            <button type="button" class="stage-tab" role="tab" aria-selected="false" data-preview-tab="blueprint" id="tab-btn-blueprint">
+              Foam Guide
+            </button>
+            <button type="button" class="stage-tab" role="tab" aria-selected="false" data-preview-tab="export" id="tab-btn-export">
+              Cricut Export
+            </button>
+          </div>
+        </header>
+
+        <!-- Severe Quality Blocker Banner (shown whenever severe_defects.length > 0) -->
+        <div id="severe-blocker-banner" class="severe-blocker-banner hidden" role="alert" aria-live="assertive">
+          <div class="severe-blocker-header">
+            <div class="severe-blocker-title-group">
+              <span class="severe-blocker-icon" aria-hidden="true">!</span>
+              <div class="severe-blocker-heading-wrap">
+                <div class="severe-blocker-heading-row">
+                  <strong class="severe-blocker-title">Severe Craft Defects &mdash; Blocked from Cut</strong>
+                  <span id="severe-blocker-count" class="severe-blocker-count">0</span>
+                </div>
+                <p class="severe-blocker-subtitle">Cricut Design Space send is disabled until hero geometry, typography, and visual recognition pass.</p>
+              </div>
+            </div>
+            <button id="btn-autofix-severe" type="button" class="btn btn-severe btn-sm">
+              Auto-Fix &amp; Re-stage
+            </button>
+          </div>
+          <ul id="severe-blocker-list" class="severe-blocker-list"></ul>
+        </div>
+
+        <!-- Guaranteed Hero Objects Checklist + Build CTA (shown during mockup/plan review) -->
+        <div id="stage-hero-objects-bar" class="stage-hero-objects-bar hidden">
+          <div class="hero-objects-info">
+            <span class="hero-objects-label">Guaranteed Hero Objects</span>
+            <div id="stage-hero-objects-list" class="hero-objects-list"></div>
+          </div>
+          <button id="stage-build-cut-btn" type="button" class="btn btn-primary btn-xs hidden">
+            Build Cricut Cut Files
+          </button>
+        </div>
+
+        <div class="stage-body">
+          <!-- TAB 1: Visual Stage (Light Table / Concept / Cardstock Plan / 2.5D Preview) -->
+          <div id="preview-panel-25d" class="stage-panel active" role="tabpanel">
+            <!-- Before any image exists: live tactile paper-spec light table -->
+            <div id="light-table-draft" class="light-table-draft">
+              <div class="paper-spec-stage">
+                <div id="live-frame-svg-wrap" class="live-frame-svg-wrap" aria-label="Live paper frame silhouette preview"></div>
+                <div class="paper-spec-meta">
+                  <div class="paper-spec-heading">Live Craft Spec</div>
+                  <p id="draft-prompt-preview" class="draft-prompt-preview">
+                    Describe your idea in the chat to see your shadow box dimensions, frame aperture, and cardstock swatches come to life.
+                  </p>
+                  <div id="draft-spec-pills" class="draft-spec-pills"></div>
+                  <div class="draft-swatch-fan-wrap">
+                    <span class="draft-swatch-fan-label">Active Paper Swatches</span>
+                    <div id="draft-swatch-fan" class="draft-swatch-fan"></div>
+                  </div>
+                  <div class="draft-quick-actions">
+                    <button id="draft-sketch-btn" type="button" class="btn btn-primary btn-sm">
+                      Sketch Concept Mockup
+                    </button>
+                    <button id="draft-build-btn" type="button" class="btn btn-secondary btn-sm">
+                      One-Shot Full Build
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Active Artwork / Mockup Canvas -->
+            <div id="visual-artifact-stage" class="visual-artifact-stage hidden">
+              <div class="artifact-stage-bar">
+                <div class="artifact-caption-group">
+                  <strong id="stage-artifact-title">2.5D Shadow Box Preview</strong>
+                  <span id="stage-artifact-caption" class="stage-artifact-caption">Rendered layered paper-cut elevation</span>
+                </div>
+                <div class="artifact-stage-controls">
+                  <button id="compare-split-btn" type="button" class="btn btn-ghost btn-xs hidden" aria-pressed="false">
+                    Side-by-Side
+                  </button>
+                  <a id="open-artifact-full-link" href="#" target="_blank" rel="noopener" class="btn btn-ghost btn-xs hidden">
+                    Full Res
+                  </a>
+                </div>
+              </div>
+
+              <!-- Single Image View -->
+              <div id="stage-single-wrap" class="stage-media-frame">
+                <img id="preview-25d-img" alt="Cardstock visual stage mockup" />
+              </div>
+
+              <!-- Side-by-Side Comparison View (Concept vs Flat Cardstock) -->
+              <div id="stage-compare-wrap" class="stage-compare-grid hidden">
+                <figure class="compare-figure">
+                  <img id="preview-source-img" alt="Concept artwork" />
+                  <figcaption>Concept Artwork</figcaption>
+                </figure>
+                <figure class="compare-figure">
+                  <img id="preview-adapted-img" alt="Flat cardstock translation" />
+                  <figcaption>Flat Cardstock Plan</figcaption>
+                </figure>
+              </div>
+
+              <!-- Director Notes / Adaptation Plan Strip (when viewing Adapted Plan) -->
+              <div id="stage-adaptation-notes" class="stage-adaptation-notes hidden">
+                <div class="adaptation-notes-head">
+                  <strong>Cardstock Translation Notes</strong>
+                  <span id="adaptation-purity-badge" class="meta-pill"></span>
+                </div>
+                <p id="adaptation-essence-text" class="adaptation-essence-text"></p>
+                <div id="adaptation-planned-swatches" class="adaptation-planned-swatches"></div>
+              </div>
+
+              <!-- Lightweight Artifact Flip Strip (jump to any artifact from conversation) -->
+              <div id="artifact-flip-strip" class="artifact-flip-strip" aria-label="Craft Artifacts"></div>
+            </div>
+          </div>
+
+          <!-- TAB 2: Interactive 3D Stack Explorer -->
+          <div id="preview-panel-3d" class="stage-panel hidden" role="tabpanel">
+            <div id="empty-3d-hint" class="stage-empty-notice">
+              <p><strong>3D Stack Explorer unlocks once cuttable layers are built.</strong></p>
+              <p class="field-hint">Ask the assistant to build the physical shadow box to inspect every layer with orbit, Z-explode, and smooth zoom.</p>
+            </div>
+            <div id="iframe-3d-wrap" class="iframe-frame hidden">
+              <iframe id="preview-3d-iframe" title="Interactive 3D Cardstock Stack Explorer"></iframe>
+            </div>
+          </div>
+
+          <!-- TAB 3: Layers, Swatch Swapper, BOM & 10-Point QA -->
+          <div id="preview-panel-bom" class="stage-panel hidden" role="tabpanel">
+            <div class="bom-scroll">
+              <div id="bom-metrics-strip" class="bom-metrics-grid">
+                <div class="bom-metric">
+                  <span class="bom-metric-label">Layers</span>
+                  <strong id="bom-layers">&mdash;</strong>
+                </div>
+                <div class="bom-metric">
+                  <span class="bom-metric-label">Cricut Mats</span>
+                  <strong id="bom-mats">&mdash;</strong>
+                </div>
+                <div class="bom-metric">
+                  <span class="bom-metric-label">Est. Cut Time</span>
+                  <strong id="bom-cut-time">&mdash;</strong>
+                </div>
+                <div class="bom-metric">
+                  <span class="bom-metric-label">SVG Size</span>
+                  <strong id="bom-svg-kb">&mdash;</strong>
+                </div>
+                <div class="bom-metric">
+                  <span class="bom-metric-label">Materials</span>
+                  <strong id="bom-cost">&mdash;</strong>
+                </div>
+                <div class="bom-metric">
+                  <span class="bom-metric-label">Joy Pen</span>
+                  <strong id="bom-pen-layers">Cut-Only</strong>
+                </div>
+              </div>
+
+              <section class="workbench-card">
+                <div class="workbench-card-header">
+                  <div>
+                    <h3>Cardstock Layers &amp; Swatch Swapper</h3>
+                    <p class="field-hint">Click any cardstock swatch to substitute a 72-library paper color before or after cutting.</p>
+                  </div>
+                  <button id="reset-all-layer-colors-btn" type="button" class="btn btn-ghost btn-xs hidden">
+                    Reset All Swatches
+                  </button>
+                </div>
+                <div id="swatches-list" class="swatches-list">
+                  <p class="empty-hint">Planned or built cardstock layers will appear here.</p>
+                </div>
+                <div id="layer-recolor-bar" class="layer-recolor-bar hidden">
+                  <span id="layer-recolor-summary" class="layer-recolor-summary">0 pending swaps</span>
+                  <div class="layer-recolor-actions">
+                    <button id="discard-layer-swaps-btn" type="button" class="btn btn-ghost btn-xs">Discard</button>
+                    <button id="recolor-reset-all-btn" type="button" class="btn btn-secondary btn-xs">Reset All</button>
+                    <button id="apply-layer-swaps-btn" type="button" class="btn btn-primary btn-xs">Apply Swatches</button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="workbench-card" id="qa-checks-section">
+                <div class="workbench-card-header">
+                  <div>
+                    <h3>10-Point Physical Manufacturing Certification</h3>
+                    <p id="wasm-status-text" class="field-hint">Verified via CriCanvas.wasm at 1:1 millimeter scale</p>
+                  </div>
+                </div>
+                <div id="qa-checks-grid" class="qa-checks-grid">
+                  <p class="empty-hint">Build cuttable layers to run 10-point physical QA certification.</p>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <!-- TAB 4: Foam-Tape Assembly Blueprint -->
+          <div id="preview-panel-blueprint" class="stage-panel hidden" role="tabpanel">
+            <div id="empty-blueprint-hint" class="stage-empty-notice">
+              <p><strong>Foam-Tape Assembly Blueprint appears once layers are compiled.</strong></p>
+              <p class="field-hint">Shows every perimeter foam strip (&ge; 3 mm), anti-spin pad, and flat-glued appliqu&eacute; placement map.</p>
+            </div>
+            <div id="blueprint-stage-wrap" class="visual-artifact-stage hidden">
+              <div class="artifact-stage-bar">
+                <div class="artifact-caption-group">
+                  <strong>Foam-Tape Assembly Blueprint</strong>
+                  <span class="stage-artifact-caption">Perimeter strips (&ge; 3 mm), anti-spin pads &amp; flat-glued appliqu&eacute; map</span>
+                </div>
+                <div class="artifact-stage-controls">
+                  <a id="open-blueprint-full-link" href="#" target="_blank" rel="noopener" class="btn btn-ghost btn-xs hidden">
+                    Full Res / Open Blueprint
+                  </a>
+                </div>
+              </div>
+              <div id="blueprint-media-wrap" class="stage-media-frame hidden">
+                <img id="preview-blueprint-img" alt="Foam-Tape Assembly Blueprint" />
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 5: Cricut Joy Xtra Export, Design Space Bridge & Swarm Trail -->
+          <div id="preview-panel-export" class="stage-panel hidden" role="tabpanel">
+            <div class="export-scroll">
+              <section class="workbench-card">
+                <div class="workbench-card-header">
+                  <div>
+                    <h3>Download Cut-Ready Bundle</h3>
+                    <p class="field-hint">1:1 millimeter SVG calibrated for Cricut Joy Xtra (max 208.1 &times; 271.6 mm).</p>
+                  </div>
+                </div>
+                <div class="export-links-row">
+                  <a id="download-zip-btn" href="#" class="btn btn-primary btn-sm disabled" aria-disabled="true">
+                    Download Bundle (ZIP)
+                  </a>
+                  <a id="download-svg-link" href="#" class="btn btn-secondary btn-sm disabled" aria-disabled="true">
+                    Cricut SVG Only
+                  </a>
+                  <a id="download-blueprint-link" href="#" class="btn btn-secondary btn-sm disabled" aria-disabled="true">
+                    Foam Blueprint PNG
+                  </a>
+                </div>
+                <p id="export-severe-warning" class="export-severe-warning hidden" role="alert"></p>
+                <details class="design-space-checklist">
+                  <summary>2-Step Cricut Design Space Import Guide (<span id="pen-layer-count">0</span> Pen Layers)</summary>
+                  <ol>
+                    <li>Upload <code>cricut_joy_xtra.svg</code> in Cricut Design Space and add it to Canvas (dimensions lock 1:1 automatically).</li>
+                    <li>Select <strong>Medium Cardstock (80 lb / 216 gsm)</strong> or <strong>Light Cardstock (65 lb)</strong>, verify mat layout, and press physical <strong>Go</strong> on your Joy Xtra when ready.</li>
+                  </ol>
+                </details>
+              </section>
+
+              <section id="cricut-export-card" class="workbench-card">
+                <div class="workbench-card-header">
+                  <div>
+                    <h3>Cricut Design Space Bridge (Dry-Run Safe)</h3>
+                    <p class="field-hint">Uploads SVG &amp; selects material on port 9222. Physical <strong>Go</strong> always requires your explicit click.</p>
+                  </div>
+                  <div class="cricut-status-controls">
+                    <span id="cricut-status-pill" class="status-pill status-pill--muted">
+                      <span class="status-dot"></span>
+                      <span id="cricut-status-text">Checking&hellip;</span>
+                    </span>
+                    <button id="cricut-refresh-status-btn" type="button" class="btn btn-ghost btn-xs">Refresh</button>
+                  </div>
+                </div>
+
+                <div class="cricut-actions-row">
+                  <button id="cricut-launch-bridge-btn" type="button" class="btn btn-secondary btn-sm">
+                    Launch Bridge Mode
+                  </button>
+                  <button id="cricut-export-local-btn" type="button" class="btn btn-secondary btn-sm" disabled>
+                    Reveal Local Folder
+                  </button>
+                  <button id="cricut-send-btn" type="button" class="btn btn-primary btn-sm" disabled>
+                    Send to Design Space (Dry-Run)
+                  </button>
+                  <button id="cricut-toggle-cut-panel-btn" type="button" class="btn btn-ghost btn-sm">
+                    Mat Controls
+                  </button>
+                </div>
+                <p id="cricut-feedback" class="field-hint"></p>
+
+                <div id="cricut-cut-panel" class="cricut-cut-panel hidden">
+                  <div class="cricut-cut-panel-head">
+                    <div>
+                      <strong>Live Mat &amp; Material Controls</strong>
+                      <span id="cricut-phase-badge" class="meta-pill">Idle</span>
+                      <span id="cricut-mat-readout" class="field-hint"></span>
+                    </div>
+                    <button id="cricut-close-cut-panel-btn" type="button" class="btn btn-ghost btn-xs">Hide</button>
+                  </div>
+                  <p id="cricut-tool-prompt" class="field-hint"></p>
+                  <div class="cricut-material-row">
+                    <button type="button" class="btn btn-secondary btn-xs cricut-mat-preset" data-cricut-material="Medium Cardstock">
+                      Medium Cardstock
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-xs cricut-mat-preset" data-cricut-material="Heavy Cardstock">
+                      Heavy Cardstock
+                    </button>
+                    <input id="cricut-custom-material-input" type="text" placeholder="Custom material&hellip;" />
+                    <button id="cricut-apply-material-btn" type="button" class="btn btn-secondary btn-xs">Select</button>
+                  </div>
+                  <div class="cricut-mat-actions">
+                    <button id="cricut-action-go-btn" type="button" class="btn btn-danger-outline btn-xs" disabled>
+                      Confirm &amp; Go (Human Trigger)
+                    </button>
+                    <button id="cricut-action-unload-btn" type="button" class="btn btn-secondary btn-xs" disabled>
+                      Unload Mat
+                    </button>
+                    <button id="cricut-action-next-btn" type="button" class="btn btn-secondary btn-xs" disabled>
+                      Next Mat
+                    </button>
+                    <button id="cricut-action-finish-btn" type="button" class="btn btn-secondary btn-xs" disabled>
+                      Finish
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <section id="swarm-trail-card" class="workbench-card hidden">
+                <details id="swarm-trail-details">
+                  <summary>
+                    <strong>Studio Audit &amp; Swarm Convergence Trail</strong>
+                    <span id="swarm-trail-overview" class="field-hint"></span>
+                  </summary>
+                  <div id="swarm-trail-rounds" class="swarm-trail-rounds"></div>
+                  <div id="swarm-contact-sheet-wrap" class="swarm-contact-sheet-wrap hidden">
+                    <img id="swarm-contact-sheet-img" alt="Layer Contact Sheet" />
+                  </div>
+                </details>
+              </section>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="app.js?v=20261224d"></script>
+</body>
+</html>

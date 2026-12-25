@@ -1,0 +1,33 @@
+CARDSTOCK STUDIO - CRICUT JOY XTRA BUNDLE (str_08_botanical_humming_0ef4b1)
+Mode: shadowbox_framed | Size: 127.00 x 177.80 mm
+Layers: 9 | Mats: 9 | Pen Layers: 0
+Est. Cut Time: 12.1 min | Est. Material Cost: $2.10
+QA Certification: 10/10 PASS
+
+RECOMMENDED MATERIALS:
+- Cardstock: 65-80 lb (176-216 gsm) solid-core matte cardstock
+- Mat: Cricut Joy Xtra LightGrip Mat (8.5 x 11 in) + Fine-Point Blade
+- Adhesive: 0.8 mm double-sided foam tape (2.5-3.0 mm strips & 4.0 mm mini foam squares) + precision tacky glue (for FLAT_GLUE layers)
+- Included Guides: preview_25d.png (front view), assembly_blueprint.png (back-side foam map), 3d_explorer.html
+
+CRICUT DESIGN SPACE IMPORT (4 STEPS):
+1. Upload cricut_joy_xtra.svg to Cricut Design Space (auto-sized 1:1 mm for Joy Xtra).
+2. Select the imported design and click Ungroup (all layers are Basic Cut).
+3. Confirm every layer is set to Basic Cut on its assigned cardstock color.
+   Pen Layers Detected: none (all layers are Basic Cut).
+4. Click Make It -> On Mat -> 8.5 x 11 in LightGrip Mat.
+
+PHYSICAL ASSEMBLY ERGONOMICS:
+- Alignment Pins: Thread two 1.8 mm toothpicks/dowels through the corner registration pinholes across all layers while stacking.
+- Foam Blueprint Orientation: assembly_blueprint.png shows the BACK side of each layer MIRRORED HORIZONTALLY (flip each cutout left-to-right face-down). CYAN = human-sized foam strips & 4 mm square pads (exact dimensions listed below); FLAT GLUE layers glue flush onto their listed host.
+
+LAYER ASSEMBLY STACK (BACK TO FRONT):
+  L00: Pale Butter (#F9EBB2) - BASE_SHEET
+  L01: Seafoam (#92CFC5) - FOAM_TAPE [Mount on L00] | Strips: 3.0x118.6mm, 3.0x122.2mm, 3.0x160.8mm, 3.0x159.4mm
+  L02: Dark Chocolate (#2F1B12) - FOAM_TAPE [Mount on L01] | Strips: 3.0x118.6mm, 3.0x122.2mm, 3.0x160.8mm, 3.0x159.4mm
+  L03: Forest Pine (#1B432C) - FOAM_TAPE [Mount on L02] | Strips: 3.0x106.6mm, 3.0x66.6mm, 3.0x40.6mm, 3.0x81.8mm, 3.0x69.6mm, 3.0x122mm
+  L04: Deep Teal (#156B70) - FLAT_GLUE [Mount on L01]
+  L05: Crimson (#C8232C) - FLAT_GLUE [Mount on L03]
+  L06: Seafoam (#92CFC5) - FOAM_TAPE [Mount on L03] | Strips: 3.0x106.6mm, 3.0x66.6mm, 3.0x32.2mm, 3.0x81.8mm, 3.0x74.6mm, 3.0x122mm
+  L07: Dark Chocolate (#2F1B12) - FOAM_TAPE [Mount on L06] | Strips: 3.0x106.6mm, 3.0x66.6mm, 3.0x32.2mm, 3.0x81.8mm, 3.0x74.6mm, 3.0x122mm
+  L08: Pale Butter (#F9EBB2) - FOAM_TAPE [Mount on L07] | Strips: 3.0x106.6mm, 3.0x66.6mm, 3.0x32.2mm, 3.0x81.8mm, 3.0x74.6mm, 3.0x122mm

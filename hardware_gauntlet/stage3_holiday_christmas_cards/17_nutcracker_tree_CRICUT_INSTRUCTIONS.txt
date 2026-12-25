@@ -1,0 +1,36 @@
+CARDSTOCK STUDIO - CRICUT JOY XTRA BUNDLE (hol_17_nutcracker_poinse_a1956a)
+Mode: shadowbox_framed | Size: 127.00 x 177.80 mm
+Layers: 10 | Mats: 10 | Pen Layers: 0
+Est. Cut Time: 10.6 min | Est. Material Cost: $2.13
+QA Certification: 10/10 PASS
+
+RECOMMENDED MATERIALS:
+- Cardstock: 65-80 lb (176-216 gsm) Medium Cardstock (80 lb) (solid-core matte)
+- Mat: Cricut Joy Xtra LightGrip Mat (8.5 x 11 in) + Fine-Point Blade
+- Adhesive: 0.8 mm double-sided foam tape (2.5-3.0 mm strips & 4.0 mm mini foam squares) + precision tacky glue (for FLAT_GLUE layers)
+- Included Guides: preview_25d.png (front view), assembly_blueprint.png (back-side foam map), 3d_explorer.html
+
+CRICUT DESIGN SPACE IMPORT (4 STEPS):
+1. Upload cricut_joy_xtra.svg to Cricut Design Space (auto-sized 1:1 mm for Joy Xtra).
+2. Select the imported design and click Ungroup (all layers are Basic Cut).
+3. Confirm every layer is set to Basic Cut on its assigned cardstock color.
+   Pen Layers Detected: none (all layers are Basic Cut).
+4. Click Make It -> On Mat -> 8.5 x 11 in LightGrip Mat.
+- Design Space Layer Order: The Canvas Layers Panel displays front-to-back (top layer -> L00), and Make It groups mats alphabetically by hex color. Always assemble back-to-front (L00 -> top layer).
+
+PHYSICAL ASSEMBLY ERGONOMICS:
+- Alignment Pins: Thread two 1.8 mm toothpicks/dowels through the corner registration pinholes across all layers while stacking.
+- Foam Blueprint Orientation: assembly_blueprint.png shows the BACK side of each layer MIRRORED HORIZONTALLY (flip each cutout left-to-right face-down). CYAN = human-sized foam strips & 4 mm square pads (exact dimensions listed below); FLAT GLUE layers glue flush onto their listed host.
+- Foam Spacer Block (L07): Use a ~2.4 mm thick craft-foam strip (or 3x stacked 0.8 mm foam-tape squares) along the marked back zones so L07 sits level above adjacent foreground layers.
+
+LAYER ASSEMBLY STACK (BACK TO FRONT):
+  L00: Midnight Navy (#1B2A4A) [Medium Cardstock (80 lb)] - BASE_SHEET
+  L01: Emerald (#1D7344) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L00] | Strips: 3.0x83mm, 3.0x50.2mm
+  L02: Crimson (#C8232C) [Medium Cardstock (80 lb)] - FLAT_GLUE [Mount on L00]
+  L03: Coral Peach (#EE9B82) [Medium Cardstock (80 lb)] - FLAT_GLUE [Mount on L00]
+  L04: Warm Ivory (#F6F1E3) [Medium Cardstock (80 lb)] - FLAT_GLUE [Mount on L00]
+  L05: Espresso Brown (#4E2B18) [Medium Cardstock (80 lb)] - FLAT_GLUE [Mount on L00]
+  L06: Honey Gold (#E5B44B) [Medium Cardstock (80 lb)] - FLAT_GLUE [Mount on L01]
+  L07: Oatmeal Cream (#DDD0B8) [Medium Cardstock (80 lb)] - FOAM_TAPE (3x0.8mm spacer) [Mount on L00] | Strips: 3.0x121mm, 3.0x94.2mm, 3.0x134.4mm, 3.0x134.2mm
+  L08: Slate Navy (#28374E) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L07] | Strips: 3.0x121.2mm, 3.0x110mm, 3.0x159.6mm, 3.0x136.6mm
+  L09: Cream Parchment (#EFE3C8) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L08] | Strips: 3.0x118.6mm, 3.0x110mm, 3.0x164.4mm, 3.0x140mm

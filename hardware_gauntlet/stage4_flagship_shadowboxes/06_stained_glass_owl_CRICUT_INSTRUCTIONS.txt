@@ -1,0 +1,30 @@
+CARDSTOCK STUDIO - CRICUT JOY XTRA BUNDLE (str_06_stained_glass_owl_514a62)
+Mode: diecut_ornament | Size: 101.60 x 92.40 mm
+Layers: 6 | Mats: 6 | Pen Layers: 0
+Est. Cut Time: 10.2 min | Est. Material Cost: $1.12
+QA Certification: 10/10 PASS
+
+RECOMMENDED MATERIALS:
+- Cardstock: 65-80 lb (176-216 gsm) solid-core matte cardstock
+- Mat: Cricut Joy Xtra LightGrip Mat (8.5 x 11 in) + Fine-Point Blade
+- Adhesive: 0.8 mm double-sided foam tape (2.5-3.0 mm strips & 4.0 mm mini foam squares) + precision tacky glue (for FLAT_GLUE layers)
+- Included Guides: preview_25d.png (front view), assembly_blueprint.png (back-side foam map), 3d_explorer.html
+
+CRICUT DESIGN SPACE IMPORT (4 STEPS):
+1. Upload cricut_joy_xtra.svg to Cricut Design Space (auto-sized 1:1 mm for Joy Xtra).
+2. Select the imported design and click Ungroup (all layers are Basic Cut).
+3. Confirm every layer is set to Basic Cut on its assigned cardstock color.
+   Pen Layers Detected: none (all layers are Basic Cut).
+4. Click Make It -> On Mat -> 8.5 x 11 in LightGrip Mat.
+
+PHYSICAL ASSEMBLY ERGONOMICS:
+- Stack Alignment: Align outer silhouette edges carefully from L00 (back) forward.
+- Foam Blueprint Orientation: assembly_blueprint.png shows the BACK side of each layer MIRRORED HORIZONTALLY (flip each cutout left-to-right face-down). CYAN = human-sized foam strips & 4 mm square pads (exact dimensions listed below); FLAT GLUE layers glue flush onto their listed host.
+
+LAYER ASSEMBLY STACK (BACK TO FRONT):
+  L00: Warm Ivory (#F6F1E3) - BASE_SHEET
+  L01: Marigold (#F2A922) - FOAM_TAPE [Mount on L00] | Strips: 3.0x29.8mm, 3.0x15.6mm | Pads: 2x 4.0x4.0mm
+  L02: Cinnamon Bark (#864D2A) - FLAT_GLUE [Mount on L01]
+  L03: Sage Leaf (#8FAE8B) - FLAT_GLUE [Mount on L02]
+  L04: Terracotta (#C95D3E) - FLAT_GLUE [Mount on L03]
+  L05: Midnight Navy (#1B2A4A) - FLAT_GLUE [Mount on L04]

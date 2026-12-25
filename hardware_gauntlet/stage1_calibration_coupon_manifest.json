@@ -1,0 +1,575 @@
+{
+  "cut_only": {
+    "svg_bytes": 6361,
+    "w_mm": 101.6,
+    "h_mm": 101.6,
+    "viewbox_w_pt": 288.0,
+    "viewbox_h_pt": 288.0,
+    "caliper_bar_mm": 100.0,
+    "notch_pitch_mm": 50.0,
+    "include_pen_registration": false,
+    "cut_hex": "#F6F1E3",
+    "pen_hex": null,
+    "pen_name": null,
+    "pen_stroke_width_pt": null,
+    "hole_count": 31,
+    "subpath_count": 32,
+    "inner_before_outer": true,
+    "opposite_winding": true,
+    "zones": [
+      {
+        "name": "Zone 1: Dual-Datum Outer Calibration Frame & 50.0 mm Notches",
+        "caliper_frame_mm": [
+          0.8,
+          0.8,
+          100.8,
+          100.8
+        ],
+        "outer_datum_mm": [
+          0.0,
+          0.0,
+          101.6,
+          101.6
+        ],
+        "notch_positions_mm": [
+          25.8,
+          75.8
+        ],
+        "notch_pitch_mm": 50.0
+      },
+      {
+        "name": "Zone 2: Peel-Neck Strip & Bridge Ladder",
+        "bbox_mm": [
+          10.0,
+          10.5,
+          89.5,
+          22.5
+        ],
+        "strips_mm": [
+          0.8,
+          1.0,
+          1.2,
+          1.5,
+          2.0
+        ],
+        "strip_x_centers_mm": [
+          17.4,
+          25.5,
+          35.4,
+          51.75,
+          68.5
+        ],
+        "cantilever_mm": [
+          0.8,
+          1.0
+        ],
+        "bridges_mm": [
+          1.2,
+          1.5,
+          2.0
+        ]
+      },
+      {
+        "name": "Zone 3: Acute Corner Swivel-Blade Tear Array",
+        "bbox_mm": [
+          12.0,
+          28.5,
+          82.0,
+          38.0
+        ],
+        "angles_deg": [
+          30,
+          45,
+          60,
+          90
+        ],
+        "darts": [
+          {
+            "angle_deg": 30.0,
+            "axis": "right",
+            "apex_mm": [
+              21.0,
+              33.5
+            ],
+            "bbox_mm": [
+              12.307,
+              31.171,
+              21.0,
+              35.829
+            ]
+          },
+          {
+            "angle_deg": 45.0,
+            "axis": "up",
+            "apex_mm": [
+              34.0,
+              28.5
+            ],
+            "bbox_mm": [
+              30.556,
+              28.5,
+              37.444,
+              36.815
+            ]
+          },
+          {
+            "angle_deg": 60.0,
+            "axis": "right",
+            "apex_mm": [
+              57.0,
+              33.5
+            ],
+            "bbox_mm": [
+              49.206,
+              29.0,
+              57.0,
+              38.0
+            ]
+          },
+          {
+            "angle_deg": 90.0,
+            "axis": "up",
+            "apex_mm": [
+              76.0,
+              29.0
+            ],
+            "bbox_mm": [
+              70.343,
+              29.0,
+              81.657,
+              34.657
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Zone 4: Architectural Window Cutout Grid",
+        "bbox_mm": [
+          11.0,
+          44.0,
+          51.0,
+          50.0
+        ],
+        "widths_mm": [
+          2.0,
+          3.0,
+          4.0
+        ],
+        "arched_x_mm": [
+          11.0,
+          17.0,
+          24.0
+        ],
+        "rect_x_mm": [
+          34.0,
+          40.0,
+          47.0
+        ]
+      },
+      {
+        "name": "Zone 5: Ornament Eyelet & Registration Pinhole Gauge",
+        "eyelet_center_mm": [
+          78.0,
+          52.0
+        ],
+        "eyelet_bore_mm": 3.2,
+        "eyelet_rim_mm": 1.8,
+        "eyelet_bbox_mm": [
+          71.6,
+          45.6,
+          84.4,
+          53.5
+        ],
+        "pinhole_diameter_mm": 1.8,
+        "pinholes_mm": [
+          [
+            4.8,
+            4.8
+          ],
+          [
+            96.8,
+            96.8
+          ]
+        ]
+      },
+      {
+        "name": "Zone 6: Cut-Only Stencil Typography & Cubic S-Curve Ribbon",
+        "text": "JOY 2026",
+        "text_bbox_mm": [
+          10.0,
+          56.0,
+          61.2,
+          63.6
+        ],
+        "scurve_bbox_mm": [
+          16.7,
+          68.5,
+          79.3,
+          76.3
+        ],
+        "scurve_width_mm": 2.6
+      },
+      {
+        "name": "Zone 7: Pen-to-Blade Registration Targets & Vernier Rule",
+        "target_centers_mm": [
+          [
+            20.0,
+            87.5
+          ],
+          [
+            44.0,
+            87.5
+          ],
+          [
+            68.0,
+            87.5
+          ]
+        ],
+        "cut_bore_diameter_mm": 6.0,
+        "pen_ring_diameter_mm": 8.4,
+        "pen_radial_clearance_mm": 1.2,
+        "vernier_bbox_mm": [
+          77.0,
+          85.5,
+          87.0,
+          89.5
+        ],
+        "bbox_mm": [
+          14.0,
+          81.5,
+          87.0,
+          93.5
+        ]
+      }
+    ],
+    "svg_path": "hardware_gauntlet/stage1_joy_xtra_calibration_coupon.svg",
+    "mm_per_pt": 0.35277777777777775
+  },
+  "with_pen": {
+    "svg_bytes": 8439,
+    "w_mm": 101.6,
+    "h_mm": 101.6,
+    "viewbox_w_pt": 288.0,
+    "viewbox_h_pt": 288.0,
+    "caliper_bar_mm": 100.0,
+    "notch_pitch_mm": 50.0,
+    "include_pen_registration": true,
+    "cut_hex": "#F6F1E3",
+    "pen_hex": "#000101",
+    "pen_name": "Black",
+    "pen_stroke_width_pt": "1.1338582677165354pt",
+    "hole_count": 31,
+    "subpath_count": 32,
+    "inner_before_outer": true,
+    "opposite_winding": true,
+    "zones": [
+      {
+        "name": "Zone 1: Dual-Datum Outer Calibration Frame & 50.0 mm Notches",
+        "caliper_frame_mm": [
+          0.8,
+          0.8,
+          100.8,
+          100.8
+        ],
+        "outer_datum_mm": [
+          0.0,
+          0.0,
+          101.6,
+          101.6
+        ],
+        "notch_positions_mm": [
+          25.8,
+          75.8
+        ],
+        "notch_pitch_mm": 50.0
+      },
+      {
+        "name": "Zone 2: Peel-Neck Strip & Bridge Ladder",
+        "bbox_mm": [
+          10.0,
+          10.5,
+          89.5,
+          22.5
+        ],
+        "strips_mm": [
+          0.8,
+          1.0,
+          1.2,
+          1.5,
+          2.0
+        ],
+        "strip_x_centers_mm": [
+          17.4,
+          25.5,
+          35.4,
+          51.75,
+          68.5
+        ],
+        "cantilever_mm": [
+          0.8,
+          1.0
+        ],
+        "bridges_mm": [
+          1.2,
+          1.5,
+          2.0
+        ]
+      },
+      {
+        "name": "Zone 3: Acute Corner Swivel-Blade Tear Array",
+        "bbox_mm": [
+          12.0,
+          28.5,
+          82.0,
+          38.0
+        ],
+        "angles_deg": [
+          30,
+          45,
+          60,
+          90
+        ],
+        "darts": [
+          {
+            "angle_deg": 30.0,
+            "axis": "right",
+            "apex_mm": [
+              21.0,
+              33.5
+            ],
+            "bbox_mm": [
+              12.307,
+              31.171,
+              21.0,
+              35.829
+            ]
+          },
+          {
+            "angle_deg": 45.0,
+            "axis": "up",
+            "apex_mm": [
+              34.0,
+              28.5
+            ],
+            "bbox_mm": [
+              30.556,
+              28.5,
+              37.444,
+              36.815
+            ]
+          },
+          {
+            "angle_deg": 60.0,
+            "axis": "right",
+            "apex_mm": [
+              57.0,
+              33.5
+            ],
+            "bbox_mm": [
+              49.206,
+              29.0,
+              57.0,
+              38.0
+            ]
+          },
+          {
+            "angle_deg": 90.0,
+            "axis": "up",
+            "apex_mm": [
+              76.0,
+              29.0
+            ],
+            "bbox_mm": [
+              70.343,
+              29.0,
+              81.657,
+              34.657
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Zone 4: Architectural Window Cutout Grid",
+        "bbox_mm": [
+          11.0,
+          44.0,
+          51.0,
+          50.0
+        ],
+        "widths_mm": [
+          2.0,
+          3.0,
+          4.0
+        ],
+        "arched_x_mm": [
+          11.0,
+          17.0,
+          24.0
+        ],
+        "rect_x_mm": [
+          34.0,
+          40.0,
+          47.0
+        ]
+      },
+      {
+        "name": "Zone 5: Ornament Eyelet & Registration Pinhole Gauge",
+        "eyelet_center_mm": [
+          78.0,
+          52.0
+        ],
+        "eyelet_bore_mm": 3.2,
+        "eyelet_rim_mm": 1.8,
+        "eyelet_bbox_mm": [
+          71.6,
+          45.6,
+          84.4,
+          53.5
+        ],
+        "pinhole_diameter_mm": 1.8,
+        "pinholes_mm": [
+          [
+            4.8,
+            4.8
+          ],
+          [
+            96.8,
+            96.8
+          ]
+        ]
+      },
+      {
+        "name": "Zone 6: Cut-Only Stencil Typography & Cubic S-Curve Ribbon",
+        "text": "JOY 2026",
+        "text_bbox_mm": [
+          10.0,
+          56.0,
+          61.2,
+          63.6
+        ],
+        "scurve_bbox_mm": [
+          16.7,
+          68.5,
+          79.3,
+          76.3
+        ],
+        "scurve_width_mm": 2.6
+      },
+      {
+        "name": "Zone 7: Pen-to-Blade Registration Targets & Vernier Rule",
+        "target_centers_mm": [
+          [
+            20.0,
+            87.5
+          ],
+          [
+            44.0,
+            87.5
+          ],
+          [
+            68.0,
+            87.5
+          ]
+        ],
+        "cut_bore_diameter_mm": 6.0,
+        "pen_ring_diameter_mm": 8.4,
+        "pen_radial_clearance_mm": 1.2,
+        "vernier_bbox_mm": [
+          77.0,
+          85.5,
+          87.0,
+          89.5
+        ],
+        "bbox_mm": [
+          14.0,
+          81.5,
+          87.0,
+          93.5
+        ]
+      }
+    ],
+    "svg_path": "hardware_gauntlet/stage1_joy_xtra_calibration_coupon_with_pen.svg",
+    "mm_per_pt": 0.35277777777777775
+  },
+  "preview_png": "hardware_gauntlet/stage1_joy_xtra_calibration_coupon_preview.png",
+  "verification": {
+    "cut_only": {
+      "svg_path": "hardware_gauntlet/stage1_joy_xtra_calibration_coupon.svg",
+      "expect_pen": 0,
+      "wasm_pass": true,
+      "scale_err_mm": 0,
+      "layers": 1,
+      "mats": 1,
+      "pen": 0,
+      "malformed_pen": 0,
+      "wasm_row": {
+        "pass": true,
+        "svg_path": "hardware_gauntlet/stage1_joy_xtra_calibration_coupon.svg",
+        "machine": "Cricut Joy Xtra",
+        "mat_id": "MARSMAT85X11",
+        "layout_result": "success",
+        "w_pt": 288,
+        "h_pt": 288,
+        "geom_w_pt": 288,
+        "geom_h_pt": 288,
+        "layers": 1,
+        "mats": 1,
+        "mat_items": 1,
+        "ghost_layer_count": 0,
+        "pen": 0,
+        "pen_paired": 0,
+        "pen_attached_on_mat": 0,
+        "malformed_pen": 0,
+        "duplicate_layer_ids": [],
+        "scale_err_mm": 0,
+        "svg_bytes": 6361,
+        "svg_kb": 6.21
+      },
+      "vm_passed": true,
+      "vm_error_count": 0,
+      "vm_warn_count": 1,
+      "vm_finding_codes": [
+        "VM_SWIVEL_ACUTE_WARN"
+      ]
+    },
+    "with_pen": {
+      "svg_path": "hardware_gauntlet/stage1_joy_xtra_calibration_coupon_with_pen.svg",
+      "expect_pen": 1,
+      "wasm_pass": true,
+      "scale_err_mm": 0,
+      "layers": 1,
+      "mats": 1,
+      "pen": 1,
+      "malformed_pen": 0,
+      "wasm_row": {
+        "pass": true,
+        "svg_path": "hardware_gauntlet/stage1_joy_xtra_calibration_coupon_with_pen.svg",
+        "machine": "Cricut Joy Xtra",
+        "mat_id": "MARSMAT85X11",
+        "layout_result": "success",
+        "w_pt": 288,
+        "h_pt": 288,
+        "geom_w_pt": 288,
+        "geom_h_pt": 288,
+        "layers": 1,
+        "mats": 1,
+        "mat_items": 2,
+        "ghost_layer_count": 0,
+        "pen": 1,
+        "pen_paired": 1,
+        "pen_attached_on_mat": 1,
+        "malformed_pen": 0,
+        "duplicate_layer_ids": [],
+        "scale_err_mm": 0,
+        "svg_bytes": 8439,
+        "svg_kb": 8.24
+      },
+      "vm_passed": true,
+      "vm_error_count": 0,
+      "vm_warn_count": 1,
+      "vm_finding_codes": [
+        "VM_SWIVEL_ACUTE_WARN"
+      ]
+    }
+  }
+}

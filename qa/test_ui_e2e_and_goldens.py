@@ -1,0 +1,1023 @@
+"""Deterministic headless Chrome E2E & visual screenshot golden regression suite for Cardstock Studio UI.
+
+Usage:
+    .venv/bin/python3 -u qa/test_ui_e2e_and_goldens.py
+    .venv/bin/python3 -u qa/test_ui_e2e_and_goldens.py --update-goldens
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from PIL import Image, ImageDraw
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from server import app as prod_app
+
+CHROME_BIN = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+GOLDENS_DIR = ROOT / "qa" / "ui_goldens"
+DIFFS_DIR = GOLDENS_DIR / "_diffs"
+
+_FREEZE_ANIMATIONS_JS = """
+(() => {
+  const inject = () => {
+    if (document.getElementById("__cs_freeze_css")) return;
+    const style = document.createElement("style");
+    style.id = "__cs_freeze_css";
+    style.textContent = `
+      *, *::before, *::after {
+        transition-duration: 0s !important;
+        transition-delay: 0s !important;
+        animation-duration: 0s !important;
+        animation-delay: 0s !important;
+        scroll-behavior: auto !important;
+        caret-color: transparent !important;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  };
+  if (document.head || document.documentElement) inject();
+  document.addEventListener("DOMContentLoaded", inject, { once: true });
+})();
+"""
+
+
+# ---------------------------------------------------------------------------
+# Minimal Pure-Stdlib RFC 6455 WebSocket CDP Client
+# ---------------------------------------------------------------------------
+
+class _CdpClient:
+    def __init__(self, ws_url: str, timeout: float = 20.0) -> None:
+        m = re.match(r"^ws://([^:/]+):(\d+)(/.*)$", ws_url)
+        if not m:
+            raise ValueError(f"Unsupported ws_url: {ws_url!r}")
+        host, port, path = m.group(1), int(m.group(2)), m.group(3)
+        self._sock = socket.create_connection((host, port), timeout=timeout)
+        self._sock.settimeout(timeout)
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        req = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode("ascii")
+        self._sock.sendall(req)
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = self._sock.recv(4096)
+            if not chunk:
+                raise RuntimeError("WebSocket handshake closed prematurely")
+            buf += chunk
+        head, rest = buf.split(b"\r\n\r\n", 1)
+        if b"101 " not in head.splitlines()[0]:
+            raise RuntimeError(f"WebSocket handshake failed: {head!r}")
+        self._rx_buf = bytearray(rest)
+        self._next_id = 1
+        self.events: List[Dict[str, Any]] = []
+
+    def close(self) -> None:
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+    def _recv_exact(self, n: int) -> bytes:
+        while len(self._rx_buf) < n:
+            chunk = self._sock.recv(65536)
+            if not chunk:
+                raise RuntimeError("CDP socket closed")
+            self._rx_buf.extend(chunk)
+        out = bytes(self._rx_buf[:n])
+        del self._rx_buf[:n]
+        return out
+
+    def _send_frame(self, payload: bytes, opcode: int = 0x1) -> None:
+        mask_key = os.urandom(4)
+        header = bytearray([0x80 | opcode])
+        ln = len(payload)
+        if ln < 126:
+            header.append(0x80 | ln)
+        elif ln < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", ln))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", ln))
+        header.extend(mask_key)
+        masked = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
+        self._sock.sendall(bytes(header) + masked)
+
+    def _recv_message(self) -> Optional[Dict[str, Any]]:
+        chunks: List[bytes] = []
+        while True:
+            b1, b2 = self._recv_exact(2)
+            fin = (b1 & 0x80) != 0
+            opcode = b1 & 0x0F
+            masked = (b2 & 0x80) != 0
+            ln = b2 & 0x7F
+            if ln == 126:
+                ln = struct.unpack("!H", self._recv_exact(2))[0]
+            elif ln == 127:
+                ln = struct.unpack("!Q", self._recv_exact(8))[0]
+            mask_key = self._recv_exact(4) if masked else b""
+            data = self._recv_exact(ln)
+            if masked:
+                data = bytes(b ^ mask_key[i % 4] for i, b in enumerate(data))
+            if opcode == 0x8:
+                return None
+            if opcode == 0x9:
+                self._send_frame(data, opcode=0xA)
+                continue
+            if opcode == 0xA:
+                continue
+            chunks.append(data)
+            if fin:
+                break
+        raw = b"".join(chunks).decode("utf-8")
+        return json.loads(raw)
+
+    def call(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        cid = self._next_id
+        self._next_id += 1
+        msg = json.dumps({"id": cid, "method": method, "params": params or {}})
+        self._send_frame(msg.encode("utf-8"))
+        while True:
+            ev = self._recv_message()
+            if ev is None:
+                raise RuntimeError("CDP connection closed while waiting for response")
+            if ev.get("id") == cid:
+                if "error" in ev:
+                    raise RuntimeError(f"CDP {method} failed: {ev['error']}")
+                return ev.get("result") or {}
+            self.events.append(ev)
+
+    def drain_events(self, wait_s: float = 0.05) -> None:
+        old = self._sock.gettimeout()
+        self._sock.settimeout(wait_s)
+        try:
+            while True:
+                ev = self._recv_message()
+                if ev is None:
+                    break
+                self.events.append(ev)
+        except (socket.timeout, TimeoutError):
+            pass
+        finally:
+            self._sock.settimeout(old)
+
+    def eval_js(self, expr: str) -> Any:
+        res = self.call(
+            "Runtime.evaluate",
+            {
+                "expression": f"(async () => {{ {expr} }})()",
+                "awaitPromise": True,
+                "returnByValue": True,
+            },
+        )
+        if "exceptionDetails" in res:
+            raise RuntimeError(f"JS exception: {res['exceptionDetails']}")
+        return (res.get("result") or {}).get("value")
+
+    def wait_for(self, predicate_js: str, timeout_s: float = 10.0) -> None:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            val = self.eval_js(f"return Boolean({predicate_js});")
+            if val:
+                return
+            time.sleep(0.05)
+        raise TimeoutError(f"Timed out waiting for condition: {predicate_js}")
+
+    def set_viewport(self, width: int, height: int) -> None:
+        self.call(
+            "Emulation.setDeviceMetricsOverride",
+            {
+                "width": width,
+                "height": height,
+                "deviceScaleFactor": 1,
+                "mobile": False,
+            },
+        )
+
+    def screenshot_png(self) -> bytes:
+        self.eval_js("await document.fonts?.ready; return true;")
+        self.drain_events(0.04)
+        res = self.call("Page.captureScreenshot", {"format": "png", "fromSurface": True})
+        return base64.b64decode(res["data"])
+
+
+# ---------------------------------------------------------------------------
+# Deterministic Mock Fixture Studio Backend
+# ---------------------------------------------------------------------------
+
+def _make_stub_png(bg: Tuple[int, int, int], accent: Tuple[int, int, int], accent2: Tuple[int, int, int], label: str) -> bytes:
+    im = Image.new("RGB", (480, 640), bg)
+    d = ImageDraw.Draw(im)
+    d.rectangle([24, 24, 456, 616], outline=accent2, width=8)
+    d.ellipse([120, 110, 360, 350], fill=accent)
+    d.polygon([(240, 200), (90, 560), (390, 560)], fill=accent2)
+    d.rectangle([140, 520, 340, 590], fill=bg, outline=accent, width=4)
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_stub_3d_html(title: str) -> str:
+    return (
+        "<!doctype html><html><body style='margin:0;background:#161513;color:#f3ede2;"
+        "font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh'>"
+        f"<div style='text-align:center'><h3>3D Stack Explorer</h3><p>{title}</p></div></body></html>"
+    )
+
+
+def _create_deterministic_mock_app() -> Tuple[FastAPI, Dict[str, Any]]:
+    app = FastAPI()
+    state_box: Dict[str, Any] = {
+        "resume_calls": [],
+        "cricut_send_calls": [],
+        "stage_calls": [],
+    }
+
+    png_source = _make_stub_png((27, 42, 74), (246, 241, 227), (200, 35, 44), "source")
+    png_adapted = _make_stub_png((27, 67, 44), (212, 150, 42), (246, 241, 227), "adapted")
+    png_25d = _make_stub_png((32, 26, 22), (200, 35, 44), (27, 67, 44), "preview_25d")
+    png_bp = _make_stub_png((245, 240, 230), (30, 77, 59), (179, 131, 43), "blueprint")
+    svg_stub = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="127.00mm" height="177.80mm" viewBox="0 0 360 504">'
+        '<g id="L00_Base"><path fill="#1B2A4A" d="M 0 0 L 360 0 L 360 504 L 0 504 Z"/></g>'
+        '<g id="L01_Tree"><path fill="#1B432C" d="M 40 40 L 320 40 L 320 464 L 40 464 Z"/></g></svg>'
+    ).encode("utf-8")
+
+    passing_proj: Dict[str, Any] = {
+        "project_id": "proj_passing01",
+        "version": 2,
+        "stage": "built",
+        "spec": {
+            "prompt": "5x7 festive Christmas fireplace shadow box with stockings",
+            "mode": "shadowbox_framed",
+            "w_mm": 127.0,
+            "h_mm": 177.8,
+            "frame_shape": "arch",
+            "filigree_style": "none",
+            "pack_theme": "Custom_72_Swatch",
+            "max_layers": 10,
+            "custom_text": "MERRY CHRISTMAS",
+            "converter_id": "semantic_adaptation",
+            "adaptation_latitude": "balanced",
+            "allow_multipiece_applique": False,
+            "enable_pen_accents": False,
+            "custom_palette": ["#1B432C", "#C8232C", "#F6F1E3", "#D4962A"],
+        },
+        "layers": 8,
+        "mats": 4,
+        "pen_layers": 0,
+        "svg_kb": 42.5,
+        "est_cut_min": 8.4,
+        "est_cost_usd": 3.2,
+        "qa_score": "10/10",
+        "qa_overall": "PASS",
+        "qa_checks": {
+            "1_dimensions_joy_xtra": True,
+            "2_peel_integrity": True,
+            "3_foam_spacing": True,
+            "11_hero_object_guarantee": True,
+            "12_typography_punctuation_integrity": True,
+        },
+        "wasm_pass": True,
+        "compiled_w_mm": 127.0,
+        "compiled_h_mm": 177.8,
+        "ready_to_cut": True,
+        "severe_defects": [],
+        "severe_defect_count": 0,
+        "hero_objects": ["Stone fireplace", "Crimson stockings", '"MERRY CHRISTMAS" Stencil Plaque'],
+        "swatches": [
+            {"layer_idx": 0, "swatch_name": "Midnight Navy", "swatch_hex": "#1B2A4A", "role": "base_sky", "bonding": "BASE_SHEET", "piece_count": 1},
+            {"layer_idx": 1, "swatch_name": "Forest Pine", "swatch_hex": "#1B432C", "role": "garland", "bonding": "FOAM_TAPE", "piece_count": 1},
+            {"layer_idx": 2, "swatch_name": "Crimson", "swatch_hex": "#C8232C", "role": "stockings", "bonding": "FOAM_TAPE", "piece_count": 1},
+            {"layer_idx": 3, "swatch_name": "Warm Ivory", "swatch_hex": "#F6F1E3", "role": "frame_plaque", "bonding": "FOAM_TAPE", "piece_count": 1},
+        ],
+        "files": {
+            "source_img": "/api/projects/proj_passing01/files/source.png",
+            "adapted_img": "/api/projects/proj_passing01/files/adapted.png",
+            "preview_25d": "/api/projects/proj_passing01/files/preview_25d.png",
+            "blueprint_png": "/api/projects/proj_passing01/files/assembly_blueprint.png",
+            "explorer_html": "/api/projects/proj_passing01/files/3d_explorer.html",
+            "cricut_svg": "/api/projects/proj_passing01/files/cricut_joy_xtra.svg",
+            "bundle_zip": "/api/projects/proj_passing01/files/bundle.zip",
+        },
+    }
+
+    blocked_proj: Dict[str, Any] = {
+        **passing_proj,
+        "project_id": "proj_blocked01",
+        "version": 1,
+        "spec": {
+            **passing_proj["spec"],
+            "prompt": "Storybook castle cake topper with HAPPY 7TH! plaque",
+            "custom_text": "HAPPY 7TH!",
+        },
+        "qa_score": "9/10",
+        "qa_overall": "FAIL",
+        "qa_checks": {
+            **passing_proj["qa_checks"],
+            "12_typography_punctuation_integrity": False,
+        },
+        "ready_to_cut": False,
+        "hero_objects": ["Storybook castle", '"HAPPY 7TH!" Stencil Plaque'],
+        "severe_defects": [
+            {
+                "code": "SEVERE_MISSING_GLYPH_COMPONENT",
+                "category": "typography",
+                "target": "HAPPY 7TH!",
+                "message": "Missing exclamation dot aperture on single-piece stencil plaque.",
+                "severity": "SEVERE",
+            }
+        ],
+        "severe_defect_count": 1,
+        "files": {k: v.replace("proj_passing01", "proj_blocked01") for k, v in passing_proj["files"].items()},
+    }
+
+    projects_db: Dict[str, Dict[str, Any]] = {
+        "proj_passing01": passing_proj,
+        "proj_blocked01": blocked_proj,
+    }
+
+    @app.get("/favicon.ico")
+    async def favicon() -> Response:
+        return Response(status_code=204)
+
+    @app.get("/api/health")
+    async def health() -> Dict[str, Any]:
+        return {
+            "status": "ok",
+            "has_gemini_key": False,
+            "converters": [
+                {"id": "semantic_adaptation", "description": "Semantic Paper Plan"},
+                {"id": "v8_peel_hardened", "description": "Peel-Hardened Classic"},
+            ],
+        }
+
+    @app.get("/api/samples")
+    async def samples() -> Dict[str, Any]:
+        return {"samples": []}
+
+    @app.get("/api/swatches")
+    async def swatches() -> Dict[str, Any]:
+        return prod_app.list_swatch_catalog()
+
+    @app.get("/api/cricut/status")
+    async def cricut_status() -> Dict[str, Any]:
+        return {"bridge_ready": False, "design_space_running": False, "active_machine": None}
+
+    @app.get("/api/projects")
+    async def list_projs() -> Dict[str, Any]:
+        return {"projects": list(projects_db.values())}
+
+    @app.get("/api/projects/{pid}")
+    async def get_proj(pid: str) -> Any:
+        if pid not in projects_db:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        return projects_db[pid]
+
+    @app.get("/api/projects/{pid}/readiness")
+    async def readiness(pid: str) -> Any:
+        p = projects_db.get(pid)
+        if not p:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        sev = p.get("severe_defects") or []
+        return {
+            "project_id": pid,
+            "stage": "built",
+            "ready_to_cut": bool(p.get("ready_to_cut", False)),
+            "severe_defects": sev,
+            "severe_defect_count": len(sev),
+            "qa_score": p["qa_score"],
+            "qa_overall": p["qa_overall"],
+            "wasm_pass": True,
+            "layers": p["layers"],
+            "mats": p["mats"],
+            "pen_layers": 0,
+            "cut_only": True,
+            "est_cut_min": p["est_cut_min"],
+            "virtual_cricut_vm": {
+                "passed": len(sev) == 0,
+                "trust_score": 98.0 if not sev else 52.0,
+                "error_count": len(sev),
+                "warning_count": 0,
+                "cut_order_ok": True,
+                "confetti_count": 0,
+                "est_cut_min": p["est_cut_min"],
+                "top_findings": [],
+            },
+        }
+
+    @app.post("/api/projects/{pid}/cricut/send")
+    async def cricut_send(pid: str, request: Request) -> Any:
+        state_box["cricut_send_calls"].append(pid)
+        p = projects_db.get(pid)
+        if not p:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        sev = p.get("severe_defects") or []
+        if sev:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": "Blocked from sending to Cricut Design Space: severe defects present.",
+                    "project_id": pid,
+                    "ready_to_cut": False,
+                    "severe_defects": sev,
+                    "severe_defect_count": len(sev),
+                },
+            )
+        return {"ok": True, "message": "Dry-run loaded."}
+
+    @app.post("/api/projects/{pid}/resume/stream")
+    async def resume_stream(pid: str, request: Request) -> StreamingResponse:
+        body = await request.json()
+        state_box["resume_calls"].append({"project_id": pid, **body})
+        p = projects_db.get(pid)
+        if p:
+            upd = body.get("spec_updates") or {}
+            p = {
+                **p,
+                "version": int(p.get("version", 1)) + 1,
+                "spec": {**p["spec"], **upd},
+            }
+            projects_db[pid] = p
+        ev = json.dumps({"type": "complete", "bundle": p})
+        return StreamingResponse(iter([f"data: {ev}\n\n"]), media_type="text/event-stream")
+
+    @app.post("/api/chat/turn")
+    async def chat_turn(request: Request) -> Dict[str, Any]:
+        body = await request.json()
+        pid = body.get("project_id")
+        manifest = projects_db.get(pid) if pid else None
+        stage_ctx = "built" if manifest and manifest.get("stage") == "built" else ("source" if manifest else "none")
+        return prod_app._offline_chat_router(
+            str(body.get("message") or ""),
+            stage_ctx,
+            body.get("draft_spec"),
+            manifest,
+            body.get("sample_id"),
+            dirty_controls=body.get("dirty_controls"),
+            revealed_controls=body.get("revealed_controls"),
+        )
+
+    @app.post("/api/projects/stage/stream")
+    async def stage_stream(request: Request) -> StreamingResponse:
+        body = await request.json()
+        state_box["stage_calls"].append(body)
+        stage = body.get("stage", "source")
+        spec = body.get("spec") or passing_proj["spec"]
+        pid = body.get("project_id") or "proj_staged01"
+        heroes = prod_app._extract_hero_objects(str(spec.get("prompt") or ""), spec)
+        custom_pal = spec.get("custom_palette") if isinstance(spec.get("custom_palette"), list) else None
+        pal_fin = spec.get("palette_finishes") if isinstance(spec.get("palette_finishes"), dict) else {}
+        if custom_pal and len(custom_pal) >= 2:
+            stage_swatches = [
+                {
+                    "layer_idx": i,
+                    "swatch_name": prod_app.swatch_name_for_hex(custom_pal[i % len(custom_pal)]) or custom_pal[i % len(custom_pal)],
+                    "swatch_hex": custom_pal[i % len(custom_pal)],
+                    "finish": pal_fin.get(str(custom_pal[i % len(custom_pal)]).upper(), "matte"),
+                    "role": ["background_sky", "pine_midground", "tree_foreground", "snow_accents", "frame_bezel"][i % 5],
+                    "bonding": "BASE_SHEET" if i == 0 else "FOAM_TAPE",
+                }
+                for i in range(5)
+            ]
+        else:
+            stage_swatches = passing_proj["swatches"]
+        staged_proj = {
+            **passing_proj,
+            "project_id": pid,
+            "version": 1,
+            "stage": "built" if stage == "build" else stage,
+            "spec": spec,
+            "swatches": stage_swatches,
+            "hero_objects": heroes,
+            "qa_overall": "PASS" if stage == "build" else "DRAFT",
+            "qa_score": "10/10" if stage == "build" else "pending",
+            "ready_to_cut": stage == "build",
+            "files": (
+                {k: v.replace("proj_passing01", pid) for k, v in passing_proj["files"].items()}
+                if stage == "build"
+                else {"source_img": f"/api/projects/{pid}/files/source.png"}
+            ),
+        }
+        projects_db[pid] = staged_proj
+        payload = {
+            "type": "complete",
+            "stage": "built" if stage == "build" else stage,
+            "project_id": pid,
+            "project": staged_proj,
+            "hero_objects": heroes,
+            "assistant_summary": "Here is your flat cardstock concept mockup with Guaranteed Hero Objects locked.",
+            "quick_replies": [
+                {"label": "Build Cricut Cut Files", "message": "Build Cricut Cut Files", "run_tool": "build_and_validate_shadowbox"}
+            ],
+        }
+        return StreamingResponse(iter([f"data: {json.dumps(payload)}\n\n"]), media_type="text/event-stream")
+
+    @app.get("/api/projects/{pid}/files/{fname}")
+    async def get_file(pid: str, fname: str) -> Response:
+        if fname == "source.png":
+            return Response(content=png_source, media_type="image/png")
+        if fname == "adapted.png":
+            return Response(content=png_adapted, media_type="image/png")
+        if fname == "preview_25d.png":
+            return Response(content=png_25d, media_type="image/png")
+        if fname == "assembly_blueprint.png":
+            return Response(content=png_bp, media_type="image/png")
+        if fname == "3d_explorer.html":
+            return Response(content=_make_stub_3d_html(pid), media_type="text/html")
+        if fname == "cricut_joy_xtra.svg":
+            return Response(content=svg_stub, media_type="image/svg+xml")
+        return Response(content=b"PK\x05\x06" + b"\x00" * 18, media_type="application/zip")
+
+    app.mount("/", StaticFiles(directory=str(ROOT / "web"), html=True), name="web")
+    return app, state_box
+
+
+# ---------------------------------------------------------------------------
+# Golden Image Comparison
+# ---------------------------------------------------------------------------
+
+def _assert_or_update_golden(name: str, png_bytes: bytes, update_goldens: bool) -> None:
+    GOLDENS_DIR.mkdir(parents=True, exist_ok=True)
+    golden_path = GOLDENS_DIR / name
+    if update_goldens:
+        golden_path.write_bytes(png_bytes)
+        print(f"  [GOLDEN UPDATED] {golden_path.relative_to(ROOT)}")
+        return
+
+    assert golden_path.is_file(), (
+        f"Missing golden PNG {golden_path.relative_to(ROOT)}. Run with --update-goldens to initialize."
+    )
+    exp_im = Image.open(golden_path).convert("RGB")
+    act_im = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+    assert exp_im.size == act_im.size, f"{name}: viewport size mismatch expected {exp_im.size}, got {act_im.size}"
+
+    exp_arr = np.asarray(exp_im, dtype=np.int16)
+    act_arr = np.asarray(act_im, dtype=np.int16)
+    diff_abs = np.abs(exp_arr - act_arr)
+    max_ch = diff_abs.max(axis=2)
+    diff_frac = float((max_ch > 8).mean())
+    mae = float(diff_abs.mean())
+    if diff_frac > 0.005 or mae > 1.2:
+        DIFFS_DIR.mkdir(parents=True, exist_ok=True)
+        (DIFFS_DIR / f"{name}.expected.png").write_bytes(golden_path.read_bytes())
+        (DIFFS_DIR / f"{name}.actual.png").write_bytes(png_bytes)
+        amp = np.clip(diff_abs * 8, 0, 255).astype(np.uint8)
+        Image.fromarray(amp).save(DIFFS_DIR / f"{name}.diff.png")
+        raise AssertionError(
+            f"Visual golden mismatch for {name}: diff_frac={diff_frac * 100:.2f}% (>0.50%), mae={mae:.2f}. "
+            f"Saved diagnostics under {DIFFS_DIR.relative_to(ROOT)}/"
+        )
+    print(f"  [GOLDEN OK] {name} (diff={diff_frac * 100:.3f}%, mae={mae:.3f})")
+
+
+# ---------------------------------------------------------------------------
+# Headless Chrome Lifecycle & E2E Journeys
+# ---------------------------------------------------------------------------
+
+def _find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _launch_chrome(user_data_dir: Path) -> Tuple[subprocess.Popen[str], str]:
+    if not CHROME_BIN.is_file():
+        raise RuntimeError(f"Google Chrome not found at {CHROME_BIN}")
+    cmd = [
+        str(CHROME_BIN),
+        "--headless=new",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
+        "--disable-background-networking",
+        "--disable-sync",
+        "--remote-debugging-port=0",
+        f"--user-data-dir={user_data_dir}",
+        "--window-size=1440,900",
+        "--hide-scrollbars",
+        "--force-color-profile=srgb",
+        "about:blank",
+    ]
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    port_file = user_data_dir / "DevToolsActivePort"
+    deadline = time.monotonic() + 15.0
+    port: Optional[int] = None
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            err = proc.stderr.read() if proc.stderr else ""
+            raise RuntimeError(f"Chrome exited early ({proc.returncode}): {err}")
+        if port_file.is_file():
+            lines = port_file.read_text(encoding="utf-8").splitlines()
+            if lines and lines[0].strip().isdigit():
+                port = int(lines[0].strip())
+                break
+        time.sleep(0.05)
+    if port is None:
+        proc.terminate()
+        raise TimeoutError("Timed out waiting for Chrome DevToolsActivePort")
+
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5.0) as resp:
+        targets = json.loads(resp.read().decode("utf-8"))
+    page_tgt = next((t for t in targets if t.get("type") == "page"), None)
+    if not page_tgt or "webSocketDebuggerUrl" not in page_tgt:
+        proc.terminate()
+        raise RuntimeError(f"No debuggable page target found: {targets}")
+    return proc, str(page_tgt["webSocketDebuggerUrl"])
+
+
+def run_suite(update_goldens: bool = False) -> int:
+    t0 = time.perf_counter()
+    mock_app, mock_state = _create_deterministic_mock_app()
+    port = _find_free_port()
+    base_url = f"http://127.0.0.1:{port}/"
+
+    config = uvicorn.Config(mock_app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    srv_thread = threading.Thread(target=server.run, daemon=True)
+    srv_thread.start()
+
+    # Wait for server ready
+    for _ in range(100):
+        try:
+            with urllib.request.urlopen(f"{base_url}api/health", timeout=1.0) as r:
+                if r.status == 200:
+                    break
+        except Exception:
+            time.sleep(0.05)
+    else:
+        raise RuntimeError("Mock FastAPI server did not become ready")
+
+    with tempfile.TemporaryDirectory(prefix="cs_chrome_e2e_") as td:
+        chrome_proc, ws_url = _launch_chrome(Path(td))
+        cdp = _CdpClient(ws_url)
+        unexpected_errors: List[str] = []
+        allow_expected_409 = False
+
+        def _collect_errors() -> None:
+            cdp.drain_events(0.02)
+            while cdp.events:
+                ev = cdp.events.pop(0)
+                m = ev.get("method")
+                p = ev.get("params") or {}
+                if m == "Runtime.exceptionThrown":
+                    unexpected_errors.append(f"JS exception: {p}")
+                elif m == "Log.entryAdded":
+                    entry = p.get("entry") or {}
+                    if entry.get("level") == "error":
+                        txt = str(entry.get("text") or "")
+                        if allow_expected_409 and "409" in txt:
+                            continue
+                        unexpected_errors.append(f"Browser console error: {txt}")
+                elif m == "Network.responseReceived":
+                    resp = p.get("response") or {}
+                    status = int(resp.get("status", 200))
+                    if status >= 400:
+                        if allow_expected_409 and status == 409:
+                            continue
+                        unexpected_errors.append(f"HTTP {status} for {resp.get('url')}")
+
+        try:
+            cdp.call("Page.enable")
+            cdp.call("Runtime.enable")
+            cdp.call("Log.enable")
+            cdp.call("Network.enable")
+            cdp.call("Emulation.setEmulatedMedia", {"media": "screen", "features": [{"name": "prefers-color-scheme", "value": "dark"}]})
+            cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": _FREEZE_ANIMATIONS_JS})
+
+            # ---------------------------------------------------------------
+            # Journey 1: Minimal Blank-Canvas Entry (1440 Dark, 1440 Light, 1024 Dark)
+            # ---------------------------------------------------------------
+            cdp.set_viewport(1440, 900)
+            cdp.call("Page.navigate", {"url": base_url})
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+
+            j1 = cdp.eval_js("""
+                const main = document.getElementById('atelier-main');
+                const sb = document.getElementById('studio-controls-drawer');
+                const st = document.getElementById('stage-pane');
+                const imgs = document.querySelectorAll('#chat-pane img').length;
+                return {
+                  minimal: main.classList.contains('atelier-main--minimal'),
+                  sbHidden: sb.classList.contains('hidden'),
+                  stHidden: st.classList.contains('hidden'),
+                  imgs,
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                  theme: document.documentElement.dataset.theme,
+                };
+            """)
+            assert j1["minimal"] and j1["sbHidden"] and j1["stHidden"], f"Journey 1 blank canvas failed: {j1}"
+            assert j1["imgs"] == 0, f"Journey 1 eager thumbnail spam detected: {j1['imgs']} images"
+            assert not j1["overflow"], f"Journey 1 horizontal overflow at 1440x900: {j1}"
+            assert j1["theme"] == "dark"
+            _assert_or_update_golden("01_minimal_entry_1440_dark.png", cdp.screenshot_png(), update_goldens)
+
+            # Light mode 1440x900
+            cdp.eval_js("""
+                localStorage.setItem('cardstock_theme', 'light');
+                document.documentElement.dataset.theme = 'light';
+                return true;
+            """)
+            # Click theme toggle twice from dark? Instead cycle cleanly via button in Journey 6; here set light directly
+            cdp.eval_js("location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            assert cdp.eval_js("return document.documentElement.dataset.theme === 'light';")
+            _assert_or_update_golden("02_minimal_entry_1440_light.png", cdp.screenshot_png(), update_goldens)
+
+            # 1024x768 Dark mode
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
+            cdp.set_viewport(1024, 768)
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("03_minimal_entry_1024_dark.png", cdp.screenshot_png(), update_goldens)
+            print("[PASS] Journey 1: Minimal Blank-Canvas Entry (1440 Dark, 1440 Light, 1024 Dark)")
+
+            # ---------------------------------------------------------------
+            # Journey 2: Open-Ended Prompt -> Clarify -> Progressive Control Emergence
+            # ---------------------------------------------------------------
+            cdp.set_viewport(1440, 900)
+            cdp.eval_js("""
+                const inp = document.getElementById('chat-input');
+                inp.value = 'I want to make a cozy Christmas card shadow box';
+                document.getElementById('chat-send-btn').click();
+            """)
+            cdp.wait_for("document.querySelectorAll('.quick-reply-pill').length >= 1")
+            j2 = cdp.eval_js("""
+                const sb = document.getElementById('studio-controls-drawer');
+                const st = document.getElementById('stage-pane');
+                const visKeys = Array.from(document.querySelectorAll('.emergent-control-card[data-control-key]'))
+                  .filter(el => !el.classList.contains('hidden'))
+                  .map(el => el.dataset.controlKey);
+                return {
+                  sbHidden: sb.classList.contains('hidden'),
+                  stHidden: st.classList.contains('hidden'),
+                  visKeys,
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert not j2["sbHidden"], "Emergent sidebar should appear once clarifying controls are revealed"
+            assert j2["stHidden"], "Light Table should stay hidden during clarify turn before mockup"
+            assert set(["size", "frame_shape", "palette"]).issubset(set(j2["visKeys"])), f"Expected core clarified controls, got {j2['visKeys']}"
+            assert "enable_pen_accents" not in j2["visKeys"] and "allow_multipiece_applique" not in j2["visKeys"], f"Unrelated controls leaked: {j2['visKeys']}"
+            assert not j2["overflow"]
+            _assert_or_update_golden("04_clarify_emergent_controls_1440_dark.png", cdp.screenshot_png(), update_goldens)
+
+            # Verify "Show all controls" toggle
+            cdp.eval_js("document.getElementById('toggle-show-all-controls-btn').click();")
+            vis_all = cdp.eval_js("return Array.from(document.querySelectorAll('.emergent-control-card[data-control-key]')).filter(el => !el.classList.contains('hidden')).length;")
+            assert vis_all == 10, f"Expected all 10 controls visible after Show all controls, got {vis_all}"
+            cdp.eval_js("document.getElementById('toggle-show-all-controls-btn').click();")
+            print("[PASS] Journey 2: Open-Ended Clarify -> Progressive Control Emergence + Show All Toggle")
+
+            # ---------------------------------------------------------------
+            # Journey 3: Detailed Prompt -> Mockup + Guaranteed Hero Objects Checklist
+            # ---------------------------------------------------------------
+            cdp.eval_js("document.getElementById('new-craft-btn').click();")
+            cdp.wait_for("document.getElementById('atelier-main').classList.contains('atelier-main--minimal')")
+            cdp.eval_js("""
+                const inp = document.getElementById('chat-input');
+                inp.value = 'A storybook fairytale castle with bold twin turrets, arched gateway, fluttering pennants, and starry clouds';
+                document.getElementById('chat-send-btn').click();
+            """)
+            cdp.wait_for("!document.getElementById('stage-pane').classList.contains('hidden') && document.querySelectorAll('#stage-hero-objects-list .hero-obj-pill').length >= 3")
+            j3 = cdp.eval_js("""
+                return {
+                  heroes: Array.from(document.querySelectorAll('#stage-hero-objects-list .hero-obj-pill')).map(el => el.textContent),
+                  buildBtnVisible: !document.getElementById('stage-build-cut-btn').classList.contains('hidden'),
+                  imgLoaded: Boolean(document.getElementById('preview-25d-img')?.getAttribute('src')),
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert len(j3["heroes"]) >= 3 and j3["buildBtnVisible"] and j3["imgLoaded"] and not j3["overflow"], f"Journey 3 failed: {j3}"
+            _assert_or_update_golden("05_detailed_mockup_heroes_1440_dark.png", cdp.screenshot_png(), update_goldens)
+            print("[PASS] Journey 3: Detailed Prompt -> Immediate Mockup + Guaranteed Hero Objects Checklist")
+
+            # ---------------------------------------------------------------
+            # Journey 4: Two-Speed Sidebar Sync & Pending Apply Bar
+            # ---------------------------------------------------------------
+            cdp.eval_js("""
+                document.getElementById('toggle-projects-btn').click();
+            """)
+            cdp.wait_for("document.querySelectorAll('#saved-projects-list .project-card').length >= 2")
+            cdp.eval_js("document.querySelectorAll('#saved-projects-list .project-card')[0].click();")
+            cdp.wait_for("document.getElementById('qa-certified-pill')?.textContent?.includes('QA 10/10 PASS')")
+
+            # Change frame_shape -> pending Apply bar with Resume from layers -> Reset -> change again -> Apply
+            cdp.eval_js("""
+                const fs = document.getElementById('frame-select');
+                fs.value = 'oval';
+                fs.dispatchEvent(new Event('change', { bubbles: true }));
+            """)
+            j4_bar = cdp.eval_js("""
+                return {
+                  barHidden: document.getElementById('sidebar-apply-bar').classList.contains('hidden'),
+                  btnText: document.getElementById('sidebar-apply-btn').textContent,
+                };
+            """)
+            assert not j4_bar["barHidden"] and "Resume from layers" in j4_bar["btnText"], f"Pending apply bar missing: {j4_bar}"
+            cdp.eval_js("document.getElementById('sidebar-reset-btn').click();")
+            assert cdp.eval_js("return document.getElementById('sidebar-apply-bar').classList.contains('hidden') && document.getElementById('frame-select').value === 'arch';")
+
+            cdp.eval_js("""
+                const fs = document.getElementById('frame-select');
+                fs.value = 'oval';
+                fs.dispatchEvent(new Event('change', { bubbles: true }));
+                document.getElementById('sidebar-apply-btn').click();
+            """)
+            cdp.wait_for("document.getElementById('sidebar-apply-bar').classList.contains('hidden') && document.getElementById('project-version-badge')?.textContent === 'v3'")
+            assert any(
+                c.get("resume_from") == "layers" and c.get("spec_updates", {}).get("frame_shape") == "oval"
+                for c in mock_state["resume_calls"]
+            ), f"Expected resume(layers, frame_shape=oval), got: {mock_state['resume_calls']}"
+            print("[PASS] Journey 4: Two-Speed Sidebar Bidirectional Sync + Pending Apply Bar + Reset")
+
+            # ---------------------------------------------------------------
+            # Journey 5: Built Craft Light Table (Dark & Light) & Crimson Severe Blocker Flow
+            # ---------------------------------------------------------------
+            for tab_id in ("3d", "bom", "blueprint", "export", "25d"):
+                cdp.eval_js(f"document.querySelector('[data-preview-tab=\"{tab_id}\"]').click();")
+                is_active = cdp.eval_js(f"return !document.getElementById('preview-panel-{tab_id}').classList.contains('hidden');")
+                assert is_active, f"Tab {tab_id} did not activate"
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
+            cdp.wait_for("document.getElementById('export-vm-trust-text')?.textContent?.includes('PASS')")
+            _assert_or_update_golden("06_built_light_table_1440_dark.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            cdp.eval_js("document.getElementById('toggle-projects-btn').click();")
+            cdp.wait_for("document.querySelectorAll('#saved-projects-list .project-card').length >= 2")
+            cdp.eval_js("document.querySelectorAll('#saved-projects-list .project-card')[0].click();")
+            cdp.wait_for("document.getElementById('qa-certified-pill')?.textContent?.includes('PASS')")
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
+            cdp.wait_for("document.getElementById('export-vm-trust-text')?.textContent?.includes('PASS')")
+            _assert_or_update_golden("07_built_light_table_1440_light.png", cdp.screenshot_png(), update_goldens)
+
+            # Open blocked craft proj_blocked01 (Light & Dark)
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            cdp.eval_js("document.getElementById('toggle-projects-btn').click();")
+            cdp.wait_for("document.querySelectorAll('#saved-projects-list .project-card').length >= 2")
+            cdp.eval_js("document.querySelectorAll('#saved-projects-list .project-card')[1].click();")
+            cdp.wait_for("document.getElementById('qa-certified-pill')?.textContent?.includes('Blocked · 1 Severe')")
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
+
+            j5_blk = cdp.eval_js("""
+                return {
+                  pill: document.getElementById('qa-certified-pill').textContent,
+                  bannerHidden: document.getElementById('severe-blocker-banner').classList.contains('hidden'),
+                  defectText: document.getElementById('severe-blocker-list').textContent,
+                  autofixDisabled: document.getElementById('btn-autofix-severe').disabled,
+                  sendDisabled: document.getElementById('cricut-send-btn').disabled,
+                  sendTitle: document.getElementById('cricut-send-btn').title,
+                  zipText: document.getElementById('download-zip-btn').textContent.trim(),
+                };
+            """)
+            assert not j5_blk["bannerHidden"] and "SEVERE_MISSING_GLYPH_COMPONENT" in j5_blk["defectText"]
+            assert not j5_blk["autofixDisabled"] and j5_blk["sendDisabled"]
+            assert "Blocked" in j5_blk["sendTitle"]
+            assert j5_blk["zipText"] == "Download Bundle (ZIP · Unverified)", f"Unexpected blocked ZIP label: {j5_blk}"
+            _assert_or_update_golden("08_severe_blocker_1440_dark.png", cdp.screenshot_png(), update_goldens)
+
+            # Also verify 409 Conflict from backend /cricut/send directly in browser context
+            allow_expected_409 = True
+            status_409 = cdp.eval_js("""
+                const r = await fetch('/api/projects/proj_blocked01/cricut/send', {
+                  method: 'POST',
+                  headers: {'Content-Type': 'application/json'},
+                  body: '{}'
+                });
+                return r.status;
+            """)
+            assert status_409 == 409, f"Expected 409 Conflict from /cricut/send, got {status_409}"
+            _collect_errors()
+            allow_expected_409 = False
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            cdp.eval_js("document.getElementById('toggle-projects-btn').click();")
+            cdp.wait_for("document.querySelectorAll('#saved-projects-list .project-card').length >= 2")
+            cdp.eval_js("document.querySelectorAll('#saved-projects-list .project-card')[1].click();")
+            cdp.wait_for("document.getElementById('qa-certified-pill')?.textContent?.includes('Blocked · 1 Severe')")
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
+            _assert_or_update_golden("09_severe_blocker_1440_light.png", cdp.screenshot_png(), update_goldens)
+            print("[PASS] Journey 5: Built Light Table & Crimson Severe Blocker Flow (Dark & Light + 409 Guard)")
+
+            # ---------------------------------------------------------------
+            # Journey 6: Theme Toggle (Auto -> Dark -> Light) Persistence & Zero FOUC
+            # ---------------------------------------------------------------
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'system'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            assert cdp.eval_js("return document.getElementById('theme-toggle-label').textContent === 'Auto';")
+            cdp.eval_js("document.getElementById('theme-toggle-btn').click();")
+            assert cdp.eval_js("return localStorage.getItem('cardstock_theme') === 'dark' && document.documentElement.dataset.theme === 'dark' && document.getElementById('theme-toggle-label').textContent === 'Dark';")
+            cdp.eval_js("document.getElementById('theme-toggle-btn').click();")
+            assert cdp.eval_js("return localStorage.getItem('cardstock_theme') === 'light' && document.documentElement.dataset.theme === 'light' && document.getElementById('theme-toggle-label').textContent === 'Light';")
+            cdp.eval_js("location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            assert cdp.eval_js("return localStorage.getItem('cardstock_theme') === 'light' && document.documentElement.dataset.theme === 'light';")
+            print("[PASS] Journey 6: Theme Toggle (Auto -> Dark -> Light) Persistence Across Reload")
+
+            # ---------------------------------------------------------------
+            # Journey 7: Limited Palette & Paper Finish Indicators (Dark & Light)
+            # ---------------------------------------------------------------
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            cdp.eval_js("""
+                const inp = document.getElementById('chat-input');
+                inp.value = 'a Christmas tree shadow box using only glitter red, green, and sparkling white';
+                document.getElementById('chat-send-btn').click();
+            """)
+            cdp.wait_for(
+                "!document.getElementById('stage-pane').classList.contains('hidden') && "
+                "!document.getElementById('palette-locked-pill').classList.contains('hidden') && "
+                "document.querySelectorAll('#custom-palette-chips .palette-chip').length === 3"
+            )
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"bom\"]').click();")
+            cdp.wait_for("document.querySelectorAll('#swatches-list .swatch-row .finish-badge').length >= 3")
+            j7_dark = cdp.eval_js("""
+                const lockPill = document.getElementById('palette-locked-pill');
+                const palCard = document.getElementById('custom-palette-section');
+                const chipFinishes = Array.from(document.querySelectorAll('#custom-palette-chips .finish-badge')).map(el => el.dataset.finish);
+                const rowFinishes = Array.from(document.querySelectorAll('#swatches-list .finish-badge')).map(el => el.dataset.finish);
+                const chatText = document.getElementById('chat-messages').textContent.toLowerCase();
+                return {
+                  theme: document.documentElement.dataset.theme,
+                  lockHidden: lockPill.classList.contains('hidden'),
+                  lockText: lockPill.textContent.trim(),
+                  palVisible: !palCard.classList.contains('hidden'),
+                  chipFinishes,
+                  rowFinishes,
+                  ackGlitter: chatText.includes('glitter') && chatText.includes('shimmer'),
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert j7_dark["theme"] == "dark" and not j7_dark["lockHidden"] and j7_dark["palVisible"], f"Journey 7 dark failed: {j7_dark}"
+            assert {"glitter", "matte", "shimmer"}.issubset(set(j7_dark["chipFinishes"])), f"Missing chip finishes: {j7_dark}"
+            assert {"glitter", "matte", "shimmer"}.issubset(set(j7_dark["rowFinishes"])), f"Missing swatch row finishes: {j7_dark}"
+            assert j7_dark["ackGlitter"] and not j7_dark["overflow"], f"Journey 7 dark assertion failed: {j7_dark}"
+            _assert_or_update_golden("10_limited_palette_finishes_1440_dark.png", cdp.screenshot_png(), update_goldens)
+
+            # Switch directly to Light Mode and verify same limited palette + finish badges
+            cdp.eval_js("document.getElementById('theme-toggle-btn').click();")
+            cdp.wait_for("document.documentElement.dataset.theme === 'light'")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("11_limited_palette_finishes_1440_light.png", cdp.screenshot_png(), update_goldens)
+            print("[PASS] Journey 7: Limited Palette & Paper Finish Indicators (Dark & Light)")
+
+            _collect_errors()
+            assert not unexpected_errors, f"Unexpected browser console/network errors: {unexpected_errors}"
+        finally:
+            cdp.close()
+            chrome_proc.terminate()
+            try:
+                chrome_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                chrome_proc.kill()
+            server.should_exit = True
+            srv_thread.join(timeout=5)
+
+    print(f"UI E2E & GOLDENS SUITE PASS (7/7 journeys) in {time.perf_counter() - t0:.2f}s.")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Deterministic UI E2E & Screenshot Golden Regression Suite")
+    parser.add_argument("--update-goldens", action="store_true", help="Capture/update baseline golden PNGs under qa/ui_goldens/")
+    args = parser.parse_args()
+    return run_suite(update_goldens=bool(args.update_goldens))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
