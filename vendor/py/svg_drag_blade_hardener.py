@@ -2870,11 +2870,13 @@ def harden_svg_for_drag_blade(
     rdp_eps_mm=0.08,
     audit_report: bool = True,
     allow_cubic_upgrade: bool = True,
+    preserve_layer_indices=None,
 ):
-    """Harden Cut paths in in_svg_path while preserving _Pen_ groups verbatim and bounding Hausdorff drift."""
+    """Harden Cut paths in in_svg_path while preserving _Pen_ groups and optional contour-relief layers."""
     with open(in_svg_path, "r", encoding="utf-8") as f:
         txt = f.read()
 
+    preserve_set = {int(idx) for idx in (preserve_layer_indices or ())}
     acute_guard = float(acute_deg) + 1.8
     micro_guard = float(micro_mm) + 0.035
     harden_micro_mm = max(float(micro_mm), 0.28)
@@ -2887,7 +2889,8 @@ def harden_svg_for_drag_blade(
     raw_layers = []
     preserved_d_by_layer = []
     preserved_sub_d_by_layer = []
-    for (d_start, d_end), d_str, path_mat in _iter_cut_paths(txt):
+    for layer_iter_idx, ((d_start, d_end), d_str, path_mat) in enumerate(_iter_cut_paths(txt)):
+        layer_rdp_eps = 0.0 if layer_iter_idx in preserve_set else rdp_eps_mm
         prim_subs = _parse_svg_subpath_primitives_mm(d_str, mat=path_mat, acute_deg=acute_guard)
         has_cubic = any(any(p[0] == "C" for p in prims) for prims, _pc in prim_subs)
         subs = _sample_subpaths_mm(d_str, mat=path_mat)
@@ -2941,7 +2944,7 @@ def harden_svg_for_drag_blade(
                     acute_deg=acute_guard,
                     micro_mm=harden_micro_mm,
                     fillet_mm=fillet_mm,
-                    rdp_eps_mm=rdp_eps_mm,
+                    rdp_eps_mm=layer_rdp_eps,
                 )
             if closed and len(h_pts) >= 2 and np.hypot(*(h_pts[0] - h_pts[-1])) < 1e-4:
                 h_pts = h_pts[:-1]
@@ -2985,6 +2988,7 @@ def harden_svg_for_drag_blade(
         _d_start, _d_end, _inv_mat, _path_mat, hardened_subs = raw_layers[li]
         prev_rings = layer_closed_rings[li - 1] if li > 0 else None
         next_rings = layer_closed_rings[li + 1] if (li + 1) < len(raw_layers) else None
+        layer_rdp_eps = 0.0 if li in preserve_set else rdp_eps_mm
         final_subs = _heal_sheet_spatial_and_ring_hazards(
             hardened_subs,
             prev_rings_mm=prev_rings,
@@ -2992,7 +2996,7 @@ def harden_svg_for_drag_blade(
             acute_deg=acute_guard,
             micro_mm=harden_micro_mm,
             fillet_mm=fillet_mm,
-            rdp_eps_mm=rdp_eps_mm,
+            rdp_eps_mm=layer_rdp_eps,
         )
         final_subs_by_idx[li] = final_subs
         layer_modified_pass2[li] = final_subs is not hardened_subs
@@ -3008,6 +3012,7 @@ def harden_svg_for_drag_blade(
             continue
         prev_rings = layer_closed_rings[li - 1]
         next_rings = layer_closed_rings[li + 1] if (li + 1) < len(raw_layers) else None
+        layer_rdp_eps = 0.0 if li in preserve_set else rdp_eps_mm
         final_subs = _heal_sheet_spatial_and_ring_hazards(
             final_subs_by_idx[li],
             prev_rings_mm=prev_rings,
@@ -3015,7 +3020,7 @@ def harden_svg_for_drag_blade(
             acute_deg=acute_guard,
             micro_mm=harden_micro_mm,
             fillet_mm=fillet_mm,
-            rdp_eps_mm=rdp_eps_mm,
+            rdp_eps_mm=layer_rdp_eps,
         )
         final_subs_by_idx[li] = final_subs
         layer_closed_rings[li] = [h_pts for h_pts, closed, _a in final_subs if closed and len(h_pts) >= 3]

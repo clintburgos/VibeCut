@@ -487,17 +487,26 @@ def compile_stack_to_svg_v8(
         "modeB_pen_strokes": tot_pen_strokes, "layer_details": [],
     }
     used_hexes = set()
-    n_layers = max(
-        len(layer_masks) if layer_masks else 0,
-        len(vector_layer_paths_pt) if vector_layer_paths_pt else 0,
-        len(vector_rings_mm) if vector_rings_mm else 0,
-    )
+    if layer_masks:
+        n_layers = len(layer_masks)
+    else:
+        n_layers = max(
+            len(vector_layer_paths_pt) if vector_layer_paths_pt else 0,
+            len(vector_rings_mm) if vector_rings_mm else 0,
+            len(colors_out),
+        )
     compiled_entries = []
     for i in range(n_layers):
-        col = colors_out[i]
-        name = layer_names[i]
-        vec_d = vector_layer_paths_pt[i] if (vector_layer_paths_pt and i < len(vector_layer_paths_pt)) else None
-        vec_rings = vector_rings_mm[i] if (vector_rings_mm and i < len(vector_rings_mm)) else None
+        col = colors_out[i] if i < len(colors_out) else (colors_out[-1] if colors_out else "#FAF7F0")
+        name = layer_names[i] if (layer_names and i < len(layer_names)) else f"L{i:02d}"
+        if isinstance(vector_layer_paths_pt, dict):
+            vec_d = vector_layer_paths_pt.get(i, vector_layer_paths_pt.get(str(i)))
+        else:
+            vec_d = vector_layer_paths_pt[i] if (vector_layer_paths_pt and i < len(vector_layer_paths_pt)) else None
+        if isinstance(vector_rings_mm, dict):
+            vec_rings = vector_rings_mm.get(i, vector_rings_mm.get(str(i)))
+        else:
+            vec_rings = vector_rings_mm[i] if (vector_rings_mm and i < len(vector_rings_mm)) else None
 
         if isinstance(vec_d, dict) and vec_d.get("d"):
             d_str = _ensure_inner_holes_before_outer_d(_scale_d_str(str(vec_d["d"]), scale_fit))

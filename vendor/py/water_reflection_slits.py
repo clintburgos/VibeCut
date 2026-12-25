@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
+from .contour_lattices import mask_to_shapely_geom_mm, synthesize_contour_lattice_overlay
 from .semantic_detail_triage import (
     _color_to_lab,
     _disk_kernel,
@@ -172,6 +173,8 @@ def carve_backlit_water_reflection_slits(
     max_carved_frac: float = 0.28,
     min_slit_len_mm: float = 4.2,
     max_run_mm: float = 20.0,
+    style_profile: str = "classic",
+    water_paper_finish: Optional[str] = "matte",
 ) -> Tuple[List[np.ndarray], Dict[str, Any]]:
     """Carve staggered, shadow-well-calibrated horizontal reflection slits into the water sheet to expose deeper layers."""
     out_masks = [np.asarray(m, dtype=bool).copy() for m in masks_b2f]
@@ -235,6 +238,46 @@ def carve_backlit_water_reflection_slits(
             "reason": "empty_safe_core",
             "slits": [],
         }
+
+    if str(style_profile or "classic").strip().lower() == "contour_relief":
+        w_mm = float(W) / ppm_f
+        h_mm = float(H) / ppm_f
+        host_geom_mm = mask_to_shapely_geom_mm(out_masks[k_water], w_mm, h_mm, simplify_mm=0.18)
+        lat = synthesize_contour_lattice_overlay(
+            "wave_lattice",
+            host_geom_mm,
+            region_mask=omega_safe,
+            w_mm=w_mm,
+            h_mm=h_mm,
+            paper_finish=water_paper_finish,
+            max_holes=48,
+            max_svg_kb=45.0,
+        )
+        if lat["rings_mm"] and lat["hole_count"] >= 2 and lat["max_pieces"] == 1:
+            canvas_u8 = np.zeros((H, W), dtype=np.uint8)
+            for poly_rec in lat["rings_mm"]:
+                ext_pts = np.rint(np.array(poly_rec["exterior"], dtype=np.float64) * ppm_f).astype(np.int32)
+                if len(ext_pts) >= 3:
+                    cv2.fillPoly(canvas_u8, [ext_pts], 1)
+                for h_ring in poly_rec.get("holes") or []:
+                    h_pts = np.rint(np.array(h_ring, dtype=np.float64) * ppm_f).astype(np.int32)
+                    if len(h_pts) >= 3:
+                        cv2.fillPoly(canvas_u8, [h_pts], 0)
+            carved_m = (canvas_u8 > 0) & out_masks[0]
+            for u in range(k_water + 1, n_layers):
+                carved_m |= out_masks[u]
+            n_cc_w = int(cv2.connectedComponents(carved_m.astype(np.uint8), connectivity=8)[0] - 1)
+            if n_cc_w == 1 and int((carved_m & (~out_masks[0])).sum()) == 0:
+                out_masks[k_water] = carved_m
+                return out_masks, {
+                    "carved_count": int(lat["hole_count"]),
+                    "water_layer_idx": k_water,
+                    "overhang_px": 0,
+                    "carved_water_frac": round(float((~carved_m & water_mask).sum()) / max(float(water_px), 1.0), 4),
+                    "slits": [],
+                    "rings_mm": lat["rings_mm"],
+                    "texture_op": "wave_lattice",
+                }
 
     # 3. Compute zero-extra-color backlit reflection gain G_refl(x, y, j) across deeper sheets j < k_water
     src_aligned = (

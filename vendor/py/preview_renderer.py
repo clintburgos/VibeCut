@@ -182,10 +182,16 @@ def render_25d_cardstock_v8(
     add_grain: bool = True,
     spacer_layers_list: Optional[Sequence[int]] = None,
     z_mm_list: Optional[Sequence[float]] = None,
+    finishes_list: Optional[Sequence[str]] = None,
 ) -> np.ndarray:
     """Render physically shaded 2.5D cardstock relief with supersampled smooth edges and host-plane Joy Pen strokes."""
     n_layers = len(layer_masks)
     z_sorted: Optional[List[float]] = None
+    finishes_sorted: Optional[List[str]] = (
+        [str(f or "matte").strip().lower() for f in finishes_list]
+        if finishes_list is not None and len(finishes_list) == n_layers
+        else None
+    )
     orig_to_sorted = {i: i for i in range(n_layers)}
     if z_mm_list is not None and len(z_mm_list) == n_layers:
         order = sorted(range(n_layers), key=lambda idx: (float(z_mm_list[idx]), idx))
@@ -195,6 +201,8 @@ def render_25d_cardstock_v8(
         bondings = [bondings[i] for i in order]
         if spacer_layers_list is not None and len(spacer_layers_list) == n_layers:
             spacer_layers_list = [spacer_layers_list[i] for i in order]
+        if finishes_sorted is not None:
+            finishes_sorted = [finishes_sorted[i] for i in order]
         z_sorted = [float(z_mm_list[i]) for i in order]
 
     H, W = layer_masks[0].shape
@@ -366,6 +374,31 @@ def render_25d_cardstock_v8(
         if has_vis or np.any(solid_support):
             rgb = np.array(_hex_to_rgb(col), dtype=np.float32)
             layer_col = np.clip(rgb[None, None, :] + grain, 0, 255)
+            layer_fin = finishes_sorted[li] if finishes_sorted is not None else "matte"
+            if layer_fin == "glitter":
+                glit_rng = np.random.default_rng(7919 + li)
+                u_spark = glit_rng.random((H, W, 1), dtype=np.float32)
+                flake_var = glit_rng.normal(0.0, 5.5, (H, W, 1)).astype(np.float32)
+                sparkle = np.where(u_spark > 0.985, 22.0 + (u_spark - 0.985) / 0.015 * 42.0, 0.0)
+                glit_rgb = np.where(
+                    u_spark > 0.994,
+                    np.minimum(255.0, rgb[None, None, :] * 0.55 + 145.0),
+                    layer_col + flake_var + sparkle,
+                )
+                layer_col = np.clip(glit_rgb, 0, 255)
+            elif layer_fin == "shimmer":
+                yy_s, xx_s = np.mgrid[0:H, 0:W]
+                diag = (xx_s * 0.72 + yy_s * 0.69) / max(1.0, float(max(H, W)))
+                sheen_band = (np.sin(diag * 7.5 + li * 0.8) * 5.5 + 2.5).astype(np.float32)[..., None]
+                sh_rng = np.random.default_rng(9013 + li)
+                u_pearl = sh_rng.random((H, W, 1), dtype=np.float32)
+                pearl = np.where(u_pearl > 0.992, 14.0, 0.0)
+                layer_col = np.clip(layer_col + sheen_band + pearl, 0, 255)
+            elif layer_fin == "foil":
+                yy_s, xx_s = np.mgrid[0:H, 0:W]
+                diag = (xx_s * 0.80 - yy_s * 0.60) / max(1.0, float(max(H, W)))
+                foil_band = (np.exp(-((diag - 0.25) / 0.22) ** 2) * 26.0 - 4.0).astype(np.float32)[..., None]
+                layer_col = np.clip(layer_col + foil_band, 0, 255)
             near_vis = (cv2.dilate(vis_u8, k5) > 0) if has_vis else np.zeros((H, W), dtype=bool)
             alpha_m = np.where(near_vis | solid_support, alpha_full, 0.0)[..., None]
             # Smooth anti-aliased directional top-left bevel highlight (strictly suppressed over same-swatch seams)

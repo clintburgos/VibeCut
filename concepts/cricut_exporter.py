@@ -7,7 +7,7 @@ import shutil
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -15,6 +15,7 @@ from contracts import (
     BLADE_LIFTS_MAX,
     CRICUT_FINISH_MATERIAL_MAP,
     CUT_TIME_MAX_MIN,
+    DEFAULT_ZONE_FOAM_MM,
     GLITTER_MIN_PEEL_NECK_MM,
     JOY_XTRA_MAX_H_MM,
     JOY_XTRA_MAX_W_MM,
@@ -22,12 +23,14 @@ from contracts import (
     REQUIRED_BUNDLE_FILES,
     SVG_MAX_BYTES,
     SVG_MAX_KB,
+    VALID_STYLE_PROFILES,
     VM_BLADE_OFFSET_MM,
     VM_DRAG_LOOP_MIN_RADIUS_MM,
     VM_DRAG_LOOP_MIN_SWEEP_DEG,
     VM_SWIVEL_ACUTE_FAIL_DEG,
     estimate_cut_time_min_raw,
     fmt_strip_mm,
+    map_sub_stack_to_canonical_bonding,
     normalize_hex_color,
     normalize_palette_finishes,
     normalize_paper_finish,
@@ -475,6 +478,105 @@ def estimate_joy_xtra_mats(colors: List[str], target_w_mm: float, target_h_mm: f
 _estimate_physical_joy_xtra_mats = estimate_joy_xtra_mats
 
 
+def check_pre_export_budget(
+    svg_path: Optional[Path | str] = None,
+    svg_text: Optional[str] = None,
+    colors: Optional[Sequence[str]] = None,
+    target_w_mm: float = 0.0,
+    target_h_mm: float = 0.0,
+    min_mats: int = 0,
+    soft_kb: float = 610.0,
+    hard_kb: float = SVG_MAX_KB,
+    soft_lifts: int = 1150,
+    hard_lifts: int = BLADE_LIFTS_MAX,
+    soft_cut_min: float = 33.5,
+    hard_cut_min: float = CUT_TIME_MAX_MIN,
+) -> Dict[str, Any]:
+    """Audit pre-export / compiled SVG geometry against Joy Xtra hole, KB, lift, and cut-time ceilings."""
+    svg_bytes = 0
+    cut_path_m_raw = 0.0
+    lifts = 0
+    group_count = len(colors or [])
+
+    if svg_path is not None and Path(svg_path).is_file():
+        p = Path(svg_path)
+        svg_bytes = p.stat().st_size
+        mfg = parse_svg_mfg(str(p))
+        cut_path_m_raw = float(mfg.get("cut_path_m_raw", mfg.get("cut_path_m", 0.0)))
+        lifts = int(mfg.get("blade_lifts", 0))
+    elif svg_text is not None:
+        raw_txt = str(svg_text)
+        svg_bytes = len(raw_txt.encode("utf-8"))
+        try:
+            root = ET.fromstring(raw_txt)
+        except ET.ParseError:
+            root = None
+        if root is not None:
+            cut_paths_found: List[str] = []
+
+            def _walk(node: ET.Element, in_pen: bool = False) -> None:
+                tag = node.tag.split("}")[-1].lower()
+                nid = str(node.attrib.get("id") or "")
+                op = str(node.attrib.get("data-operation") or "").strip().lower()
+                is_pen = in_pen or op == "draw" or ("_Pen_" in nid and not nid.endswith("_PenGroup"))
+                if tag in ("defs", "clippath", "mask"):
+                    return
+                if tag == "path" and not is_pen:
+                    d_val = node.attrib.get("d")
+                    if d_val:
+                        cut_paths_found.append(d_val)
+                for ch in node:
+                    _walk(ch, is_pen)
+
+            _walk(root, False)
+            if group_count <= 0:
+                group_count = len(cut_paths_found)
+            for d_val in cut_paths_found:
+                len_pt, sub_lifts = _measure_path_d(d_val, IDENTITY_MAT)
+                cut_path_m_raw += (len_pt * MM_PER_PT) / 1000.0
+                lifts += int(sub_lifts)
+
+    if colors:
+        phys_mats = max(_estimate_physical_joy_xtra_mats(list(colors), target_w_mm, target_h_mm), int(min_mats or 0))
+    else:
+        phys_mats = max(1, int(min_mats or 0))
+
+    est_svg_kb = svg_bytes / 1024.0
+    est_min_raw = estimate_cut_time_min_raw(cut_path_m_raw, lifts, phys_mats)
+    est_cut_s = est_min_raw * 60.0
+    inner_holes = max(0, lifts - max(0, group_count))
+
+    soft_violations: List[str] = []
+    hard_violations: List[str] = []
+    if est_svg_kb > float(soft_kb):
+        soft_violations.append(f"est_svg_kb {est_svg_kb:.1f} > {float(soft_kb):.1f}")
+    if lifts > int(soft_lifts):
+        soft_violations.append(f"blade_lifts {lifts} > {int(soft_lifts)}")
+    if est_min_raw > float(soft_cut_min):
+        soft_violations.append(f"est_cut_min {est_min_raw:.2f} > {float(soft_cut_min):.2f}")
+
+    if est_svg_kb > float(hard_kb):
+        hard_violations.append(f"est_svg_kb {est_svg_kb:.1f} > {float(hard_kb):.1f}")
+    if lifts > int(hard_lifts):
+        hard_violations.append(f"blade_lifts {lifts} > {int(hard_lifts)}")
+    if est_min_raw > float(hard_cut_min):
+        hard_violations.append(f"est_cut_min {est_min_raw:.2f} > {float(hard_cut_min):.2f}")
+
+    return {
+        "hole_count": int(lifts),
+        "inner_hole_count": int(inner_holes),
+        "blade_lifts": int(lifts),
+        "est_svg_kb": round(est_svg_kb, 2),
+        "est_cut_s": round(est_cut_s, 1),
+        "est_cut_min": round(est_min_raw, 2),
+        "mat_swaps": int(phys_mats),
+        "within_soft_budget": len(soft_violations) == 0,
+        "within_hard_budget": len(hard_violations) == 0,
+        "soft_violations": soft_violations,
+        "hard_violations": hard_violations,
+    }
+
+
 def compile_svg(
     masks: List[Any],
     colors: List[str],
@@ -490,8 +592,24 @@ def compile_svg(
     vector_layer_paths_pt: Optional[List[Any]] = None,
     vector_rings_mm: Optional[List[Any]] = None,
     text_layer_indices: Optional[List[int]] = None,
+    style_profile: str = "classic",
+    contour_layer_indices: Optional[List[int]] = None,
+    preserve_layer_indices: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
     """Compile stack to exact-scale 1:1 mm SVG, harden drag-blade corners, and clean up temporary raw SVG."""
+    canon_style = str(style_profile or "classic").strip().lower()
+    if canon_style not in VALID_STYLE_PROFILES:
+        canon_style = "classic"
+    if preserve_layer_indices is not None:
+        preserved_set = {int(i) for i in preserve_layer_indices}
+    elif contour_layer_indices is not None:
+        preserved_set = {int(i) for i in contour_layer_indices}
+    elif canon_style == "contour_relief" and vector_rings_mm:
+        preserved_set = {i for i, rings in enumerate(vector_rings_mm) if rings}
+    else:
+        preserved_set = set()
+    preserve_list = sorted(preserved_set) if preserved_set else None
+
     stack_stub: Dict[str, Any] = {
         "masks": masks,
         "colors": colors,
@@ -507,23 +625,43 @@ def compile_svg(
     if text_layer_indices is not None:
         stack_stub["text_layer_indices"] = [int(i) for i in text_layer_indices]
     compile_exact_scale_svg_v2(stack_stub, str(raw_svg_path), target_w_mm, target_h_mm)
+    pre_budget = check_pre_export_budget(
+        svg_path=raw_svg_path,
+        colors=colors,
+        target_w_mm=target_w_mm,
+        target_h_mm=target_h_mm,
+        min_mats=min_mats,
+    )
     # Adaptive RDP simplification keeps complex 14-layer photos within canonical Joy Xtra ceilings while retaining best pass
     best_tmp = Path(str(hard_svg_path) + ".best.tmp")
     best_score = None
     best_mfg: Dict[str, Any] = {}
     max_kb = SVG_MAX_KB - 40.0
-    max_min = CUT_TIME_MAX_MIN - 1.0
+    max_min = 33.5 if preserved_set else (CUT_TIME_MAX_MIN - 1.0)
     max_lifts = BLADE_LIFTS_MAX - 50
     phys_mats = max(_estimate_physical_joy_xtra_mats(colors, target_w_mm, target_h_mm), int(min_mats or 0))
+    eps_schedule = (0.0, 0.08, 0.14, 0.22, 0.32, 0.42) if preserved_set else (0.08, 0.14, 0.22, 0.32, 0.42)
     try:
-        for eps_mm in (0.08, 0.14, 0.22, 0.32, 0.42):
-            harden_svg_for_drag_blade(str(raw_svg_path), str(hard_svg_path), rdp_eps_mm=eps_mm, audit_report=False)
+        for eps_mm in eps_schedule:
+            harden_svg_for_drag_blade(
+                str(raw_svg_path),
+                str(hard_svg_path),
+                rdp_eps_mm=eps_mm,
+                audit_report=False,
+                preserve_layer_indices=preserve_list,
+            )
             # Re-fit final hardened coordinates cleanly to [0, target_w_pt] x [0, target_h_pt] -> exact 0.000mm scale error!
             fit_svg_geometry_to_exact_viewbox(str(hard_svg_path), target_w_mm, target_h_mm)
             # ALWAYS re-audit blade hazards AFTER coordinate refitting so scaling can never sneak hairpins/jitter past!
             post_audit = audit_svg_blade_hazards(str(hard_svg_path))
             if int(post_audit["hairpin_corners"]) > 0 or int(post_audit["micro_jitter_segs"]) > 0:
-                harden_svg_for_drag_blade(str(hard_svg_path), str(hard_svg_path), rdp_eps_mm=0.0, audit_report=False)
+                harden_svg_for_drag_blade(
+                    str(hard_svg_path),
+                    str(hard_svg_path),
+                    rdp_eps_mm=0.0,
+                    audit_report=False,
+                    preserve_layer_indices=preserve_list,
+                )
                 fit_svg_geometry_to_exact_viewbox(str(hard_svg_path), target_w_mm, target_h_mm)
                 post_audit = audit_svg_blade_hazards(str(hard_svg_path))
             if int(post_audit["hairpin_corners"]) > 0 or int(post_audit["micro_jitter_segs"]) > 0:
@@ -535,6 +673,7 @@ def compile_svg(
                     rdp_eps_mm=0.0,
                     audit_report=False,
                     allow_cubic_upgrade=False,
+                    preserve_layer_indices=preserve_list,
                 )
                 fit_svg_geometry_to_exact_viewbox(str(hard_svg_path), target_w_mm, target_h_mm)
                 post_audit = audit_svg_blade_hazards(str(hard_svg_path))
@@ -596,11 +735,22 @@ def compile_svg(
     )
     best_mfg["compiled_w_mm"] = compiled_w_mm
     best_mfg["compiled_h_mm"] = compiled_h_mm
+    post_budget = check_pre_export_budget(
+        svg_path=hard_svg_path,
+        colors=colors,
+        target_w_mm=target_w_mm,
+        target_h_mm=target_h_mm,
+        min_mats=min_mats,
+    )
+    best_mfg["pre_export_budget"] = pre_budget
+    best_mfg["post_export_budget"] = post_budget
     return {
         "svg_path": str(hard_svg_path),
         "mfg": best_mfg,
         "compiled_w_mm": compiled_w_mm,
         "compiled_h_mm": compiled_h_mm,
+        "pre_export_budget": pre_budget,
+        "post_export_budget": post_budget,
     }
 
 
@@ -719,9 +869,21 @@ def package_zip(
     text_style: Optional[str] = None,
     palette_finishes: Optional[Dict[str, str]] = None,
     palette_locked: bool = False,
+    style_profile: Optional[str] = None,
+    zone_foam_mm: Optional[float] = None,
 ) -> Path:
     """Write Cricut Design Space + foam-tape assembly instructions and package bundle.zip."""
     effective_locked = bool(palette_locked or spec_dict.get("palette_locked", False))
+    eff_style = str(style_profile or spec_dict.get("style_profile") or "classic").strip().lower()
+    if eff_style not in VALID_STYLE_PROFILES:
+        eff_style = "classic"
+    raw_zfm = zone_foam_mm if zone_foam_mm is not None else spec_dict.get("zone_foam_mm")
+    if raw_zfm is None:
+        for p in (placements or []):
+            if p.get("zone_foam_mm") is not None:
+                raw_zfm = p.get("zone_foam_mm")
+                break
+    eff_zone_foam_mm = float(raw_zfm if raw_zfm is not None else DEFAULT_ZONE_FOAM_MM)
     raw_finishes = palette_finishes if palette_finishes is not None else spec_dict.get("palette_finishes")
     try:
         fin_map = normalize_palette_finishes(raw_finishes) or {}
@@ -735,7 +897,21 @@ def package_zip(
     actual_h = float(mh.group(1)) if mh else float(spec_dict.get("h_mm", 0.0))
     pen_ids = re.findall(r'id="([^"]*_Pen_#?[0-9A-Fa-f]{6})"', svg_txt)
     has_pen = bool(int(pen_layers or 0) > 0 or pen_ids)
-    has_flat_glue = any(s.get("bonding") == "FLAT_GLUE" for s in swatches)
+    pl_by_idx = {int(p["layer_idx"]): p for p in (placements or [])}
+
+    def _swatch_sub_stack(s_row: Dict[str, Any]) -> str:
+        li = int(s_row.get("layer_idx", 0))
+        pl_row = pl_by_idx.get(li, {})
+        raw_sub = s_row.get("sub_stack_bonding") or pl_row.get("sub_stack_bonding")
+        if raw_sub:
+            return str(raw_sub).strip().upper()
+        b_raw = str(s_row.get("bonding") or pl_row.get("bonding") or "FLAT_GLUE").strip().upper()
+        return "FOAM_SPACER" if b_raw == "FOAM_TAPE" else b_raw
+
+    has_flat_glue = any(map_sub_stack_to_canonical_bonding(_swatch_sub_stack(s), s.get("bonding", "FLAT_GLUE")) == "FLAT_GLUE" for s in swatches)
+    has_adhesive_sheet = any(_swatch_sub_stack(s) == "ADHESIVE_SHEET" for s in swatches) or any(
+        str(p.get("sub_stack_bonding") or "").strip().upper() == "ADHESIVE_SHEET" for p in (placements or [])
+    )
     has_stencil_plaque = bool(
         str(text_style or "").strip().lower() == "stencil_cutout"
         or bool(re.search(r'id="[^"]*(?:Banner_Stencil|Greeting_Stencil|Stencil_Text|StencilText)[^"]*"', svg_txt, re.IGNORECASE))
@@ -744,14 +920,20 @@ def package_zip(
     spacer_notes: List[str] = []
     for p in (placements or []):
         sp_n = int(p.get("spacer_layers", 0))
-        if sp_n > 1:
+        p_zone_mm = float(p.get("zone_foam_mm") or eff_zone_foam_mm)
+        gap_mm = float(p.get("foam_gap_mm") or (sp_n * p_zone_mm))
+        if sp_n > 1 or (sp_n >= 1 and p_zone_mm > 0.85):
             spacer_notes.append(
-                f"- Foam Spacer Block (L{p['layer_idx']:02d}): Use a ~{sp_n * 0.8:.1f} mm thick craft-foam strip "
-                f"(or {sp_n}x stacked 0.8 mm foam-tape squares) along the marked back zones so L{p['layer_idx']:02d} sits level above adjacent foreground layers."
+                f"- Foam Spacer Block (L{p['layer_idx']:02d}): Use a ~{gap_mm:.1f} mm thick craft-foam strip "
+                f"(or {sp_n}x stacked {p_zone_mm:.1f} mm foam-tape squares) along the marked back zones so L{p['layer_idx']:02d} sits level above adjacent foreground layers."
             )
 
-    glue_part = " + precision tacky glue (for FLAT_GLUE layers)" if has_flat_glue else ""
-    pl_by_idx = {int(p["layer_idx"]): p for p in (placements or [])}
+    glue_parts: List[str] = []
+    if has_adhesive_sheet:
+        glue_parts.append("double-sided adhesive sheets (ADHESIVE SHEET • FLUSH, 0.05 mm)")
+    if has_flat_glue:
+        glue_parts.append("precision tacky glue (for FLAT_GLUE layers)")
+    glue_part = (" + " + " + ".join(glue_parts)) if glue_parts else ""
     has_non_seq_mount = any(
         p.get("mount_host_layer") is not None and int(p["mount_host_layer"]) != int(p["layer_idx"]) - 1
         for p in (placements or [])
@@ -759,10 +941,11 @@ def package_zip(
     )
 
     is_led_mode = spec_dict.get("mode") == "led_lightbox"
+    foam_unit_lbl = f"{eff_zone_foam_mm:.1f} mm" if (has_adhesive_sheet or abs(eff_zone_foam_mm - 0.8) > 0.05) else "0.8 mm"
     adh_line = (
-        f"- Adhesive: 0.8 mm double-sided foam tape (2.5-3.0 mm perimeter strips only; 0 interior micro-dots in backlit window){glue_part}"
+        f"- Adhesive: {foam_unit_lbl} double-sided foam tape (2.5-3.0 mm perimeter strips only; 0 interior micro-dots in backlit window){glue_part}"
         if is_led_mode
-        else f"- Adhesive: 0.8 mm double-sided foam tape (2.5-3.0 mm strips & 4.0 mm mini foam squares){glue_part}"
+        else f"- Adhesive: {foam_unit_lbl} double-sided foam tape (2.5-3.0 mm strips & 4.0 mm mini foam squares){glue_part}"
     )
     led_preview_lines: List[str] = []
     if is_led_mode:
@@ -885,7 +1068,17 @@ def package_zip(
         li = int(s["layer_idx"])
         pl = pl_by_idx.get(li, {})
         sp_n = int(s.get("spacer_layers", pl.get("spacer_layers", 0)))
-        sp_tag = f" ({sp_n}x0.8mm spacer)" if (s.get("bonding") == "FOAM_TAPE" and sp_n > 1) else ""
+        sub_stack = _swatch_sub_stack(s)
+        canon_bonding = map_sub_stack_to_canonical_bonding(sub_stack, str(s.get("bonding", "FLAT_GLUE")))
+        p_zone_mm = float(pl.get("zone_foam_mm") or eff_zone_foam_mm)
+        sp_tag = (
+            f" ({sp_n}x{p_zone_mm:.1f}mm spacer)"
+            if (canon_bonding == "FOAM_TAPE" and (sp_n > 1 or abs(p_zone_mm - 0.8) > 0.05))
+            else ""
+        )
+        dz_id = s.get("depth_zone_id") if s.get("depth_zone_id") is not None else pl.get("depth_zone_id")
+        dz_tag = f" [Zone {dz_id}]" if dz_id is not None else ""
+        bonding_lbl = f"{canon_bonding} (ADHESIVE SHEET • FLUSH)" if sub_stack == "ADHESIVE_SHEET" else canon_bonding
         host = pl.get("mount_host_layer")
         host_tag = f" [Mount on L{int(host):02d}]" if host is not None else ""
         strips_raw = pl.get("strips", [])
@@ -917,7 +1110,7 @@ def package_zip(
             adh_parts.append(f"Pads: {p_dims}")
         adh_tag = (" | " + " | ".join(adh_parts)) if adh_parts else ""
         _, mat_setting = layer_materials.get(li, ("matte", CRICUT_FINISH_MATERIAL_MAP["matte"]))
-        lines.append(f"  L{li:02d}: {s['swatch_name']} ({s['swatch_hex']}) [{mat_setting}] - {s['bonding']}{sp_tag}{host_tag}{adh_tag}")
+        lines.append(f"  L{li:02d}: {s['swatch_name']} ({s['swatch_hex']}) [{mat_setting}] - {bonding_lbl}{sp_tag}{dz_tag}{host_tag}{adh_tag}")
 
     instr_path = project_dir / "CRICUT_INSTRUCTIONS.txt"
     instr_path.write_text("\n".join(lines) + "\n", encoding="utf-8")

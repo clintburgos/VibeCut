@@ -11,6 +11,9 @@ import numpy as np
 from contracts import (
     CARDSTOCK_PACKS,
     CRICUT_FINISH_MATERIAL_MAP,
+    DEFAULT_ZONE_FOAM_MM,
+    MAX_STACK_HEIGHT_MM,
+    VALID_STYLE_PROFILES,
     normalize_hex_color,
     normalize_palette_finishes,
     normalize_paper_finish,
@@ -82,8 +85,32 @@ def plan_foam(
     multipiece_layer_indices: Optional[List[int]] = None,
     palette_finishes: Optional[Dict[str, str]] = None,
     palette_locked: bool = False,
+    style_profile: str = "classic",
+    zone_foam_mm: Optional[float] = None,
+    sub_stack_bondings: Optional[List[str]] = None,
+    depth_zone_ids: Optional[List[int]] = None,
+    layer_thicknesses_mm: Optional[List[float]] = None,
+    layer_metadata: Optional[List[Any]] = None,
+    layer_meta: Optional[List[Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[str], List[Dict[str, Any]], List[str], List[str]]:
     """Compute zero-bleed foam-tape placements, accurate pack/72-swatch names, and Cricut layer names."""
+    eff_layer_meta = layer_metadata if layer_metadata is not None else layer_meta
+    if eff_layer_meta:
+        if sub_stack_bondings is None:
+            sub_stack_bondings = [
+                (m.get("sub_stack_bonding") if isinstance(m, dict) else getattr(m, "sub_stack_bonding", None))
+                for m in eff_layer_meta
+            ]
+        if depth_zone_ids is None:
+            depth_zone_ids = [
+                (m.get("depth_zone_id") if isinstance(m, dict) else getattr(m, "depth_zone_id", None))
+                for m in eff_layer_meta
+            ]
+        if layer_thicknesses_mm is None:
+            layer_thicknesses_mm = [
+                (m.get("layer_thickness_mm") if isinstance(m, dict) else getattr(m, "layer_thickness_mm", None))
+                for m in eff_layer_meta
+            ]
     if is_led:
         paper_hex = colors[0] if colors else "#FAF7F0"
         swatches = _annotate_swatches_with_finishes(
@@ -121,7 +148,25 @@ def plan_foam(
             max_dots=0,
             perimeter_only=True,
             opaque_border_mask=opaque_border,
+            sub_stack_bondings=sub_stack_bondings,
+            depth_zone_ids=depth_zone_ids,
+            zone_foam_mm=zone_foam_mm,
+            layer_thicknesses_mm=layer_thicknesses_mm,
+            style_profile=style_profile,
         )
+        z_mm_list = _extract_layer_z_mm(placements, eff_bondings, len(masks), masks=masks, ppm=ppm)
+        for i_p, pl in enumerate(placements):
+            if i_p < len(z_mm_list):
+                pl["z_mm"] = z_mm_list[i_p]
+                if pl.get("stack_height_mm") is not None:
+                    pl["stack_height_mm"] = round(max(float(pl["stack_height_mm"]), float(z_mm_list[i_p])), 2)
+            if i_p < len(swatches):
+                if pl.get("sub_stack_bonding") is not None:
+                    swatches[i_p]["sub_stack_bonding"] = pl["sub_stack_bonding"]
+                if pl.get("depth_zone_id") is not None:
+                    swatches[i_p]["depth_zone_id"] = pl["depth_zone_id"]
+                if pl.get("layer_thickness_mm") is not None:
+                    swatches[i_p]["layer_thickness_mm"] = pl["layer_thickness_mm"]
         layer_names = [f"L{i:02d}_{'Base' if i == 0 else 'LED'}_Warm_Ivory" for i in range(len(masks))]
         return placements, eff_bondings, swatches, colors_72, layer_names
 
@@ -169,6 +214,18 @@ def plan_foam(
         colors_72 = [s["swatch_hex"] for s in swatches]
 
     swatches = _annotate_swatches_with_finishes(swatches, palette_finishes=palette_finishes)
+    if eff_layer_meta:
+        for idx_s, sw in enumerate(swatches):
+            if idx_s < len(eff_layer_meta):
+                lm = eff_layer_meta[idx_s]
+                lm_fin = lm.get("paper_finish") if isinstance(lm, dict) else getattr(lm, "paper_finish", None)
+                if lm_fin and not palette_finishes:
+                    try:
+                        n_fin = normalize_paper_finish(str(lm_fin))
+                        sw["finish"] = n_fin
+                        sw["cricut_material"] = CRICUT_FINISH_MATERIAL_MAP.get(n_fin, CRICUT_FINISH_MATERIAL_MAP["matte"])
+                    except ValueError:
+                        pass
 
     placements, eff_bondings = compute_human_foam_placements(
         masks,
@@ -176,6 +233,11 @@ def plan_foam(
         ppm,
         max_dots=max_dots,
         multipiece_layer_indices=multipiece_layer_indices,
+        sub_stack_bondings=sub_stack_bondings,
+        depth_zone_ids=depth_zone_ids,
+        zone_foam_mm=zone_foam_mm,
+        layer_thicknesses_mm=layer_thicknesses_mm,
+        style_profile=style_profile,
     )
     z_mm_list = _extract_layer_z_mm(placements, eff_bondings, len(masks), masks=masks, ppm=ppm)
     for i_p, pl in enumerate(placements):
@@ -183,6 +245,13 @@ def plan_foam(
             pl["z_mm"] = z_mm_list[i_p]
             if pl.get("stack_height_mm") is not None:
                 pl["stack_height_mm"] = round(max(float(pl["stack_height_mm"]), float(z_mm_list[i_p])), 2)
+        if i_p < len(swatches):
+            if pl.get("sub_stack_bonding") is not None:
+                swatches[i_p]["sub_stack_bonding"] = pl["sub_stack_bonding"]
+            if pl.get("depth_zone_id") is not None:
+                swatches[i_p]["depth_zone_id"] = pl["depth_zone_id"]
+            if pl.get("layer_thickness_mm") is not None:
+                swatches[i_p]["layer_thickness_mm"] = pl["layer_thickness_mm"]
     layer_names = format_cricut_layer_names(swatches, eff_bondings)
     return placements, eff_bondings, swatches, colors_72, layer_names
 
@@ -234,25 +303,29 @@ def _extract_layer_z_mm(
     for i in range(n_layers):
         p = placements[i] if i < len(placements) else {}
         bond = str(p.get("bonding") or (bondings[i] if i < len(bondings) else "FOAM_TAPE"))
+        step_t = float(p.get("layer_thickness_mm") or 0.25)
         if "z_mm" in p and p["z_mm"] is not None:
             z = float(p["z_mm"])
         elif i == 0 or bond in ("BASE", "BASE_SHEET"):
-            z = 0.25
+            z = step_t
         else:
             host = p.get("mount_host_layer")
             if host is not None and 0 <= int(host) < len(z_mm_list):
                 hz = z_mm_list[int(host)]
             else:
-                hz = z_mm_list[-1] if z_mm_list else 0.25
+                hz = z_mm_list[-1] if z_mm_list else step_t
             sp = int(p.get("spacer_layers", 1 if bond == "FOAM_TAPE" else 0))
+            zone_mm = float(p.get("zone_foam_mm") or 0.80)
+            foam_gap = float(p.get("foam_gap_mm")) if p.get("foam_gap_mm") is not None else (zone_mm * max(1, sp))
             if bond == "FOAM_TAPE":
-                z = hz + 0.80 * max(1, sp) + 0.25
+                sheet_only_t = max(0.20, step_t - (0.05 if p.get("sub_stack_bonding") == "ADHESIVE_SHEET" else 0.0))
+                z = hz + foam_gap + sheet_only_t
             elif bond == "SHAKER_WALL_2X":
-                z = hz + 1.60 + 0.25
+                z = hz + 1.60 + step_t
             elif bond == "ACETATE_GLUE":
                 z = hz + 0.15
             else:
-                z = hz + 0.25
+                z = hz + step_t
 
         if bool_masks is not None and i > 0 and bond != "ACETATE_GLUE":
             m_i = bool_masks[i]
@@ -269,7 +342,7 @@ def _extract_layer_z_mm(
                         continue
                     m_j = bool_masks[j]
                     if m_j.shape == m_i.shape and int(np.count_nonzero(m_i & m_j)) >= min_ov_px:
-                        z = max(z, z_mm_list[j] + 0.25)
+                        z = max(z, z_mm_list[j] + step_t)
 
         z_mm_list.append(round(z, 3))
     return z_mm_list
@@ -343,9 +416,10 @@ def render_previews(
         r25_img = render_led_backlight_v2(disp_masks, ppm, led_rgb=(255, 205, 125))
     else:
         spacer_list = [int(p.get("spacer_layers", 1)) for p in placements]
+        finishes_list = [str(sw.get("finish") or "matte").lower() for sw in swatches_eff]
         r25_img = render_25d_cardstock_v8(
             disp_masks, colors, bondings, ppm, pen_draw_paths=disp_pens, include_pen=True,
-            spacer_layers_list=spacer_list, z_mm_list=z_mm_list,
+            spacer_layers_list=spacer_list, z_mm_list=z_mm_list, finishes_list=finishes_list,
         )
     prev_png = out_dir / "preview_25d.png"
     cv2.imwrite(str(prev_png), cv2.cvtColor(r25_img, cv2.COLOR_RGB2BGR))
@@ -387,6 +461,11 @@ def advise_foam(
     has_frame: bool = True,
     multipiece_layer_indices: Optional[List[int]] = None,
     mode: str = "shadowbox_framed",
+    style_profile: str = "classic",
+    zone_foam_mm: Optional[float] = None,
+    sub_stack_bondings: Optional[List[str]] = None,
+    depth_zone_ids: Optional[List[int]] = None,
+    layer_thicknesses_mm: Optional[List[float]] = None,
 ) -> Dict[str, Any]:
     """Fast deterministic (<120 ms) foam-tape Z-parallax, overhang demotion, and hideable pad advisor."""
     if not masks:
@@ -395,6 +474,9 @@ def advise_foam(
             "elevated_foam_layer_count": 0,
             "flat_glue_layer_count": 0,
             "total_stack_height_mm": 0.0,
+            "within_stack_height_cap": True,
+            "max_stack_height_mm": MAX_STACK_HEIGHT_MM,
+            "depth_zone_count": 0,
             "z_mm_by_layer": [],
             "hideable_pad_counts": [],
             "demotions": [],
@@ -424,8 +506,18 @@ def advise_foam(
         perimeter_only=is_led,
         opaque_border_mask=opaque_border,
         multipiece_layer_indices=multipiece_layer_indices,
+        sub_stack_bondings=sub_stack_bondings,
+        depth_zone_ids=depth_zone_ids,
+        zone_foam_mm=zone_foam_mm,
+        layer_thicknesses_mm=layer_thicknesses_mm,
+        style_profile=style_profile,
     )
     z_mm_by_layer = _extract_layer_z_mm(placements, eff_bondings, len(masks), masks=masks, ppm=p)
+    dz_set = {
+        pl.get("depth_zone_id")
+        for pl in placements
+        if pl.get("depth_zone_id") is not None
+    }
     foam_z_levels = sorted({
         round(float(z_mm_by_layer[i]), 3)
         for i, b in enumerate(eff_bondings)
@@ -480,6 +572,9 @@ def advise_foam(
         "elevated_foam_layer_count": elevated_count,
         "flat_glue_layer_count": flat_glue_count,
         "total_stack_height_mm": total_height,
+        "within_stack_height_cap": bool(total_height <= MAX_STACK_HEIGHT_MM),
+        "max_stack_height_mm": MAX_STACK_HEIGHT_MM,
+        "depth_zone_count": len(dz_set),
         "z_mm_by_layer": z_mm_by_layer,
         "hideable_pad_counts": hideable_pad_counts,
         "demotions": demotions,

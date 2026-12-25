@@ -12,8 +12,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 WasmAuditFn = Callable[[str, int, float, float], Dict[str, Any]]
 
 MIN_LAYERS = 6
-MAX_LAYERS = 14
+MAX_LAYERS = 16
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+MAX_CUSTOM_PALETTE_COLORS = 16
 MAX_CUSTOM_TEXT_LEN = 40
 MAX_PROMPT_LEN = 2000
 MIN_IMAGE_DIM_PX = 16
@@ -152,6 +153,7 @@ SEVERE_DEFECT_CODES: Tuple[str, ...] = (
     "SEVERE_TYPOGRAPHY_LOOSE_BITS",
     "SEVERE_TYPOGRAPHY_MISMATCH_VLM",
     "SEVERE_PALETTE_LOCK_VIOLATION",
+    "SEVERE_BROKEN_MOTIF_SYMMETRY",
 )
 
 VM_OPCODES: Tuple[str, ...] = (
@@ -327,6 +329,29 @@ VALID_RESUME_CHECKPOINTS: Tuple[str, ...] = ("source", "adapted", "layers")
 
 VALID_PAPER_FINISHES: Tuple[str, ...] = ("matte", "glitter", "shimmer", "metallic_foil", "vellum")
 GLITTER_MIN_PEEL_NECK_MM: float = 1.35
+CONTOUR_MATTE_MIN_PEEL_NECK_MM: float = 1.15
+RAMP_INTRA_MIN_DE: float = 4.5
+MAX_STACK_HEIGHT_MM: float = 9.0
+DEFAULT_FLUSH_SHEET_THICKNESS_MM: float = 0.28
+DEFAULT_ADHESIVE_SHEET_THICKNESS_MM: float = 0.05
+DEFAULT_ZONE_FOAM_MM: float = 0.80
+VALID_STYLE_PROFILES: Tuple[str, ...] = ("classic", "contour_relief")
+VALID_SUB_STACK_BONDINGS: Tuple[str, ...] = ("FLAT_GLUE", "ADHESIVE_SHEET", "FOAM_SPACER")
+SUB_STACK_TO_CANONICAL_BONDING: Dict[str, str] = {
+    "FLAT_GLUE": "FLAT_GLUE",
+    "ADHESIVE_SHEET": "FLAT_GLUE",
+    "FOAM_SPACER": "FOAM_TAPE",
+}
+VALID_FONT_STYLES: Tuple[str, ...] = (
+    "auto",
+    "classic_serif",
+    "storybook_display",
+    "retro_rounded",
+    "art_deco",
+    "script_bold",
+    "clean_sans",
+)
+VALID_LETTERING_MODES: Tuple[str, ...] = ("stencil_cutout", "applique_letters")
 CRICUT_FINISH_MATERIAL_MAP: Dict[str, str] = {
     "matte": "Medium Cardstock (80 lb)",
     "glitter": "Glitter Cardstock",
@@ -336,7 +361,7 @@ CRICUT_FINISH_MATERIAL_MAP: Dict[str, str] = {
 }
 
 HEX_COLOR_RE = re.compile(r"^#?([0-9A-Fa-f]{6})$")
-MAX_CUSTOM_PALETTE_COLORS = 14
+MAX_CUSTOM_PALETTE_COLORS = 16
 MAX_ADAPTATION_NOTES_LEN = 1000
 
 # Supported Gemini Image aspect ratios (matches semantic_adaptation_director.py without vendor imports)
@@ -480,6 +505,55 @@ def normalize_palette_finishes(finishes: Any) -> Optional[Dict[str, str]]:
         hx = normalize_hex_color(k)
         out[hx] = normalize_paper_finish(v)
     return out or None
+
+
+def map_sub_stack_to_canonical_bonding(sub_stack_bonding: Optional[str], fallback: str = "FLAT_GLUE") -> str:
+    """Map contour-relief sub-stack bonding ('ADHESIVE_SHEET'/'FOAM_SPACER'/'FLAT_GLUE') to canonical bonding."""
+    key = str(sub_stack_bonding or "").strip().upper()
+    if key in SUB_STACK_TO_CANONICAL_BONDING:
+        return SUB_STACK_TO_CANONICAL_BONDING[key]
+    return str(fallback or "FLAT_GLUE").strip().upper()
+
+
+@dataclass
+class LayerStackMetadata:
+    """Optional contour-relief, tonal-ramp, and sub-stack physical metadata attached per layer or z-plane."""
+
+    ramp_group: Optional[str] = None
+    texture_op: Optional[str] = None
+    depth_zone_id: Optional[Union[int, str]] = None
+    sub_stack_bonding: Optional[str] = None
+    layer_thickness_mm: Optional[float] = None
+    paper_finish: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {k: v for k, v in asdict(self).items() if v is not None}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "LayerStackMetadata":
+        if not isinstance(data, dict):
+            return cls()
+        raw_sub = data.get("sub_stack_bonding")
+        norm_sub = str(raw_sub).strip().upper() if isinstance(raw_sub, str) and raw_sub.strip() else None
+        if norm_sub is not None and norm_sub not in VALID_SUB_STACK_BONDINGS:
+            norm_sub = None
+        raw_fin = data.get("paper_finish")
+        norm_fin: Optional[str] = None
+        if isinstance(raw_fin, str) and raw_fin.strip():
+            try:
+                norm_fin = normalize_paper_finish(raw_fin)
+            except ValueError:
+                norm_fin = None
+        raw_th = data.get("layer_thickness_mm")
+        th_val = float(raw_th) if raw_th is not None else None
+        return cls(
+            ramp_group=str(data["ramp_group"]).strip() if data.get("ramp_group") else None,
+            texture_op=str(data["texture_op"]).strip() if data.get("texture_op") else None,
+            depth_zone_id=data.get("depth_zone_id"),
+            sub_stack_bonding=norm_sub,
+            layer_thickness_mm=th_val,
+            paper_finish=norm_fin,
+        )
 
 # Single canonical cardstock pack definitions (used by recolor, MatFrame, AssemblyGuide, and validation)
 CARDSTOCK_PACKS: Dict[str, List[Tuple[str, str]]] = {
@@ -1113,6 +1187,10 @@ class CraftSpec:
     max_orchestration_rounds: int = 4
     palette_locked: bool = False
     palette_finishes: Optional[Dict[str, str]] = None
+    style_profile: str = "classic"
+    zone_foam_mm: float = DEFAULT_ZONE_FOAM_MM
+    font_style: str = "auto"
+    lettering_mode: str = "stencil_cutout"
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -1145,6 +1223,10 @@ class CraftSpec:
             max_orchestration_rounds=int(data.get("max_orchestration_rounds", 4)),
             palette_locked=bool(data.get("palette_locked", False)),
             palette_finishes=normalize_palette_finishes(data.get("palette_finishes")),
+            style_profile=str(data.get("style_profile") or "classic").strip().lower() or "classic",
+            zone_foam_mm=float(data["zone_foam_mm"]) if data.get("zone_foam_mm") is not None else DEFAULT_ZONE_FOAM_MM,
+            font_style=str(data.get("font_style") or "auto").strip().lower() or "auto",
+            lettering_mode=str(data.get("lettering_mode") or "stencil_cutout").strip().lower() or "stencil_cutout",
         )
 
 
@@ -1225,6 +1307,26 @@ def validate_and_normalize_spec(spec: CraftSpec) -> CraftSpec:
         raise ValueError("max_orchestration_rounds must be an integer between 1 and 4.")
     if not (1 <= spec.max_orchestration_rounds <= 4):
         raise ValueError("max_orchestration_rounds must be between 1 and 4.")
+    raw_style = spec.style_profile if isinstance(spec.style_profile, str) else "classic"
+    norm_style = raw_style.strip().lower() or "classic"
+    if norm_style not in VALID_STYLE_PROFILES:
+        raise ValueError(f"Unsupported style_profile: {spec.style_profile!r} (expected one of {VALID_STYLE_PROFILES}).")
+    try:
+        z_foam = float(spec.zone_foam_mm)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("zone_foam_mm must be a finite float between 0.25 and 2.50.") from exc
+    if not math.isfinite(z_foam) or not (0.25 <= z_foam <= 2.50):
+        raise ValueError(f"zone_foam_mm ({z_foam}) must be between 0.25 and 2.50 mm.")
+    raw_font = spec.font_style if isinstance(spec.font_style, str) else "auto"
+    norm_font = raw_font.strip().lower() or "auto"
+    if norm_font not in VALID_FONT_STYLES:
+        raise ValueError(f"Unsupported font_style: {spec.font_style!r} (expected one of {VALID_FONT_STYLES}).")
+    raw_let = spec.lettering_mode if isinstance(spec.lettering_mode, str) else "stencil_cutout"
+    norm_let = raw_let.strip().lower() or "stencil_cutout"
+    if norm_let not in VALID_LETTERING_MODES:
+        raise ValueError(f"Unsupported lettering_mode: {spec.lettering_mode!r} (expected one of {VALID_LETTERING_MODES}).")
+    if norm_let == "applique_letters" and not bool(spec.allow_multipiece_applique):
+        raise ValueError("lettering_mode='applique_letters' requires allow_multipiece_applique=True.")
 
     is_diecut = spec.mode in ("diecut_cake_topper", "diecut_ornament")
     norm_frame = None if (is_diecut or raw_frame in ("", "none")) else raw_frame
@@ -1256,6 +1358,10 @@ def validate_and_normalize_spec(spec: CraftSpec) -> CraftSpec:
         max_orchestration_rounds=int(spec.max_orchestration_rounds),
         palette_locked=bool(spec.palette_locked),
         palette_finishes=norm_palette_finishes,
+        style_profile=norm_style,
+        zone_foam_mm=round(z_foam, 3),
+        font_style=norm_font,
+        lettering_mode=norm_let,
     )
 
 

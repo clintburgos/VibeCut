@@ -7,6 +7,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
+from contracts import RAMP_INTRA_MIN_DE, normalize_hex_color
 from .semantic_detail_triage import (
     _color_to_lab,
     _detect_bilateral_eye_face_mask,
@@ -471,9 +472,18 @@ def _pick_midpoint_swatch(
     col_a: Any,
     col_b: Any,
     swatch_palette: Optional[Sequence[Tuple[str, str]]] = None,
+    *,
+    min_de: float = 8.0,
+    palette_locked: bool = False,
+    custom_palette: Optional[Sequence[str]] = None,
 ) -> Optional[str]:
-    """Select nearest physical swatch to the CIELAB midpoint of col_a and col_b with dE >= 8.0 to both."""
-    if swatch_palette is None:
+    """Select nearest physical swatch to the CIELAB midpoint of col_a and col_b (strictly within custom_palette when locked)."""
+    if palette_locked:
+        owned = [normalize_hex_color(str(h)) for h in (custom_palette or ()) if isinstance(h, str) and h.strip()]
+        if not owned:
+            return None
+        swatch_palette = [(f"Owned_{i}", hx) for i, hx in enumerate(owned)]
+    elif swatch_palette is None:
         from .cardstock_swatches_v2 import CARDSTOCK_72
         swatch_palette = CARDSTOCK_72
     la = _color_to_lab(col_a)
@@ -481,11 +491,12 @@ def _pick_midpoint_swatch(
     mid = 0.5 * (la + lb)
     best_hex = None
     best_dist = 1e9
+    req_de = max(float(RAMP_INTRA_MIN_DE), float(min_de))
     for _name, hx in swatch_palette:
         lc = _color_to_lab(hx)
         da = float(np.linalg.norm(lc - la))
         db = float(np.linalg.norm(lc - lb))
-        if da < 8.0 or db < 8.0:
+        if da < req_de or db < req_de:
             continue
         dm = float(np.linalg.norm(lc - mid))
         if dm < best_dist:
@@ -505,6 +516,11 @@ def apply_selective_stepped_relief(
     max_total_layers: Optional[int] = None,
     swatch_palette: Optional[Sequence[Tuple[str, str]]] = None,
     min_score: float = 0.55,
+    *,
+    palette_locked: bool = False,
+    custom_palette: Optional[Sequence[str]] = None,
+    ramp_groups_b2f: Optional[Sequence[Optional[str]]] = None,
+    max_spare_layers: int = 2,
 ) -> Tuple[List[np.ndarray], List[Any], Dict[str, Any]]:
     """Apply selective Mode-I contour echoes (0 extra layers) or Mode-II spare terraces strictly away from veto zones."""
     out_masks = [np.asarray(m, dtype=bool).copy() for m in masks_b2f]
@@ -593,7 +609,7 @@ def apply_selective_stepped_relief(
     # Mode II (optional spare-slot intermediate terraces when layer budget permits)
     added_layers = 0
     if allow_spare_layers and max_total_layers is not None and len(out_masks) < int(max_total_layers):
-        spare = min(2, int(max_total_layers) - len(out_masks))
+        spare = min(max(1, int(max_spare_layers)), int(max_total_layers) - len(out_masks))
         mode2_cands.sort(key=lambda item: item[0], reverse=True)
         # Track layer index shifts as we insert new intermediate sheets
         inserts: List[Tuple[int, np.ndarray, str]] = []
@@ -603,7 +619,17 @@ def apply_selective_stepped_relief(
                 break
             if k_orig in used_ks:
                 continue
-            mid_hex = _pick_midpoint_swatch(out_colors[k_orig - 1], out_colors[k_orig], swatch_palette=swatch_palette)
+            rg_cur = ramp_groups_b2f[k_orig] if (ramp_groups_b2f and k_orig < len(ramp_groups_b2f)) else None
+            rg_prev = ramp_groups_b2f[k_orig - 1] if (ramp_groups_b2f and k_orig - 1 < len(ramp_groups_b2f)) else None
+            shared_ramp = bool(rg_cur and rg_prev and str(rg_cur).strip() == str(rg_prev).strip())
+            mid_hex = _pick_midpoint_swatch(
+                out_colors[k_orig - 1],
+                out_colors[k_orig],
+                swatch_palette=swatch_palette,
+                min_de=(float(RAMP_INTRA_MIN_DE) if shared_ramp else 8.0),
+                palette_locked=bool(palette_locked),
+                custom_palette=custom_palette,
+            )
             if mid_hex is None:
                 continue
             k_step = _disk_kernel(step_mm * ppm_f)
@@ -614,15 +640,89 @@ def apply_selective_stepped_relief(
                 inserts.append((k_orig, m_step, mid_hex))
                 used_ks.add(k_orig)
         # Insert from highest k downward so indices stay exact
+        inserted_indices: List[int] = []
         for k_ins, m_step, mid_hex in sorted(inserts, key=lambda x: x[0], reverse=True):
             out_masks.insert(k_ins, m_step)
             out_colors.insert(k_ins, mid_hex)
+            inserted_indices.append(int(k_ins))
             added_layers += 1
 
     overflow_px = sum(int((m & (~frame_clip)).sum()) for m in out_masks)
     return out_masks, out_colors, {
         "applied_steps": int(applied_mode1),
         "added_layers": int(added_layers),
+        "inserted_indices": inserted_indices if allow_spare_layers and max_total_layers is not None and len(out_masks) != len(masks_b2f) else [],
         "overflow_px": int(overflow_px),
         "evaluations": evaluations,
     }
+
+
+def apply_tonal_ramp_relief(
+    masks_b2f: Sequence[np.ndarray],
+    colors_b2f: Sequence[Any],
+    source_rgb: np.ndarray,
+    ppm: float,
+    *,
+    ramp_groups_b2f: Optional[Sequence[Optional[str]]] = None,
+    outer_frame_mask: Optional[np.ndarray] = None,
+    max_total_layers: Optional[int] = None,
+    palette_locked: bool = False,
+    custom_palette: Optional[Sequence[str]] = None,
+    step_mm_range: Tuple[float, float] = (1.5, 3.0),
+) -> Tuple[List[np.ndarray], List[Any], Dict[str, Any]]:
+    """Apply 3-5 step tonal value-ramp contour stepping (1.5-3.0 mm peel-back, 0.85 mm cusp fillets) respecting palette lock."""
+    out_masks = [np.asarray(m, dtype=bool).copy() for m in masks_b2f]
+    out_colors = list(colors_b2f)
+    if len(out_masks) < 2:
+        return out_masks, out_colors, {"applied_steps": 0, "added_layers": 0, "ramp_peels": 0}
+
+    # First run selective Mode-I/II relief with shared ramp_group dE = RAMP_INTRA_MIN_DE (4.5) and strict palette lock
+    out_masks, out_colors, meta = apply_selective_stepped_relief(
+        out_masks,
+        out_colors,
+        source_rgb,
+        ppm,
+        outer_frame_mask=outer_frame_mask,
+        allow_spare_layers=bool(max_total_layers is not None and len(out_masks) < int(max_total_layers)),
+        max_total_layers=max_total_layers,
+        min_score=0.45,
+        palette_locked=bool(palette_locked),
+        custom_palette=custom_palette,
+        ramp_groups_b2f=ramp_groups_b2f,
+        max_spare_layers=4,
+    )
+
+    # Also ensure layers sharing a ramp_group maintain a clean >= 1.5..3.0 mm stepped contour reveal
+    # with 0.85 mm cusp filleting so tonal ramps step visibly like topographic contour relief.
+    H, W = out_masks[0].shape
+    ppm_f = max(float(ppm), 1e-3)
+    peel_step_mm = float(np.clip(0.5 * (step_mm_range[0] + step_mm_range[1]), 1.5, 3.0))
+    k_step = _disk_kernel(peel_step_mm * ppm_f)
+    k_cusp = _disk_kernel(0.85 * ppm_f)
+    k_open = _disk_kernel(0.62 * ppm_f)
+    frame_clip = (
+        out_masks[0] & np.asarray(outer_frame_mask, dtype=bool)
+        if (outer_frame_mask is not None and outer_frame_mask.shape == (H, W))
+        else out_masks[0].copy()
+    )
+
+    ramp_peels = 0
+    if ramp_groups_b2f and len(ramp_groups_b2f) == len(masks_b2f) and len(out_masks) == len(masks_b2f):
+        for k in range(len(out_masks) - 1, 1, -1):
+            rg_k = ramp_groups_b2f[k]
+            rg_p = ramp_groups_b2f[k - 1]
+            if not rg_k or not rg_p or str(rg_k).strip() != str(rg_p).strip():
+                continue
+            vis_k = out_masks[k]
+            if not vis_k.any():
+                continue
+            echo = (cv2.dilate(vis_k.astype(np.uint8), k_step) > 0) & out_masks[k - 2] & frame_clip
+            cand = (out_masks[k - 1] | echo) & out_masks[k - 2] & frame_clip
+            cand_fil = cv2.morphologyEx(cand.astype(np.uint8), cv2.MORPH_CLOSE, k_cusp) > 0
+            cand = ((cand | (cand_fil & out_masks[k - 2] & frame_clip)) & out_masks[k - 2] & frame_clip) | vis_k
+            if np.any(cand ^ out_masks[k - 1]) and _is_peel_safe_single_cc(cand, ppm_f, k_open, check_edt=False):
+                out_masks[k - 1] = cand
+                ramp_peels += 1
+
+    meta["ramp_peels"] = int(ramp_peels)
+    return out_masks, out_colors, meta

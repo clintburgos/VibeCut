@@ -2154,6 +2154,169 @@ def _collect_targeted_hero_names(
     return names
 
 
+def _blind_eye_mode_domain_text(craft_mode: str) -> Tuple[str, str, str]:
+    """Return canonical (craft_label, domain_rule, rating_target) for Blind-Eye VLM prompts."""
+    if craft_mode == "led_lightbox":
+        return (
+            "physical backlit monochrome LED paper-cut lightbox render",
+            "IMPORTANT LED LIGHTBOX DOMAIN RULE: Backlit ivory-paper LED lightboxes are INTENTIONALLY MONOCHROME "
+            "(every sheet is the same warm-ivory cardstock lit from behind, creating glowing cream-to-amber-to-dark "
+            "luminance gradient silhouettes purely through stacked paper thickness). NEVER dock visual_craft_score "
+            "for being monochrome, warm ivory/amber/sepia, or single-hue! Judge strictly on crisp, unmistakable "
+            "silhouette recognizability, smooth backlit depth progression from bright glowing background to dark "
+            "foreground, and absence of shredded silhouettes or accidental holes in solid subjects.\n",
+            "a gallery-worthy illuminated backlit paper LED lightbox a human would be proud to display",
+        )
+    if craft_mode == "diecut_ornament":
+        return (
+            "standalone unframed layered-cardstock die-cut ornament render",
+            "IMPORTANT DIE-CUT ORNAMENT DOMAIN RULE: This is a STANDALONE, UNFRAMED SHAPED DIE-CUT PAPER ORNAMENT "
+            "displayed on a studio backdrop — it intentionally has NO outer rectangular mat frame or shadowbox border, "
+            "and it intentionally includes a circular hanging eyelet loop at the top (plus an optional welded bottom "
+            "text plaque). NEVER dock visual_craft_score for lacking an outer mat frame or for the top hanging eyelet! "
+            "Small bright stars, windows, or sparkles revealed through clean cutouts are classic paper craft, NOT defects. "
+            "If a welded bottom plaque uses single-piece stencil-cutout lettering, intentional thin (~1.2 mm) stencil "
+            "bridges on enclosed letters/digits (O, 0, 8, A, B, D, P, Q, R) keep interior counters attached for 1-piece "
+            "Cricut cutting and are NOT defects when clean and legible.\n",
+            "a gift-worthy standalone layered-cardstock die-cut ornament a human would be proud to hang or gift",
+        )
+    if craft_mode == "diecut_cake_topper":
+        return (
+            "standalone unframed layered-cardstock die-cut cake topper render",
+            "IMPORTANT DIE-CUT CAKE TOPPER DOMAIN RULE: This is a STANDALONE, UNFRAMED SHAPED DIE-CUT PAPER CAKE TOPPER "
+            "displayed on a studio backdrop — it intentionally has NO outer rectangular mat frame or shadowbox border, "
+            "and it may include a welded bottom text banner plaque with layered cut letters. NEVER dock visual_craft_score "
+            "for lacking an outer mat frame or for the welded bottom text banner! Small bright stars, windows, or highlights "
+            "revealed through clean cutouts are classic paper craft, NOT defects. "
+            "If a welded bottom plaque uses single-piece stencil-cutout lettering, intentional thin (~1.2 mm) stencil "
+            "bridges on enclosed letters/digits (O, 0, 8, A, B, D, P, Q, R) keep interior counters attached for 1-piece "
+            "Cricut cutting and are NOT defects when clean and legible.\n",
+            "a gift-worthy standalone layered-cardstock die-cut cake topper a human would be proud to display",
+        )
+    return (
+        "physical layered-cardstock shadowbox render",
+        "IMPORTANT PAPER-CRAFT DOMAIN RULE: Luminous/celestial sky or window elements (crescent moons, stars, sun, "
+        "aurora ribbons, glowing light beams, and lit interior windows) are INTENTIONALLY placed on bright "
+        "recessed backing sheets revealed through clean cutouts in darker sky/wall sheets—that is classic shadowbox craft, "
+        "NOT a defect! Reserve 'has_recessed_hole_subject' and score deductions strictly for SOLID PHYSICAL OBJECTS "
+        "(structures, towers, vessels, animals, trees, cliffs, figures) that appear hollow/sunken/inverted. "
+        "If a greeting plaque uses single-piece stencil-cutout lettering, intentional thin (~1.2 mm) stencil bridges "
+        "on enclosed letters/digits (O, 0, 8, A, B, D, P, Q, R) keep interior counters attached for 1-piece Cricut "
+        "cutting and are NOT defects when clean and legible.\n",
+        "a gallery-worthy physical paper shadowbox a human would be proud to frame",
+    )
+
+
+def build_blind_eye_step1_prompt(
+    *,
+    mode: str = "shadowbox_framed",
+    style_profile: str = "classic",
+) -> str:
+    """Canonical Step 1 zero-prior Blind-Eye VLM prompt shared by GeminiApiDriver and HostAgentArtifactDriver."""
+    craft_mode = str(mode or "shadowbox_framed").strip().lower()
+    craft_label, domain_rule, rating_target = _blind_eye_mode_domain_text(craft_mode)
+    contour_rule = (
+        "STYLE NOTE — 14-16L CONTOUR-RELIEF SHADOWBOX: Smooth concentric iso-contour color bands and intentional "
+        "braided/slotted water or texture lattices are deliberate sculptural paper-craft layers, NOT shredded scraps. "
+        "Still flag broken lattices, collapsed slabs, or broken geometric motif symmetry.\n"
+        if str(style_profile or "classic").strip().lower() == "contour_relief"
+        else ""
+    )
+    return (
+        f"You are an independent, skeptical human-eye quality inspector evaluating a {craft_label}.\n"
+        "You have ZERO information about what the creator intended to depict. Do NOT guess generously.\n"
+        "Inspect the full craft preview (Image 1) and any zoomed unlabeled crops (Image 2 if provided).\n"
+        "First analyze the actual pixels carefully, then judge:\n"
+        f"{domain_rule}"
+        f"{contour_rule}"
+        "1. What concrete physical objects do you clearly recognize as solid, coherent paper-cut shapes?\n"
+        "2. Check strictly for these fatal paper-cut craft defects:\n"
+        "   - has_recessed_hole_subject: Does any SOLID focal object (structures, towers, vessels, animals, trees, cliffs, figures) "
+        "look 'suggested at' or carved as a SUNKEN NEGATIVE HOLE in the background instead of a solid raised foreground cardstock object?\n"
+        "   - has_shredded_or_floating_subject: Is any main subject broken into confusing disconnected strips/shards, warbled blobs, "
+        "messy blotchy/Rorschach cutouts on walls (e.g., ragged steam/smoke holes), or awkward unnatural tethers reaching across the sky?\n"
+        "   - has_depth_inversion: Does a foreground element (e.g., cliff, bushes, building, animal) appear sunken behind ocean, clouds, or sky?\n"
+        f"3. Rate visual_craft_score (0.0 to 10.0) strictly as {rating_target} "
+        "(score <= 5.5 if any solid main subject is sunken, shredded, unrecognizable, camouflaged into the background, or marred by messy "
+        "warbled cutouts; >= 8.0 ONLY if the hero pops clearly with crisp, unmistakable craft details and balanced aesthetics).\n"
+        "Return ONLY valid JSON:\n"
+        "{\n"
+        '  "observed_scene": "plain 1-2 sentence description of what is actually visible",\n'
+        '  "observed_objects": ["solid recognizable object 1", "..."],\n'
+        '  "crop_observations": [{"crop": 1, "looks_like": "...", "is_solid_object": true, "defect": "none|recessed_hole|shredded|depth_inverted|unrecognizable"}],\n'
+        '  "has_recessed_hole_subject": false,\n'
+        '  "has_shredded_or_floating_subject": false,\n'
+        '  "has_depth_inversion": false,\n'
+        '  "visual_craft_score": 8.0,\n'
+        '  "defect_notes": ["specific concrete flaw if any"]\n'
+        "}"
+    )
+
+
+def build_blind_eye_step2b_prompt(
+    target_hero_names: Sequence[str],
+    *,
+    mode: str = "shadowbox_framed",
+    custom_text: Optional[str] = None,
+    allow_multipiece_applique: Optional[bool] = None,
+    text_style: Optional[str] = None,
+) -> str:
+    """Canonical Step 2B targeted per-hero, symmetry, and punctuation prompt shared by both AI drivers."""
+    craft_mode = str(mode or "shadowbox_framed").strip().lower()
+    craft_label, _, _ = _blind_eye_mode_domain_text(craft_mode)
+    clean_custom_text = " ".join(str(custom_text or "").strip().split())
+    norm_text_style = str(text_style or "").strip().lower()
+    is_stencil_cutout = bool(
+        clean_custom_text
+        and (
+            norm_text_style == "stencil_cutout"
+            or (norm_text_style != "loose_letters" and allow_multipiece_applique is False)
+        )
+    )
+    stencil_rule_2b = (
+        "STENCIL-CUTOUT PLAQUE RULE: This text is cut as a single-piece cardstock stencil plaque "
+        "(zero loose drop-out counter islands). Enclosed-counter glyphs (O, 0, 8, A, B, D, P, Q, R, %, "
+        "a, b, d, e, g, o, p, q) INTENTIONALLY have thin (~1.2 mm) stencil bridges holding their interior "
+        "counters attached to the plaque face. Do NOT mark exact_match_including_punctuation=false or list "
+        "a glyph in missing_or_merged_glyphs solely because of clean, legible stencil bridges; DO fail missing "
+        "punctuation dots (e.g. '!' or '?' missing its dot), fused unreadable blobs, or missing characters.\n"
+        if is_stencil_cutout
+        else ""
+    )
+    typo_block = (
+        f"Expected exact banner/greeting text (MUST verify every letter, counter hole in A/B/D/O/P/Q/R, "
+        f"and punctuation dots such as '!' and '?' — an exclamation mark missing its dot is a SEVERE defect): "
+        f"{clean_custom_text!r}\n{stencil_rule_2b}"
+        if clean_custom_text
+        else "Expected exact banner/greeting text: null (no custom text requested).\n"
+    )
+    return (
+        f"You are a strict physical craft forensic auditor inspecting the compiled SVG preview (Image 1) of a {craft_label}.\n"
+        f"Intended primary focal subjects (inspect EVERY SINGLE ONE individually in Image 1): {json.dumps(list(target_hero_names))}\n"
+        f"{typo_block}"
+        "For EVERY listed focal hero, judge strictly:\n"
+        "- present: Is the hero visibly present as a solid paper-cut object (not missing, vanished, or carved as a sunken hole)?\n"
+        "- recognizable: Is it unmistakably recognizable as that object?\n"
+        "- shape_crisp: Is its silhouette crisp and true to form (NOT gloopy, melted, lumpy, blobby, or collapsed into a slab)?\n"
+        "- distinct_from_background: Does it pop clearly from its immediate background (NOT camouflaged or tone-on-tone)?\n"
+        "- symmetry_intact: For intentionally symmetric/radial geometric motifs (multi-petal flowers, snowflakes, starbursts, mandalas, medallions, circular wreaths), verify matching petals/spokes/lobes WITHOUT missing petals or amputated spokes (set symmetry_intact=true for naturally asymmetric organic subjects like wolves, pine trees, mountains, castles).\n"
+        "Return ONLY valid JSON with this exact schema:\n"
+        "{\n"
+        '  "hero_verdicts": [\n'
+        '    {"hero_name": "...", "present": true, "recognizable": true, "shape_crisp": true, '
+        '"distinct_from_background": true, "symmetry_intact": true, '
+        '"defect_type": "none|missing|unrecognizable|gloopy_shape|low_contrast|broken_symmetry", "evidence": "..."}\n'
+        "  ],\n"
+        '  "typography_verdict": {\n'
+        f'    "expected_text": {json.dumps(clean_custom_text or "")},\n'
+        '    "observed_text": "...",\n'
+        '    "exact_match_including_punctuation": true,\n'
+        '    "missing_or_merged_glyphs": []\n'
+        "  }\n"
+        "}"
+    )
+
+
 def _run_blind_eye_vlm_audit(
     preview_path: Path,
     focal_heroes: Sequence[Dict[str, Any]],
@@ -2170,10 +2333,13 @@ def _run_blind_eye_vlm_audit(
     custom_text: Optional[str] = None,
     allow_multipiece_applique: Optional[bool] = None,
     text_style: Optional[str] = None,
+    style_profile: str = "classic",
+    ai_driver: Optional[Any] = None,
 ) -> Tuple[bool, Dict[str, Any], List[str]]:
     """Gate 3: Fresh-context zero-prior Blind-Eye VLM inspection + Step 2B targeted per-hero & punctuation audit."""
     defects: List[str] = []
-    if not (api_key and str(api_key).strip()) and transport is None:
+    use_external_driver = ai_driver is not None and getattr(ai_driver, "driver_name", "") != "gemini_api"
+    if not use_external_driver and not (api_key and str(api_key).strip()) and transport is None:
         return True, {
             "mode": "offline_skipped",
             "craft_mode": craft_mode,
@@ -2200,98 +2366,48 @@ def _run_blind_eye_vlm_audit(
     if crop_strip is not None:
         imgs_b64.append(_encode_pil_jpeg_b64(crop_strip, max_side=768))
 
+    craft_label, _, _ = _blind_eye_mode_domain_text(craft_mode)
     # STEP 1: Zero-prior blind inspection (ZERO prompt, ZERO expected subject names!)
-    if craft_mode == "led_lightbox":
-        craft_label = "physical backlit monochrome LED paper-cut lightbox render"
-        domain_rule = (
-            "IMPORTANT LED LIGHTBOX DOMAIN RULE: Backlit ivory-paper LED lightboxes are INTENTIONALLY MONOCHROME "
-            "(every sheet is the same warm-ivory cardstock lit from behind, creating glowing cream-to-amber-to-dark "
-            "luminance gradient silhouettes purely through stacked paper thickness). NEVER dock visual_craft_score "
-            "for being monochrome, warm ivory/amber/sepia, or single-hue! Judge strictly on crisp, unmistakable "
-            "silhouette recognizability, smooth backlit depth progression from bright glowing background to dark "
-            "foreground, and absence of shredded silhouettes or accidental holes in solid subjects.\n"
-        )
-        rating_target = "a gallery-worthy illuminated backlit paper LED lightbox a human would be proud to display"
-    elif craft_mode == "diecut_ornament":
-        craft_label = "standalone unframed layered-cardstock die-cut ornament render"
-        domain_rule = (
-            "IMPORTANT DIE-CUT ORNAMENT DOMAIN RULE: This is a STANDALONE, UNFRAMED SHAPED DIE-CUT PAPER ORNAMENT "
-            "displayed on a studio backdrop — it intentionally has NO outer rectangular mat frame or shadowbox border, "
-            "and it intentionally includes a circular hanging eyelet loop at the top (plus an optional welded bottom "
-            "text plaque). NEVER dock visual_craft_score for lacking an outer mat frame or for the top hanging eyelet! "
-            "Small bright stars, windows, or sparkles revealed through clean cutouts are classic paper craft, NOT defects. "
-            "If a welded bottom plaque uses single-piece stencil-cutout lettering, intentional thin (~1.2 mm) stencil "
-            "bridges on enclosed letters/digits (O, 0, 8, A, B, D, P, Q, R) keep interior counters attached for 1-piece "
-            "Cricut cutting and are NOT defects when clean and legible.\n"
-        )
-        rating_target = "a gift-worthy standalone layered-cardstock die-cut ornament a human would be proud to hang or gift"
-    elif craft_mode == "diecut_cake_topper":
-        craft_label = "standalone unframed layered-cardstock die-cut cake topper render"
-        domain_rule = (
-            "IMPORTANT DIE-CUT CAKE TOPPER DOMAIN RULE: This is a STANDALONE, UNFRAMED SHAPED DIE-CUT PAPER CAKE TOPPER "
-            "displayed on a studio backdrop — it intentionally has NO outer rectangular mat frame or shadowbox border, "
-            "and it may include a welded bottom text banner plaque with layered cut letters. NEVER dock visual_craft_score "
-            "for lacking an outer mat frame or for the welded bottom text banner! Small bright stars, windows, or highlights "
-            "revealed through clean cutouts are classic paper craft, NOT defects. "
-            "If a welded bottom plaque uses single-piece stencil-cutout lettering, intentional thin (~1.2 mm) stencil "
-            "bridges on enclosed letters/digits (O, 0, 8, A, B, D, P, Q, R) keep interior counters attached for 1-piece "
-            "Cricut cutting and are NOT defects when clean and legible.\n"
-        )
-        rating_target = "a gift-worthy standalone layered-cardstock die-cut cake topper a human would be proud to display"
-    else:
-        craft_label = "physical layered-cardstock shadowbox render"
-        domain_rule = (
-            "IMPORTANT PAPER-CRAFT DOMAIN RULE: Luminous/celestial sky or window elements (crescent moons, stars, sun, "
-            "aurora ribbons, glowing light beams, and lit interior windows) are INTENTIONALLY placed on bright "
-            "recessed backing sheets revealed through clean cutouts in darker sky/wall sheets—that is classic shadowbox craft, "
-            "NOT a defect! Reserve 'has_recessed_hole_subject' and score deductions strictly for SOLID PHYSICAL OBJECTS "
-            "(structures, towers, vessels, animals, trees, cliffs, figures) that appear hollow/sunken/inverted. "
-            "If a greeting plaque uses single-piece stencil-cutout lettering, intentional thin (~1.2 mm) stencil bridges "
-            "on enclosed letters/digits (O, 0, 8, A, B, D, P, Q, R) keep interior counters attached for 1-piece Cricut "
-            "cutting and are NOT defects when clean and legible.\n"
-        )
-        rating_target = "a gallery-worthy physical paper shadowbox a human would be proud to frame"
-
-    blind_prompt = (
-        f"You are an independent, skeptical human-eye quality inspector evaluating a {craft_label}.\n"
-        "You have ZERO information about what the creator intended to depict. Do NOT guess generously.\n"
-        "Inspect the full craft preview (Image 1) and any zoomed unlabeled crops (Image 2 if provided).\n"
-        "First analyze the actual pixels carefully, then judge:\n"
-        f"{domain_rule}"
-        "1. What concrete physical objects do you clearly recognize as solid, coherent paper-cut shapes?\n"
-        "2. Check strictly for these fatal paper-cut craft defects:\n"
-        "   - has_recessed_hole_subject: Does any SOLID focal object (structures, towers, vessels, animals, trees, cliffs, figures) "
-        "look 'suggested at' or carved as a SUNKEN NEGATIVE HOLE in the background instead of a solid raised foreground cardstock object?\n"
-        "   - has_shredded_or_floating_subject: Is any main subject broken into confusing disconnected strips/shards, warbled blobs, "
-        "messy blotchy/Rorschach cutouts on walls (e.g., ragged steam/smoke holes), or awkward unnatural tethers reaching across the sky?\n"
-        "   - has_depth_inversion: Does a foreground element (e.g., cliff, bushes, building, animal) appear sunken behind ocean, clouds, or sky?\n"
-        f"3. Rate visual_craft_score (0.0 to 10.0) strictly as {rating_target} "
-        "(score <= 5.5 if any solid main subject is sunken, shredded, unrecognizable, camouflaged into the background, or marred by messy "
-        "warbled cutouts; >= 8.0 ONLY if the hero pops clearly with crisp, unmistakable craft details and balanced aesthetics).\n"
-        "Return ONLY valid JSON:\n"
-        "{\n"
-        '  "observed_scene": "plain 1-2 sentence description of what is actually visible",\n'
-        '  "observed_objects": ["solid recognizable object 1", "..."],\n'
-        '  "crop_observations": [{"crop": 1, "looks_like": "...", "is_solid_object": true, "defect": "none|recessed_hole|shredded|depth_inverted|unrecognizable"}],\n'
-        '  "has_recessed_hole_subject": false,\n'
-        '  "has_shredded_or_floating_subject": false,\n'
-        '  "has_depth_inversion": false,\n'
-        '  "visual_craft_score": 8.0,\n'
-        '  "defect_notes": ["specific concrete flaw if any"]\n'
-        "}"
-    )
-    obs, model_used = _call_gemini_json_blind(api_key, blind_prompt, imgs_b64, transport=transport)
+    blind_prompt = build_blind_eye_step1_prompt(mode=craft_mode, style_profile=style_profile)
     retried = False
-    if not isinstance(obs, dict):
-        retried = True
-        time.sleep(BLIND_EYE_RETRY_BACKOFF_S)
-        obs, model_used = _call_gemini_json_blind(
-            api_key,
-            blind_prompt,
-            imgs_b64,
-            transport=transport,
-            models_override=BLIND_EYE_FALLBACK_MODELS,
+    if use_external_driver:
+        obs = ai_driver.visual_judge(
+            "blind_eye_step1",
+            {
+                "mode": craft_mode,
+                "style_profile": style_profile,
+                "preview_25d_path": str(preview_path),
+            },
+            [preview_path],
         )
+        model_used = str(getattr(ai_driver, "driver_name", "host_artifact"))
+        if isinstance(obs, dict) and obs.get("mode") == "offline_skipped" and "observed_scene" not in obs:
+            return True, {
+                "mode": "offline_skipped",
+                "craft_mode": craft_mode,
+                "visual_craft_score": None,
+                "primary_subject_recognized": None,
+                "has_recessed_hole_subject": False,
+                "has_shredded_or_floating_subject": False,
+                "has_depth_inversion": False,
+                "observed_scene": "",
+                "observed_objects": [],
+                "hero_verdicts": [],
+                "typography_verdict": None,
+                "severe_defects": [],
+            }, defects
+    else:
+        obs, model_used = _call_gemini_json_blind(api_key, blind_prompt, imgs_b64, transport=transport)
+        if not isinstance(obs, dict):
+            retried = True
+            time.sleep(BLIND_EYE_RETRY_BACKOFF_S)
+            obs, model_used = _call_gemini_json_blind(
+                api_key,
+                blind_prompt,
+                imgs_b64,
+                transport=transport,
+                models_override=BLIND_EYE_FALLBACK_MODELS,
+            )
     if not isinstance(obs, dict):
         # Never return a vacuous 3/3 PASS when online Blind-Eye verification fails (vlm_unavailable)
         defects.append(
@@ -2324,7 +2440,7 @@ def _run_blind_eye_vlm_audit(
     exp_list = [str(s).strip() for s in expected_subjects if str(s).strip()]
     recognized, matched = _token_subject_match(obs_blob, exp_list, prompt, observed_objects=obs_objs)
     match_reason = "lexical_match" if recognized else "no_lexical_match"
-    if not recognized and (api_key or transport is not None) and (exp_list or (prompt or "").strip()):
+    if (not recognized) and (not use_external_driver) and (api_key or transport is not None) and (exp_list or (prompt or "").strip()):
         match_prompt = (
             f"A blind visual inspector (who never saw the prompt) looked at a {craft_label} and reported:\n"
             f"Observed scene: {obs_scene}\n"
@@ -2361,68 +2477,44 @@ def _run_blind_eye_vlm_audit(
     typography_verdict_out: Optional[Dict[str, Any]] = None
     target_hero_names = _collect_targeted_hero_names(focal_heroes, adaptation_plan)
     clean_custom_text = " ".join(str(custom_text or "").strip().split())
-    norm_text_style = str(text_style or "").strip().lower()
-    is_stencil_cutout = bool(
-        clean_custom_text
-        and (
-            norm_text_style == "stencil_cutout"
-            or (norm_text_style != "loose_letters" and allow_multipiece_applique is False)
+    if (use_external_driver or api_key or transport is not None) and (target_hero_names or clean_custom_text) and imgs_b64:
+        step2b_prompt = build_blind_eye_step2b_prompt(
+            target_hero_names,
+            mode=craft_mode,
+            custom_text=clean_custom_text or None,
+            allow_multipiece_applique=allow_multipiece_applique,
+            text_style=text_style,
         )
-    )
-    if (api_key or transport is not None) and (target_hero_names or clean_custom_text) and imgs_b64:
-        stencil_rule_2b = (
-            "STENCIL-CUTOUT PLAQUE RULE: This text is cut as a single-piece cardstock stencil plaque "
-            "(zero loose drop-out counter islands). Enclosed-counter glyphs (O, 0, 8, A, B, D, P, Q, R, %, "
-            "a, b, d, e, g, o, p, q) INTENTIONALLY have thin (~1.2 mm) stencil bridges holding their interior "
-            "counters attached to the plaque face. Do NOT mark exact_match_including_punctuation=false or list "
-            "a glyph in missing_or_merged_glyphs solely because of clean, legible stencil bridges; DO fail missing "
-            "punctuation dots (e.g. '!' or '?' missing its dot), fused unreadable blobs, or missing characters.\n"
-            if is_stencil_cutout
-            else ""
-        )
-        typo_block = (
-            f"Expected exact banner/greeting text (MUST verify every letter, counter hole in A/B/D/O/P/Q/R, "
-            f"and punctuation dots such as '!' and '?' — an exclamation mark missing its dot is a SEVERE defect): "
-            f"{clean_custom_text!r}\n{stencil_rule_2b}"
-            if clean_custom_text
-            else "Expected exact banner/greeting text: null (no custom text requested).\n"
-        )
-        step2b_prompt = (
-            f"You are a strict physical craft forensic auditor inspecting the compiled SVG preview (Image 1) of a {craft_label}.\n"
-            f"Intended primary focal subjects (inspect EVERY SINGLE ONE individually in Image 1): {json.dumps(target_hero_names)}\n"
-            f"{typo_block}"
-            "For EVERY listed focal hero, judge strictly:\n"
-            "- present: Is the hero visibly present as a solid paper-cut object (not missing, vanished, or carved as a sunken hole)?\n"
-            "- recognizable: Is it unmistakably recognizable as that object?\n"
-            "- shape_crisp: Is its silhouette crisp and true to form (NOT gloopy, melted, lumpy, blobby, or collapsed into a slab)?\n"
-            "- distinct_from_background: Does it pop clearly from its immediate background (NOT camouflaged or tone-on-tone)?\n"
-            "Return ONLY valid JSON with this exact schema:\n"
-            "{\n"
-            '  "hero_verdicts": [\n'
-            '    {"hero_name": "...", "present": true, "recognizable": true, "shape_crisp": true, '
-            '"distinct_from_background": true, "defect_type": "none|missing|unrecognizable|gloopy_shape|low_contrast", "evidence": "..."}\n'
-            "  ],\n"
-            '  "typography_verdict": {\n'
-            f'    "expected_text": {json.dumps(clean_custom_text or "")},\n'
-            '    "observed_text": "...",\n'
-            '    "exact_match_including_punctuation": true,\n'
-            '    "missing_or_merged_glyphs": []\n'
-            "  }\n"
-            "}"
-        )
-        s2b_override = (model_used,) if model_used else None
-        s2b_res, _ = _call_gemini_json_blind(
-            api_key, step2b_prompt, [imgs_b64[0]], transport=transport, models_override=s2b_override
-        )
-        if not isinstance(s2b_res, dict):
-            time.sleep(BLIND_EYE_RETRY_BACKOFF_S)
-            s2b_res, _ = _call_gemini_json_blind(
-                api_key,
-                step2b_prompt,
-                [imgs_b64[0]],
-                transport=transport,
-                models_override=BLIND_EYE_FALLBACK_MODELS,
+        if use_external_driver:
+            s2b_res = ai_driver.visual_judge(
+                "blind_eye_step2b",
+                {
+                    "mode": craft_mode,
+                    "target_hero_names": target_hero_names,
+                    "custom_text": clean_custom_text or None,
+                    "allow_multipiece_applique": allow_multipiece_applique,
+                    "text_style": text_style,
+                    "style_profile": style_profile,
+                    "preview_25d_path": str(preview_path),
+                },
+                [preview_path],
             )
+            if isinstance(s2b_res, dict) and s2b_res.get("mode") == "offline_skipped" and "hero_verdicts" not in s2b_res:
+                s2b_res = None
+        else:
+            s2b_override = (model_used,) if model_used else None
+            s2b_res, _ = _call_gemini_json_blind(
+                api_key, step2b_prompt, [imgs_b64[0]], transport=transport, models_override=s2b_override
+            )
+            if not isinstance(s2b_res, dict):
+                time.sleep(BLIND_EYE_RETRY_BACKOFF_S)
+                s2b_res, _ = _call_gemini_json_blind(
+                    api_key,
+                    step2b_prompt,
+                    [imgs_b64[0]],
+                    transport=transport,
+                    models_override=BLIND_EYE_FALLBACK_MODELS,
+                )
         if isinstance(s2b_res, dict):
             raw_hvs = s2b_res.get("hero_verdicts")
             if isinstance(raw_hvs, list):
@@ -2434,6 +2526,7 @@ def _run_blind_eye_vlm_audit(
                     recog_h = bool(hv.get("recognizable", True))
                     crisp = bool(hv.get("shape_crisp", True))
                     distinct = bool(hv.get("distinct_from_background", True))
+                    sym_ok = bool(hv.get("symmetry_intact", True))
                     dtype = str(hv.get("defect_type") or "none").strip().lower()
                     evid = str(hv.get("evidence") or "").strip()
                     hv_clean = {
@@ -2442,12 +2535,15 @@ def _run_blind_eye_vlm_audit(
                         "recognizable": recog_h,
                         "shape_crisp": crisp,
                         "distinct_from_background": distinct,
+                        "symmetry_intact": sym_ok,
                         "defect_type": dtype,
                         "evidence": evid,
                     }
                     hero_verdicts_out.append(hv_clean)
-                    if not (present and recog_h and crisp and distinct):
-                        if (not present) or any(k in dtype for k in ("missing", "occlud", "hole", "vanish")):
+                    if not (present and recog_h and crisp and distinct and sym_ok):
+                        if (not sym_ok) or any(k in dtype for k in ("symmetr", "asymmetr", "petal")):
+                            code_h = "SEVERE_BROKEN_MOTIF_SYMMETRY"
+                        elif (not present) or any(k in dtype for k in ("missing", "occlud", "hole", "vanish")):
                             code_h = "SEVERE_HERO_MISSING_OR_OCCLUDED"
                         elif (not distinct) or any(k in dtype for k in ("contrast", "camouflag", "blend")):
                             code_h = "SEVERE_HERO_LOW_CONTRAST"
@@ -2462,6 +2558,7 @@ def _run_blind_eye_vlm_audit(
                                 ("recognizable", recog_h),
                                 ("shape_crisp", crisp),
                                 ("distinct_from_background", distinct),
+                                ("symmetry_intact", sym_ok),
                             )
                             if not ok_f
                         ]
@@ -2472,7 +2569,7 @@ def _run_blind_eye_vlm_audit(
                         vlm_severe_defects.append(
                             SevereDefect(
                                 code=code_h,
-                                category="vlm_recognition",
+                                category=("symmetry" if code_h == "SEVERE_BROKEN_MOTIF_SYMMETRY" else "vlm_recognition"),
                                 target=h_name,
                                 message=msg_hv,
                             ).to_dict()
@@ -2675,6 +2772,8 @@ def run_perceptual_validation_gate(
     custom_text: Optional[str] = None,
     allow_multipiece_applique: Optional[bool] = None,
     text_style: Optional[str] = None,
+    style_profile: str = "classic",
+    ai_driver: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Run all 4 orthogonal perceptual validation gates and optionally render depth_map_viz.png."""
     if not masks:
@@ -2879,6 +2978,7 @@ def run_perceptual_validation_gate(
         if n_top_cc == 1:
             eff_text_style = "stencil_cutout"
 
+    use_external_driver = ai_driver is not None and getattr(ai_driver, "driver_name", "") != "gemini_api"
     with ThreadPoolExecutor(max_workers=2) as pool:
         fut_be = pool.submit(
             _run_blind_eye_vlm_audit,
@@ -2889,26 +2989,47 @@ def run_perceptual_validation_gate(
             full_shape,
             expected_subjects,
             prompt,
-            api_key,
-            transport,
+            None if use_external_driver else api_key,
+            None if use_external_driver else transport,
             eval_mode,
             adaptation_plan=plan,
             custom_text=custom_text,
             allow_multipiece_applique=allow_multipiece_applique,
             text_style=eff_text_style,
+            style_profile=style_profile,
+            ai_driver=ai_driver if use_external_driver else None,
         )
-        fut_aes = pool.submit(
-            evaluate_aesthetic_quality,
-            preview_path,
-            contact_sheet_path=contact_sheet_path,
-            mode=eval_mode,
-            prompt=prompt,
-            custom_text=custom_text,
-            allow_multipiece_applique=allow_multipiece_applique,
-            text_style=eff_text_style,
-            api_key=api_key,
-            transport=transport,
-        )
+        if use_external_driver:
+            aes_imgs = [preview_path] + ([contact_sheet_path] if contact_sheet_path else [])
+            fut_aes = pool.submit(
+                ai_driver.visual_judge,
+                "aesthetic_judge",
+                {
+                    "mode": eval_mode,
+                    "prompt": prompt,
+                    "has_contact_sheet": bool(contact_sheet_path),
+                    "contact_sheet_path": str(contact_sheet_path) if contact_sheet_path else None,
+                    "custom_text": custom_text,
+                    "allow_multipiece_applique": allow_multipiece_applique,
+                    "text_style": eff_text_style,
+                    "style_profile": style_profile,
+                },
+                aes_imgs,
+            )
+        else:
+            fut_aes = pool.submit(
+                evaluate_aesthetic_quality,
+                preview_path,
+                contact_sheet_path=contact_sheet_path,
+                mode=eval_mode,
+                prompt=prompt,
+                custom_text=custom_text,
+                allow_multipiece_applique=allow_multipiece_applique,
+                text_style=eff_text_style,
+                style_profile=style_profile,
+                api_key=api_key,
+                transport=transport,
+            )
         g3_ok, g3_metrics, g3_defects = fut_be.result()
         aes_res = fut_aes.result()
 

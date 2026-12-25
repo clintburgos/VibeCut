@@ -17,7 +17,7 @@
       } catch (_e) {}
     })();
   </script>
-  <link rel="stylesheet" href="styles.css?v=20261224d" />
+  <link rel="stylesheet" href="styles.css?v=20261225a" />
 </head>
 <body>
   <div class="atelier-shell">
@@ -126,6 +126,15 @@
               </div>
             </section>
 
+            <section class="drawer-card emergent-control-card hidden" id="style-profile-field" data-control-key="style_profile">
+              <span class="field-label">Relief Style Profile</span>
+              <div id="style-profile-group" class="segmented-group segmented-group--two" role="radiogroup" aria-label="Relief Style Profile">
+                <button type="button" class="segmented-btn active" role="radio" aria-checked="true" data-style-profile="classic">Classic</button>
+                <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-style-profile="contour_relief">Contour-Relief</button>
+              </div>
+              <p class="field-hint">Contour-Relief unlocks 14&ndash;16L tonal ramps, braided waves &amp; flush sub-stacks.</p>
+            </section>
+
             <section class="drawer-card emergent-control-card hidden" data-control-key="frame_shape">
               <div class="field" id="frame-field">
                 <label for="frame-select" class="field-label">Frame Aperture</label>
@@ -156,7 +165,7 @@
                   <label for="layers-slider" class="field-label">Cardstock Layers</label>
                   <span id="layers-value" class="slider-badge">10 layers</span>
                 </div>
-                <input id="layers-slider" name="max_layers" type="range" min="6" max="14" step="1" value="10" />
+                <input id="layers-slider" name="max_layers" type="range" min="6" max="16" step="1" value="10" />
               </div>
             </section>
 
@@ -176,7 +185,7 @@
                 </select>
               </div>
               <div id="custom-palette-chips" class="custom-palette-chips"></div>
-              <p id="custom-palette-hint" class="field-hint">Optional: lock 2&ndash;14 exact swatches from the 72-color library.</p>
+              <p id="custom-palette-hint" class="field-hint">Optional: lock 2&ndash;16 exact swatches from the 72-color library.</p>
               <div class="custom-hex-row">
                 <input id="custom-hex-picker" type="color" value="#C8232C" aria-label="Pick hex color" />
                 <input id="custom-hex-input" type="text" value="#C8232C" maxlength="7" placeholder="#C8232C" aria-label="Custom hex color" />
@@ -196,6 +205,30 @@
                 <label for="banner-text-input" class="field-label">Single-Piece Stencil Plaque</label>
                 <input id="banner-text-input" name="custom_text" type="text" maxlength="40" placeholder="e.g., MERRY CHRISTMAS" />
               </div>
+            </section>
+
+            <section class="drawer-card emergent-control-card hidden" id="font-style-field" data-control-key="font_style">
+              <div class="field">
+                <label for="font-style-select" class="field-label">Typography Font Family</label>
+                <select id="font-style-select" name="font_style">
+                  <option value="auto" selected>Auto (Scene-Matched)</option>
+                  <option value="classic_serif">Classic Serif (Georgia / Baskerville)</option>
+                  <option value="storybook_display">Storybook Display (Cochin / Palatino)</option>
+                  <option value="retro_rounded">Retro Rounded (American Typewriter / Rockwell)</option>
+                  <option value="art_deco">Art Deco (Futura / Optima)</option>
+                  <option value="script_bold">Script Bold (Brush Script / Calligraphic)</option>
+                  <option value="clean_sans">Clean Sans (Helvetica / Arial Bold)</option>
+                </select>
+              </div>
+            </section>
+
+            <section class="drawer-card emergent-control-card hidden" id="lettering-mode-field" data-control-key="lettering_mode">
+              <span class="field-label">Lettering Cut Mode</span>
+              <div id="lettering-mode-group" class="segmented-group segmented-group--two" role="radiogroup" aria-label="Lettering Cut Mode">
+                <button type="button" class="segmented-btn active" role="radio" aria-checked="true" data-lettering-mode="stencil_cutout">Stencil Cutout</button>
+                <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-lettering-mode="applique_letters">Appliqu&eacute; Letters</button>
+              </div>
+              <p id="lettering-mode-notice" class="field-hint hidden">Requires Multi-Piece Appliqu&eacute; topology for unbridged loose letters.</p>
             </section>
 
             <section class="drawer-card emergent-control-card hidden" data-control-key="enable_pen_accents">
@@ -873,6 +906,6 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=20261224d"></script>
+  <script src="app.js?v=20261225a"></script>
 </body>
 </html>

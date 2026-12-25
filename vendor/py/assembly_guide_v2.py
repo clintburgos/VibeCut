@@ -7,7 +7,15 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage
 
-from contracts import fmt_strip_mm as _fmt_strip_mm
+from contracts import (
+    DEFAULT_ADHESIVE_SHEET_THICKNESS_MM,
+    DEFAULT_FLUSH_SHEET_THICKNESS_MM,
+    DEFAULT_ZONE_FOAM_MM,
+    MAX_STACK_HEIGHT_MM,
+    VALID_STYLE_PROFILES,
+    fmt_strip_mm as _fmt_strip_mm,
+    map_sub_stack_to_canonical_bonding,
+)
 from .geom_ops import _geodesic_bfs_dist_mm
 
 COPLANAR_TOL_MM = 0.12  # Max +/-0.12mm (0.24mm total span < 1 sheet of 0.25mm cardstock)
@@ -298,6 +306,7 @@ def _compute_exposed_edt_mm(
         )[1:-1, 1:-1] / float(ppm)
         hidden_cover = edt_u_mm >= 1.0
     else:
+        pad_u = False
         hidden_cover = np.zeros((H, W), dtype=bool)
 
     exp_void = (~m_i) & (~hidden_cover)
@@ -314,6 +323,17 @@ def _compute_exposed_edt_mm(
         if not exp_void.any():
             return np.full((H, W), 999.0, dtype=np.float32)
         return (np.maximum(0.0, ndimage.distance_transform_edt(~exp_void) - 0.5) / float(ppm)).astype(np.float32)
+
+    if pad_u:
+        inv_exp = np.ones((H + 2, W + 2), dtype=bool)
+        inv_exp[1:-1, 1:-1] = ~exp_void
+        inv_exp[0, 1:-1] = hidden_cover[0, :]
+        inv_exp[-1, 1:-1] = hidden_cover[-1, :]
+        inv_exp[1:-1, 0] = hidden_cover[:, 0]
+        inv_exp[1:-1, -1] = hidden_cover[:, -1]
+        if not (~inv_exp).any():
+            return np.full((H, W), 999.0, dtype=np.float32)
+        return (np.maximum(0.0, ndimage.distance_transform_edt(inv_exp)[1:-1, 1:-1] - 0.5) / float(ppm)).astype(np.float32)
 
     return (
         np.maximum(
@@ -336,9 +356,77 @@ def compute_human_foam_placements(
     opaque_border_mask=None,
     _allow_cliff_demote: bool = True,
     multipiece_layer_indices=None,
+    sub_stack_bondings=None,
+    depth_zone_ids=None,
+    zone_foam_mm=None,
+    layer_thicknesses_mm=None,
+    style_profile="classic",
 ):
     """Place human-handleable foam strips (>=3mm/2.5mm) & pads (>=4mm/3.2mm) with oblique exposed-edge setback and strict coplanar Z-support."""
     H, W = masks_b2f[0].shape
+    n_layers = len(masks_b2f)
+    canon_style = str(style_profile or "classic").strip().lower()
+    if canon_style not in VALID_STYLE_PROFILES:
+        canon_style = "classic"
+    has_hybrid_meta = bool(
+        sub_stack_bondings is not None
+        or depth_zone_ids is not None
+        or (zone_foam_mm is not None and abs(float(zone_foam_mm) - 0.80) > 0.05)
+        or layer_thicknesses_mm is not None
+        or canon_style == "contour_relief"
+    )
+    foam_step_mm = float(zone_foam_mm) if zone_foam_mm is not None else (float(DEFAULT_ZONE_FOAM_MM) if has_hybrid_meta else 0.80)
+    foam_step_mm = max(0.40, foam_step_mm)
+
+    norm_sub_stack: list[str] = []
+    sheet_thick_mm: list[float] = []
+    step_thick_mm: list[float] = []
+    eff_bondings = list(bondings)
+    for li in range(n_layers):
+        raw_sub = (
+            str(sub_stack_bondings[li]).strip().upper()
+            if (sub_stack_bondings is not None and li < len(sub_stack_bondings) and sub_stack_bondings[li] is not None)
+            else ""
+        )
+        if li == 0:
+            sub_i = "BASE"
+        elif raw_sub:
+            sub_i = raw_sub
+            eff_bondings[li] = map_sub_stack_to_canonical_bonding(sub_i, str(eff_bondings[li]))
+        else:
+            b_u = str(eff_bondings[li]).strip().upper()
+            sub_i = "FOAM_SPACER" if b_u == "FOAM_TAPE" else b_u
+        norm_sub_stack.append(sub_i)
+
+        if layer_thicknesses_mm is not None and li < len(layer_thicknesses_mm) and layer_thicknesses_mm[li] is not None:
+            t_base = float(layer_thicknesses_mm[li])
+        elif has_hybrid_meta:
+            t_base = float(DEFAULT_FLUSH_SHEET_THICKNESS_MM)
+        else:
+            t_base = 0.25
+        adh_t = float(DEFAULT_ADHESIVE_SHEET_THICKNESS_MM) if sub_i == "ADHESIVE_SHEET" else 0.0
+        sheet_thick_mm.append(t_base)
+        step_thick_mm.append(t_base + adh_t)
+
+    def _dz_at(idx_i: int):
+        if depth_zone_ids is not None and idx_i < len(depth_zone_ids):
+            return depth_zone_ids[idx_i]
+        return None
+
+    def _hybrid_fields(idx_i: int, canon_bond: str, sp_layers: int) -> dict:
+        if not has_hybrid_meta:
+            return {}
+        sub_lbl = norm_sub_stack[idx_i]
+        if idx_i > 0 and canon_bond != "FOAM_TAPE" and sub_lbl == "FOAM_SPACER":
+            sub_lbl = "ADHESIVE_SHEET" if canon_style == "contour_relief" else "FLAT_GLUE"
+        return {
+            "sub_stack_bonding": sub_lbl,
+            "depth_zone_id": _dz_at(idx_i),
+            "zone_foam_mm": round(foam_step_mm, 3),
+            "foam_gap_mm": round(foam_step_mm * max(1, int(sp_layers)), 3) if canon_bond == "FOAM_TAPE" else 0.0,
+            "layer_thickness_mm": round(step_thick_mm[idx_i], 3),
+        }
+
     mp_set = {int(idx) for idx in (multipiece_layer_indices or ()) if 0 < int(idx) < len(masks_b2f)}
     opaque_border_b = opaque_border_mask.astype(bool) if opaque_border_mask is not None else None
     edt_border_mm = (
@@ -367,12 +455,12 @@ def compute_human_foam_placements(
     min_pad_sep_ds = max(2, int(round(max(12.0, 2.5 * eff_pad_pref) * ppm_ds)))
 
     stack_has_frame = any(_is_full_sheet_frame(m.astype(bool)) for m in masks_b2f[1:])
-    eff_bondings = list(bondings)
     for mp_i in mp_set:
         eff_bondings[mp_i] = "FLAT_GLUE"
     below_union = masks_b2f[0].astype(bool).copy()
     solid_support = below_union.copy()
-    z_surface = np.where(below_union, 0.25, 0.0).astype(np.float32)
+    base_z0 = round(float(step_thick_mm[0]), 3)
+    z_surface = np.where(below_union, base_z0, 0.0).astype(np.float32)
     # Physical occupancy ceiling (includes cantilevered FLAT_GLUE hover flanges so later FOAM layers never interpenetrate!)
     z_ceiling = z_surface.copy()
     top_layer_id = np.where(below_union, 0, -1).astype(np.int32)
@@ -383,22 +471,25 @@ def compute_human_foam_placements(
         "strip_mask": np.zeros((H, W), dtype=bool), "dot_mask": np.zeros((H, W), dtype=bool),
         "foam_over_air_px": 0, "edge_bleed_px": 0, "max_geo_mm": 0.0,
         "footprint_pieces": 0, "total_pieces": 0, "spacer_layers": 0,
-        "stack_height_mm": 0.25, "mount_host_layer": None, "strip_w_mm": 0.0,
+        "stack_height_mm": round(base_z0, 2), "mount_host_layer": None, "strip_w_mm": 0.0,
         "pad_d_mm": 0.0, "dot_d_mm": 0.0, "min_pad_mm": 0.0, "min_exposed_setback_mm": None,
         "exposed_edge_violations": 0, "req_exposed_margin_mm": round(base_exposed_margin, 2),
+        **_hybrid_fields(0, eff_bondings[0], 0),
     }]
     # Exact per-layer top-surface Z (mm) matching _extract_layer_z_mm & 2.5D/3D render ordering.
-    z_cum: list[float] = [0.25]
+    z_cum: list[float] = [base_z0]
 
-    def _layer_z_from_host(host: int | None, bond: str, sp_layers: int = 0) -> float:
-        hz = z_cum[int(host)] if (host is not None and 0 <= int(host) < len(z_cum)) else (z_cum[-1] if z_cum else 0.25)
+    def _layer_z_from_host(host: int | None, bond: str, sp_layers: int = 0, idx_i: int = 0) -> float:
+        hz = z_cum[int(host)] if (host is not None and 0 <= int(host) < len(z_cum)) else (z_cum[-1] if z_cum else base_z0)
+        sh_t = sheet_thick_mm[idx_i] if 0 <= idx_i < len(sheet_thick_mm) else 0.25
+        st_t = step_thick_mm[idx_i] if 0 <= idx_i < len(step_thick_mm) else 0.25
         if bond == "FOAM_TAPE":
-            return round(hz + 0.80 * max(1, int(sp_layers)) + 0.25, 3)
+            return round(hz + foam_step_mm * max(1, int(sp_layers)) + sh_t, 3)
         if bond == "SHAKER_WALL_2X":
-            return round(hz + 1.60 + 0.25, 3)
+            return round(hz + 1.60 + sh_t, 3)
         if bond == "ACETATE_GLUE":
             return round(hz + 0.15, 3)
-        return round(hz + 0.25, 3)
+        return round(hz + st_t, 3)
 
     def _record_flat_glue(
         idx_i: int,
@@ -553,8 +644,9 @@ def compute_human_foam_placements(
                 "exposed_edge_violations": 0, "req_exposed_margin_mm": round(base_exposed_margin, 2),
                 "is_multipiece_applique": bool(piece_count > 1),
                 "applique_piece_count": int(piece_count),
+                **_hybrid_fields(idx_i, "FLAT_GLUE", 0),
             })
-            z_cum.append(_layer_z_from_host(host_id, "FLAT_GLUE", 0))
+            z_cum.append(_layer_z_from_host(host_id, "FLAT_GLUE", 0, idx_i))
             return
 
         # A rigid cardstock sheet rests on the HIGHEST meaningful solid contact plateau (never sinks through a taller pillar!).
@@ -565,7 +657,7 @@ def compute_human_foam_placements(
             host_id = None
             air_defect = int(m_mask.sum())
             hover_base_z = float(z_ceiling[any_below].max()) if any_below.any() else 0.0
-            z_ceiling[m_mask] = np.maximum(z_ceiling[m_mask], hover_base_z + 0.25)
+            z_ceiling[m_mask] = np.maximum(z_ceiling[m_mask], hover_base_z + step_thick_mm[idx_i])
             ceiling_layer_id[m_mask] = idx_i
             solid_support[m_mask] = False
         else:
@@ -626,7 +718,7 @@ def compute_human_foam_placements(
                     c_unb_frac = float(c_unb_px) / float(max(1, int(comp_s.sum())))
                     coplanar_lam = bool(
                         c_unb_px >= 4
-                        and c_unb_frac < 0.05
+                        and (c_unb_frac < 0.05 or canon_style == "contour_relief")
                         and (not (c_unb & (~below_union[ys_s, xs_s])).any())
                         and float(np.abs(z_ceiling[ys_s, xs_s][c_unb] - base_z).max()) <= COPLANAR_TOL_MM
                     )
@@ -642,20 +734,57 @@ def compute_human_foam_placements(
                         max_cliff_geo_mm = float(geo_mm[c_lower].max())
                         if (
                             max_cliff_geo_mm > 10.0
-                            or far_lower_frac >= 0.05
-                            or far_over3_frac >= 0.03
+                            or (
+                                (not (canon_style == "contour_relief" and max_cliff_geo_mm <= 9.0))
+                                and (far_lower_frac >= 0.05 or far_over3_frac >= 0.03)
+                            )
                         ):
                             air_defect += c_lower_px
                     if c_unb_px >= 4:
                         max_unb_geo_mm = float(geo_mm[c_unb].max())
                         unb_limit = 8.0 if coplanar_lam else 3.0
-                        if max_unb_geo_mm > unb_limit or (c_unb_frac >= 0.10 and max_unb_geo_mm > 1.5):
+                        is_frame_bevel_lip = False
+                        if (
+                            canon_style == "contour_relief"
+                            and norm_sub_stack[idx_i] == "ADHESIVE_SHEET"
+                            and coplanar_lam
+                            and _is_full_sheet_frame(m_mask)
+                            and host_id is not None
+                            and 0 <= int(host_id) < idx_i
+                            and _is_full_sheet_frame(masks_b2f[int(host_id)].astype(bool))
+                        ):
+                            # Flush-laminated stepped outer MatFrame bezel (100% coplanar on its rigid host bezel beneath).
+                            is_frame_bevel_lip = True
+                        elif (
+                            host_id is not None
+                            and 0 <= int(host_id) < idx_i
+                            and _is_full_sheet_frame(m_mask)
+                            and _is_full_sheet_frame(plat_fg)
+                        ):
+                            host_m = masks_b2f[int(host_id)].astype(bool)
+                            ov_host_s = comp_s & host_m[ys_s, xs_s]
+                            if ov_host_s.any() and max_unb_geo_mm <= 6.0:
+                                geo_host_mm = _geodesic_dist_from_seeds_mm(comp_s, ov_host_s, float(ppm), max_mm=4.0)
+                                is_frame_bevel_lip = float(geo_host_mm[c_unb].max()) <= 3.2 + 1e-6
+                        if (not is_frame_bevel_lip) and (
+                            max_unb_geo_mm > unb_limit or ((not coplanar_lam) and c_unb_frac >= 0.10 and max_unb_geo_mm > 1.5)
+                        ):
                             air_defect += int(c_unb_only.sum())
-            z_surface[plat_fg] = np.maximum(z_surface[plat_fg], base_z + 0.25)
-            z_ceiling[m_mask] = np.maximum(z_ceiling[m_mask], base_z + 0.25)
-            top_layer_id[plat_fg] = idx_i
+            if air_defect == 0:
+                flush_backed = plat_fg | (
+                    m_mask & solid_support & (z_surface >= base_z - 0.75) & (~interpen_mask)
+                )
+                if canon_style == "contour_relief":
+                    flush_backed = flush_backed | (
+                        m_mask & below_union & (np.abs(z_ceiling - base_z) <= COPLANAR_TOL_MM) & (~interpen_mask)
+                    )
+            else:
+                flush_backed = plat_fg
+            z_surface[flush_backed] = np.maximum(z_surface[flush_backed], base_z + step_thick_mm[idx_i])
+            z_ceiling[m_mask] = np.maximum(z_ceiling[m_mask], base_z + step_thick_mm[idx_i])
+            top_layer_id[flush_backed] = idx_i
             ceiling_layer_id[m_mask] = idx_i
-            hover = m_mask & (~plat_fg)
+            hover = m_mask & (~flush_backed)
             if hover.any():
                 solid_support[hover] = False
         below_union[:] = below_union | m_mask
@@ -668,8 +797,9 @@ def compute_human_foam_placements(
             "mount_host_layer": host_id, "strip_w_mm": 0.0,
             "pad_d_mm": 0.0, "dot_d_mm": 0.0, "min_pad_mm": 0.0, "min_exposed_setback_mm": None,
             "exposed_edge_violations": 0, "req_exposed_margin_mm": round(base_exposed_margin, 2),
+            **_hybrid_fields(idx_i, bond_lbl, 0),
         })
-        z_cum.append(_layer_z_from_host(host_id, bond_lbl, 0))
+        z_cum.append(_layer_z_from_host(host_id, bond_lbl, 0, idx_i))
 
     for i in range(1, len(masks_b2f)):
         m_i = masks_b2f[i].astype(bool)
@@ -721,7 +851,13 @@ def compute_human_foam_placements(
         # outer rabbet support stays solid for subsequent filigree bezels rather than sinking onto L00 interior spandrels!
         ov_largest, sz_largest = _largest_coplanar_plateau(cand_ov, z_surface, tol_mm=COPLANAR_TOL_MM)
         is_framed_i = _is_full_sheet_frame(m_i)
-        plateau_cands: list[tuple[np.ndarray, float]] = []
+        borders_hit_i = (
+            int(m_i[:2, :].any())
+            + int(m_i[-2:, :].any())
+            + int(m_i[:, :2].any())
+            + int(m_i[:, -2:].any())
+        )
+        plateau_cands: list[tuple[np.ndarray, float, str]] = []
         if (not is_framed_i) and cand_ov.any() and (z_peak - sz_largest) > COPLANAR_TOL_MM:
             min_plat_px = max(24, int(round(18.0 * float(ppm) * float(ppm))))
             z_bins_p = np.unique(np.round(z_surface[cand_ov] * 20.0).astype(np.int32))
@@ -733,7 +869,7 @@ def compute_human_foam_placements(
                 pm_p = cand_ov & (np.abs(z_surface - zv_p) <= COPLANAR_TOL_MM)
                 if int(pm_p.sum()) >= min_plat_px:
                     med_p = float(np.median(z_surface[pm_p]))
-                    plateau_cands.append((pm_p, med_p))
+                    plateau_cands.append((pm_p, med_p, "coplanar"))
                     seen_z_p.append(med_p)
         elif is_framed_i and cand_ov.any():
             min_plat_px = max(24, int(round(18.0 * float(ppm) * float(ppm))))
@@ -746,17 +882,24 @@ def compute_human_foam_placements(
                 pm_p = cand_ov & (np.abs(z_surface - zv_p) <= COPLANAR_TOL_MM)
                 if int(pm_p.sum()) >= min_plat_px and _is_full_sheet_frame(pm_p):
                     med_p = float(np.median(z_surface[pm_p]))
-                    plateau_cands.append((pm_p, med_p))
+                    plateau_cands.append((pm_p, med_p, "coplanar"))
                     seen_z_p.append(med_p)
-        if not any(abs(sz_largest - sz_p) <= COPLANAR_TOL_MM for _, sz_p in plateau_cands):
-            plateau_cands.append((ov_largest, sz_largest))
+        if not any(abs(sz_largest - sz_p) <= COPLANAR_TOL_MM for _, sz_p, _ in plateau_cands):
+            plateau_cands.append((ov_largest, sz_largest, "coplanar"))
+        if is_framed_i and cand_ov.any() and not any(_is_full_sheet_frame(p_m) for p_m, _, _ in plateau_cands):
+            plateau_cands.append((cand_ov, z_peak, "stepped_rabbet"))
+        elif (not is_framed_i) and canon_style == "contour_relief" and cand_ov.any():
+            for z_span_lim, z_mode in ((0.40, "zone_relief_040"), (0.75, "zone_relief_075")):
+                pm_zr = cand_ov & (z_surface >= z_peak - z_span_lim)
+                if pm_zr.any():
+                    plateau_cands.append((pm_zr, z_peak, z_mode))
         if not plateau_cands:
-            plateau_cands = [(ov_largest, sz_largest)]
+            plateau_cands = [(ov_largest, sz_largest, "coplanar")]
 
-        ov, support_z_target = plateau_cands[0]
+        ov, support_z_target, cand_mode = plateau_cands[0]
         spacer_layers = 1
         if ov.any() and (z_peak - support_z_target) > COPLANAR_TOL_MM:
-            spacer_layers = max(1, int(math.ceil((z_peak + 0.80 - support_z_target - 1e-6) / 0.80)))
+            spacer_layers = max(1, int(math.ceil((z_peak + foam_step_mm - support_z_target - 1e-6) / foam_step_mm)))
 
         edt_ov_mm = np.maximum(
             0.0,
@@ -918,7 +1061,11 @@ def compute_human_foam_placements(
             # oblique exposed-edge setback (edt_exposed_mm >= base_exposed_margin).
             # On framed shadowbox/lightbox sheets (>=120mm, e.g. 5x7", 6x6", 8x8" bezels over a 5.0mm interior rabbet),
             # allow 0.95mm hidden outer-rabbet margin so 3.0mm perimeter strips fit cleanly (0.95 + 3.0 + 0.95 = 4.90 <= 5.0mm).
-            large_framed_rabbet = bool(is_framed_i and max_dim_mm >= 120.0 and float(margin_mm) <= 1.0 + 1e-6)
+            large_framed_rabbet = bool(
+                (is_framed_i or (stack_has_frame and borders_hit_i >= 3))
+                and max_dim_mm >= 120.0
+                and float(margin_mm) <= 1.0 + 1e-6
+            )
             layer_hidden_margin = 0.95 if large_framed_rabbet else base_hidden_margin
             sp_extra = (0.30 * min(sp_n - 1, 5)) if sp_n > 1 else 0.0
             desired_hm = layer_hidden_margin + sp_extra
@@ -934,12 +1081,15 @@ def compute_human_foam_placements(
                 if (layer_hidden_margin, base_exposed_margin, eff_strip_pref) not in strip_cands:
                     strip_cands.append((layer_hidden_margin, base_exposed_margin, eff_strip_pref))
             if eff_strip_pref > 2.5 + 1e-6:
-                if sp_n > 1 and (desired_hm, desired_em, 2.5) not in strip_cands:
+                if (sp_n > 1 or cand_mode.startswith("zone_relief")) and (desired_hm, desired_em, 2.5) not in strip_cands:
                     strip_cands.append((desired_hm, desired_em, 2.5))
                 if (layer_hidden_margin, base_exposed_margin, 2.5) not in strip_cands:
                     strip_cands.append((layer_hidden_margin, base_exposed_margin, 2.5))
+            if cand_mode == "stepped_rabbet":
+                if (0.25, base_exposed_margin, 2.5) not in strip_cands:
+                    strip_cands.append((0.25, base_exposed_margin, 2.5))
 
-            def _make_safe_strip(cand_hm: float, cand_em: float, cand_sw: float) -> np.ndarray:
+            def _make_safe_strip(cand_hm: float, cand_em: float, cand_sw: float, apply_core: bool = True) -> np.ndarray:
                 hm_buf = 0.01 if large_framed_rabbet else 0.12
                 cs = (
                     (strip_edt_mm >= (cand_hm + 0.5 * cand_sw + hm_buf))
@@ -950,7 +1100,7 @@ def compute_human_foam_placements(
                         (strip_edt_mm >= (cand_hm + 0.5 * cand_sw - 0.05))
                         & (edt_exposed_mm >= (cand_em + 0.5 * cand_sw - 0.05))
                     )
-                if is_centered_cand and core_centers_6mm is not None:
+                if apply_core and is_centered_cand and core_centers_6mm is not None:
                     cs = cs & core_centers_6mm
                 return cs
 
@@ -961,10 +1111,19 @@ def compute_human_foam_placements(
                 cur_hm: float,
                 cur_em: float,
                 cur_strip_u8: np.ndarray,
+                apply_core: bool = True,
+                step_z_tol: Optional[float] = None,
             ) -> bool:
                 if cand_oob or not cand_b.any():
                     return True
-                if is_centered_cand and broad_core_6mm is not None and (cand_b & ~broad_core_6mm).any():
+                if cand_mode == "stepped_rabbet":
+                    if (cand_b & ~solid_support).any():
+                        return True
+                    z_vals_cb = z_surface[cand_b]
+                    z_tol_v = float(step_z_tol) if step_z_tol is not None else (2.0 * COPLANAR_TOL_MM + 1e-5)
+                    if float(z_vals_cb.max() - z_vals_cb.min()) > z_tol_v:
+                        return True
+                if apply_core and is_centered_cand and broad_core_6mm is not None and (cand_b & ~broad_core_6mm).any():
                     return True
                 if (
                     (cand_b & ~ov).any()
@@ -1023,8 +1182,9 @@ def compute_human_foam_placements(
             # Phase A: Perimeter rim strips (Top/Bottom/Left/Right).
             # On framed shadowboxes/lightboxes, hug the hidden outer rabbet rim (prefer_last) and keep >=2.5mm
             # clear of inner aperture/filigree cutouts; on unframed die-cuts, center away from exposed outer edges.
+            use_core_phase_a = not (stack_has_frame and borders_hit_i >= 3)
             for cand_hm, cand_em, cand_sw in strip_cands:
-                cand_safe = _make_safe_strip(cand_hm, cand_em, cand_sw)
+                cand_safe = _make_safe_strip(cand_hm, cand_em, cand_sw, apply_core=use_core_phase_a)
                 if not cand_safe.any():
                     continue
                 cand_w_spx = max(1, int(np.floor(cand_sw * ppm)))
@@ -1045,12 +1205,50 @@ def compute_human_foam_placements(
                         pad_tr = cv2.dilate(cand_strip_u8, pad_strip_k) > 0
                         eff_bmask &= ~pad_tr[oy:oy + bh_b, ox:ox + bw_b]
                     b_score = None if is_framed_i else edt_exposed_mm[oy:oy + bh_b, ox:ox + bw_b]
-                    b_pref_last = pref_last if is_framed_i else False
-                    seg = _best_strip_segment(eff_bmask, min_len_px, horizontal=horiz, prefer_last=b_pref_last, score_map=b_score)
-                    if seg is None and is_framed_i:
-                        seg = _best_strip_segment(eff_bmask, min_len_sub_px, horizontal=horiz, prefer_last=b_pref_last)
-                    if seg is None and is_framed_i and (not perimeter_only):
-                        seg = _best_strip_segment(eff_bmask, min_len_rail_px, horizontal=horiz, prefer_last=b_pref_last)
+                    b_pref_last = pref_last if (is_framed_i or (stack_has_frame and borders_hit_i >= 3)) else False
+                    seg = None
+                    seg_local_z = None
+                    step_tol_used = None
+                    if cand_mode == "stepped_rabbet":
+                        band_z = z_surface[oy:oy + bh_b, ox:ox + bw_b]
+                        z_bins_b = np.unique(np.round(band_z[eff_bmask] * 20.0).astype(np.int32)) if eff_bmask.any() else np.array([], dtype=np.int32)
+                        seen_zb: list[float] = []
+                        tol_passes = (0.0, 0.40, 0.75) if canon_style == "contour_relief" else (0.0,)
+                        for rel_span in tol_passes:
+                            if seg is not None:
+                                break
+                            cur_step_tol = (2.0 * COPLANAR_TOL_MM + 1e-5) if rel_span <= 0.0 else (rel_span + COPLANAR_TOL_MM + 1e-5)
+                            seen_zb.clear()
+                            for zb_b in z_bins_b[::-1]:
+                                zv_b = float(zb_b) / 20.0
+                                if any(abs(zv_b - zo) <= COPLANAR_TOL_MM for zo in seen_zb):
+                                    continue
+                                seen_zb.append(zv_b)
+                                if rel_span <= 0.0:
+                                    co_bmask = eff_bmask & (np.abs(band_z - zv_b) <= COPLANAR_TOL_MM)
+                                else:
+                                    co_bmask = eff_bmask & (band_z >= zv_b - rel_span) & (band_z <= zv_b + COPLANAR_TOL_MM)
+                                cand_seg_b = _best_strip_segment(co_bmask, min_len_px, horizontal=horiz, prefer_last=b_pref_last, score_map=b_score)
+                                if cand_seg_b is None:
+                                    cand_seg_b = _best_strip_segment(co_bmask, min_len_sub_px, horizontal=horiz, prefer_last=b_pref_last)
+                                if cand_seg_b is None and (not perimeter_only):
+                                    cand_seg_b = _best_strip_segment(co_bmask, min_len_rail_px, horizontal=horiz, prefer_last=b_pref_last)
+                                if cand_seg_b is not None:
+                                    (tx1, ty1), (tx2, ty2), tlpx = cand_seg_b
+                                    tp1, tp2 = (tx1 + ox, ty1 + oy), (tx2 + ox, ty2 + oy)
+                                    tlen_mm = round(tlpx / float(ppm), 1)
+                                    tu8, tcorn, toob = _strip_rect_mask_and_corners(H, W, tp1, tp2, cand_sw, tlen_mm, float(ppm))
+                                    if not _cand_violates(tu8.astype(bool), tcorn, toob, cand_hm, cand_em, cand_strip_u8, apply_core=use_core_phase_a, step_z_tol=cur_step_tol):
+                                        if seg is None or tlpx > seg[2]:
+                                            seg = cand_seg_b
+                                            seg_local_z = zv_b
+                                            step_tol_used = cur_step_tol
+                    else:
+                        seg = _best_strip_segment(eff_bmask, min_len_px, horizontal=horiz, prefer_last=b_pref_last, score_map=b_score)
+                        if seg is None and (is_framed_i or cand_mode.startswith("zone_relief")):
+                            seg = _best_strip_segment(eff_bmask, min_len_sub_px, horizontal=horiz, prefer_last=b_pref_last)
+                        if seg is None and (is_framed_i or cand_mode.startswith("zone_relief")) and (not perimeter_only):
+                            seg = _best_strip_segment(eff_bmask, min_len_rail_px, horizontal=horiz, prefer_last=b_pref_last)
                     if seg is not None:
                         (x1, y1), (x2, y2), lpx = seg
                         p1, p2 = (x1 + ox, y1 + oy), (x2 + ox, y2 + oy)
@@ -1059,16 +1257,22 @@ def compute_human_foam_placements(
                             H, W, p1, p2, cand_sw, len_mm_val, float(ppm),
                         )
                         cand_b = cand_u8.astype(bool)
-                        if _cand_violates(cand_b, cand_corners, cand_oob, cand_hm, cand_em, cand_strip_u8):
+                        if _cand_violates(cand_b, cand_corners, cand_oob, cand_hm, cand_em, cand_strip_u8, apply_core=use_core_phase_a, step_z_tol=step_tol_used):
                             continue
                         cand_strip_u8 |= cand_u8
-                        cand_strips.append({
+                        st_dict_a = {
                             "side": bname, "p1": p1, "p2": p2,
                             "len_mm": len_mm_val, "width_mm": round(cand_sw, 1),
-                        })
+                        }
+                        if cand_mode == "stepped_rabbet" and cand_b.any():
+                            med_sb = float(np.median(z_surface[cand_b]))
+                            sp_sb = max(1, int(math.ceil((z_peak + foam_step_mm - med_sb - 1e-6) / foam_step_mm))) if (z_peak - med_sb) > COPLANAR_TOL_MM else 1
+                            if sp_sb > 1:
+                                st_dict_a["spacer_layers"] = int(sp_sb)
+                        cand_strips.append(st_dict_a)
                         # On filigree-split framed sides where a motif interrupts the rim (<62% span),
                         # add one companion perimeter segment on the opposite end so both corners stay rigid.
-                        if is_framed_i and (not perimeter_only) and len_mm_val < 0.62 * side_span_mm:
+                        if (is_framed_i or (stack_has_frame and borders_hit_i >= 3)) and (not perimeter_only) and len_mm_val < 0.62 * side_span_mm:
                             eff_bmask2 = bmask.copy()
                             pad_tr2 = cv2.dilate(cand_strip_u8, pad_strip_k) > 0
                             eff_bmask2 &= ~pad_tr2[oy:oy + bh_b, ox:ox + bw_b]
@@ -1087,7 +1291,7 @@ def compute_human_foam_placements(
                                 u8_2, corners_2, oob_2 = _strip_rect_mask_and_corners(
                                     H, W, p21, p22, cand_sw, len2_mm, float(ppm),
                                 )
-                                if not _cand_violates(u8_2.astype(bool), corners_2, oob_2, cand_hm, cand_em, cand_strip_u8):
+                                if not _cand_violates(u8_2.astype(bool), corners_2, oob_2, cand_hm, cand_em, cand_strip_u8, apply_core=use_core_phase_a, step_z_tol=step_tol_used):
                                     cand_strip_u8 |= u8_2
                                     cand_strips.append({
                                         "side": bname, "p1": p21, "p2": p22,
@@ -1139,7 +1343,7 @@ def compute_human_foam_placements(
 
                     for min_len_mm in min_lens_b:
                         min_plaque_strip_px = max(3, int(round(min_len_mm * ppm)))
-                        for _ in range(2):
+                        for _ in range(3 if cand_mode.startswith("zone_relief") else 2):
                             cur_occ_b = cand_strip_u8 | cand_pad_u8_b
                             rem_strip = cand_safe.copy()
                             if cur_occ_b.any():
@@ -1431,11 +1635,44 @@ def compute_human_foam_placements(
             p_foam_mask = p_strip_mask | p_dot_mask
             p_seeds = _seeds_from_mask(p_foam_mask)
             p_support_z = float(np.median(z_surface[p_foam_mask])) if p_foam_mask.any() else support_z_target
-            non_coplanar_px = (
-                int((p_foam_mask & ((~solid_support) | (np.abs(z_surface - p_support_z) > COPLANAR_TOL_MM))).sum())
-                if p_foam_mask.any()
-                else 0
-            )
+            if cand_mode == "stepped_rabbet":
+                p_support_z = z_peak
+                non_coplanar_px = 0
+                if p_foam_mask.any():
+                    non_coplanar_px += int((p_foam_mask & (~solid_support)).sum())
+                    for st_chk in p_strips + p_pads:
+                        chk_u8, _, _ = _strip_rect_mask_and_corners(
+                            H, W, st_chk["p1"], st_chk["p2"],
+                            float(st_chk.get("width_mm", eff_sw)),
+                            float(st_chk.get("len_mm", eff_sw)),
+                            float(ppm),
+                        )
+                        chk_b = chk_u8.astype(bool)
+                        if chk_b.any():
+                            zv_c = z_surface[chk_b]
+                            max_strip_z_tol = (0.75 + COPLANAR_TOL_MM + 1e-5) if canon_style == "contour_relief" else (2.0 * COPLANAR_TOL_MM + 1e-5)
+                            if float(zv_c.max() - zv_c.min()) > max_strip_z_tol:
+                                non_coplanar_px += int(chk_b.sum())
+            elif cand_mode == "zone_relief_040":
+                p_support_z = z_peak
+                non_coplanar_px = (
+                    int((p_foam_mask & ((~solid_support) | (z_surface < z_peak - 0.40 - COPLANAR_TOL_MM) | (z_surface > z_peak + COPLANAR_TOL_MM))).sum())
+                    if p_foam_mask.any()
+                    else 0
+                )
+            elif cand_mode == "zone_relief_075":
+                p_support_z = z_peak
+                non_coplanar_px = (
+                    int((p_foam_mask & ((~solid_support) | (z_surface < z_peak - 0.75 - COPLANAR_TOL_MM) | (z_surface > z_peak + COPLANAR_TOL_MM))).sum())
+                    if p_foam_mask.any()
+                    else 0
+                )
+            else:
+                non_coplanar_px = (
+                    int((p_foam_mask & ((~solid_support) | (np.abs(z_surface - p_support_z) > COPLANAR_TOL_MM))).sum())
+                    if p_foam_mask.any()
+                    else 0
+                )
             bad_air_mask = (~ov) if opaque_border_b is None else ((~ov) | (~opaque_border_b))
             p_air = (int((p_foam_mask & bad_air_mask).sum()) + non_coplanar_px) if p_foam_mask.any() else 0
             p_bleed = int((p_foam_mask & (strip_edt_mm < eff_hm - 1e-6)).sum()) if p_foam_mask.any() else 0
@@ -1468,7 +1705,7 @@ def compute_human_foam_placements(
             if p_min_exp is not None and p_min_exp >= 900.0:
                 p_min_exp = None
             if p_foam_mask.any() and (z_peak - p_support_z) > COPLANAR_TOL_MM:
-                new_sp = max(1, int(math.ceil((z_peak + 0.80 - p_support_z - 1e-6) / 0.80)))
+                new_sp = max(1, int(math.ceil((z_peak + foam_step_mm - p_support_z - 1e-6) / foam_step_mm)))
             else:
                 new_sp = 1
             return (
@@ -1480,16 +1717,17 @@ def compute_human_foam_placements(
         # Try candidate coplanar plateaus (highest solid plateau first for centered heroes, then largest area fallback)
         # and converge spacer_layers against actual post-placement support_z (prevents post-hoc 2->3 escalation!).
         chosen_valid = False
-        for cand_idx, (cand_ov_p, cand_sz_p) in enumerate(plateau_cands):
+        for cand_idx, (cand_ov_p, cand_sz_p, cand_mode_p) in enumerate(plateau_cands):
             if cand_idx > 0:
                 ov = cand_ov_p
                 support_z_target = cand_sz_p
+                cand_mode = cand_mode_p
                 edt_ov_mm = np.maximum(
                     0.0,
                     ndimage.distance_transform_edt(np.pad(ov, 1, constant_values=False))[1:-1, 1:-1] - 0.5,
                 ) / float(ppm)
                 spacer_layers = (
-                    max(1, int(math.ceil((z_peak + 0.80 - support_z_target - 1e-6) / 0.80)))
+                    max(1, int(math.ceil((z_peak + foam_step_mm - support_z_target - 1e-6) / foam_step_mm)))
                     if (ov.any() and (z_peak - support_z_target) > COPLANAR_TOL_MM)
                     else 1
                 )
@@ -1530,17 +1768,34 @@ def compute_human_foam_placements(
         # Advance physical Z surface & ceiling height:
         # Promote ONLY the coplanar resting plateau (m_i & ov) and mark cantilevered hollow overhangs (m_i & ~ov)
         # non-load-bearing (solid_support=False) so subsequent layers never mount foam strips/pads over hollow cavities!
-        host_id = _dominant_host_layer(top_layer_id, foam_mask, fallback=max(0, i - 1))
-        layer_top_z = support_z + 0.80 * spacer_layers + 0.25
+        if cand_mode != "coplanar":
+            cand_hosts = np.unique(top_layer_id[foam_mask if (top_layer_id[foam_mask] >= 0).any() else ov])
+            cand_hosts = [int(h) for h in cand_hosts if 0 <= int(h) < i]
+            host_id = max(cand_hosts, key=lambda h: (round(float(z_cum[h]), 3), h)) if cand_hosts else _dominant_host_layer(top_layer_id, foam_mask, fallback=max(0, i - 1))
+            hz_eff = float(z_cum[host_id]) if 0 <= int(host_id) < len(z_cum) else support_z
+            if (z_peak - hz_eff) > COPLANAR_TOL_MM:
+                spacer_layers = max(spacer_layers, int(math.ceil((z_peak + foam_step_mm - hz_eff - 1e-6) / foam_step_mm)))
+            layer_top_z = max(support_z, hz_eff) + foam_step_mm * spacer_layers + sheet_thick_mm[i]
+        else:
+            host_id = _dominant_host_layer(top_layer_id, foam_mask, fallback=max(0, i - 1))
+            layer_top_z = support_z + foam_step_mm * spacer_layers + sheet_thick_mm[i]
         supported_i = m_i & ov
         hover_i = m_i & (~supported_i)
-        z_surface = np.where(supported_i, np.maximum(z_surface, layer_top_z), z_surface)
+        if canon_style == "contour_relief" and supported_i.any() and hover_i.any():
+            edt_sup_mm = ndimage.distance_transform_edt(~supported_i) / float(ppm)
+            bridged_i = hover_i & below_union & (edt_sup_mm <= 4.5)
+            effective_sup_i = supported_i | bridged_i
+            true_hover_i = m_i & (~effective_sup_i)
+        else:
+            effective_sup_i = supported_i
+            true_hover_i = hover_i
+        z_surface = np.where(effective_sup_i, np.maximum(z_surface, layer_top_z), z_surface)
         z_ceiling = np.where(m_i, np.maximum(z_ceiling, layer_top_z), z_ceiling)
-        top_layer_id = np.where(supported_i, i, top_layer_id)
+        top_layer_id = np.where(effective_sup_i, i, top_layer_id)
         ceiling_layer_id = np.where(m_i, i, ceiling_layer_id)
-        solid_support |= supported_i
-        if hover_i.any():
-            solid_support[hover_i] = False
+        solid_support |= effective_sup_i
+        if true_hover_i.any():
+            solid_support[true_hover_i] = False
         below_union |= m_i
 
         fp_pcs = len(strips) + len(pads) + len(dots)
@@ -1560,7 +1815,7 @@ def compute_human_foam_placements(
             >= 2.5 - 1e-6
         )
         has_centered_foam = bool(
-            (len(pads) >= 1 or len(strips) >= 1)
+            (len(pads) >= 1 or any(str(st.get("side", "")) == "Center" for st in strips))
             and pads_valid_cfh
             and strips_valid_cfh
         )
@@ -1590,8 +1845,9 @@ def compute_human_foam_placements(
             "exposed_edge_violations": int(exp_viol),
             "req_exposed_margin_mm": round(base_exposed_margin, 2),
             "is_centered_foam_hero": is_centered_foam_hero,
+            **_hybrid_fields(i, "FOAM_TAPE", spacer_layers),
         })
-        z_cum.append(_layer_z_from_host(host_id, "FOAM_TAPE", spacer_layers))
+        z_cum.append(_layer_z_from_host(host_id, "FOAM_TAPE", spacer_layers, i))
 
     # Bounded 1-pass physical cliff resolution: if a single-piece auto-demoted narrow accent
     # rests predominantly (>=50%) on a 1x FOAM_TAPE host H and extends cleanly onto H's direct
@@ -1628,8 +1884,11 @@ def compute_human_foam_placements(
                     demote_hosts.add(h_idx)
         if demote_hosts:
             adj_bondings = list(bondings)
+            adj_sub_stack = list(sub_stack_bondings) if sub_stack_bondings is not None else None
             for h_idx in demote_hosts:
                 adj_bondings[h_idx] = "FLAT_GLUE"
+                if adj_sub_stack is not None and h_idx < len(adj_sub_stack):
+                    adj_sub_stack[h_idx] = "ADHESIVE_SHEET" if canon_style == "contour_relief" else "FLAT_GLUE"
             retry_pls, retry_bds = compute_human_foam_placements(
                 masks_b2f,
                 adj_bondings,
@@ -1643,6 +1902,11 @@ def compute_human_foam_placements(
                 opaque_border_mask=opaque_border_mask,
                 _allow_cliff_demote=False,
                 multipiece_layer_indices=multipiece_layer_indices,
+                sub_stack_bondings=adj_sub_stack,
+                depth_zone_ids=depth_zone_ids,
+                zone_foam_mm=zone_foam_mm,
+                layer_thicknesses_mm=layer_thicknesses_mm,
+                style_profile=style_profile,
             )
             orig_air = sum(int(p.get("foam_over_air_px", 0)) for p in placements)
             retry_air = sum(int(p.get("foam_over_air_px", 0)) for p in retry_pls)
@@ -1787,8 +2051,20 @@ def render_blueprint_v2(
 
     measure_draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     tile_captions: list[list[tuple[str, tuple[int, int, int]]]] = []
+    has_hybrid_bp = False
+    has_adhesive_sheet_bp = False
     for i in range(n):
         p = placements[i]
+        sw_i = swatches[i] if i < len(swatches) else {}
+        sub_stack = str(sw_i.get("sub_stack_bonding") or p.get("sub_stack_bonding") or "").strip().upper()
+        if sub_stack == "ADHESIVE_SHEET":
+            has_adhesive_sheet_bp = True
+            has_hybrid_bp = True
+        if p.get("zone_foam_mm") is not None and abs(float(p["zone_foam_mm"]) - 0.80) > 0.05:
+            has_hybrid_bp = True
+        dz_i = sw_i.get("depth_zone_id") if sw_i.get("depth_zone_id") is not None else p.get("depth_zone_id")
+        dz_txt = f" [Z{dz_i}]" if dz_i is not None else ""
+        zone_mm = float(p.get("zone_foam_mm") or 0.80)
         sp_n = int(p.get("spacer_layers", 1 if bondings[i] == "FOAM_TAPE" else 0))
         host = p.get("mount_host_layer")
         host_txt = f" -> on L{int(host):02d}" if host is not None else ""
@@ -1796,16 +2072,23 @@ def render_blueprint_v2(
             badge = "BASE"
             badge_col = (60, 70, 82)
         elif bondings[i] == "FOAM_TAPE":
-            badge = f"{sp_n}x0.8mm FOAM TAPE" if sp_n > 1 else "FOAM TAPE"
+            badge = f"{sp_n}x{zone_mm:.1f}mm FOAM TAPE" if (sp_n > 1 or abs(zone_mm - 0.80) > 0.05) else "FOAM TAPE"
             badge_col = (0, 105, 120)
         elif i in mp_by_idx:
-            badge = f"FLAT GLUE • {mp_by_idx[i]} PIECES (NO FOAM TAPE)"
-            badge_col = (185, 70, 15)
+            if sub_stack == "ADHESIVE_SHEET":
+                badge = f"ADHESIVE SHEET • FLUSH • {mp_by_idx[i]} PIECES"
+                badge_col = (115, 55, 140)
+            else:
+                badge = f"FLAT GLUE • {mp_by_idx[i]} PIECES (NO FOAM TAPE)"
+                badge_col = (185, 70, 15)
+        elif sub_stack == "ADHESIVE_SHEET":
+            badge = "ADHESIVE SHEET • FLUSH"
+            badge_col = (115, 55, 140)
         else:
             badge = "FLAT GLUE"
             badge_col = (150, 75, 25)
         cap_lines: list[tuple[str, tuple[int, int, int]]] = []
-        title_str = f"L{i:02d}: {swatches[i]['swatch_name']} [{badge}]{host_txt}"
+        title_str = f"L{i:02d}: {sw_i['swatch_name']} [{badge}]{dz_txt}{host_txt}"
         for ln in _wrap_text_lines(measure_draw, title_str, f_tile, max_text_w, indent="  "):
             cap_lines.append((ln, (30, 35, 45)))
         st_raw_bp = p.get("strips", [])
@@ -1814,9 +2097,15 @@ def render_blueprint_v2(
         if i == 0:
             pcs_txt = "Base backer sheet (0 foam pads)"
         elif i in mp_by_idx:
-            pcs_txt = f"Multi-piece appliqué: glue {mp_by_idx[i]} pieces flush{host_txt} (NO FOAM TAPE) | air={p['foam_over_air_px']}"
+            if sub_stack == "ADHESIVE_SHEET":
+                pcs_txt = f"Adhesive sheet appliqué: press {mp_by_idx[i]} pieces flush{host_txt} (0.05mm) | air={p['foam_over_air_px']}"
+            else:
+                pcs_txt = f"Multi-piece appliqué: glue {mp_by_idx[i]} pieces flush{host_txt} (NO FOAM TAPE) | air={p['foam_over_air_px']}"
         elif bondings[i] != "FOAM_TAPE":
-            pcs_txt = f"Glue flush{host_txt} (0 foam pads) | air={p['foam_over_air_px']}"
+            if sub_stack == "ADHESIVE_SHEET":
+                pcs_txt = f"Adhesive sheet flush{host_txt} (0 foam pads) | air={p['foam_over_air_px']}"
+            else:
+                pcs_txt = f"Glue flush{host_txt} (0 foam pads) | air={p['foam_over_air_px']}"
         else:
             n_long = len(long_strips_bp)
             n_pads = len(pads_all_bp) + len(p.get("dots", []))
@@ -1875,7 +2164,10 @@ def render_blueprint_v2(
     cum_h = max((float(p.get("stack_height_mm", 0.0)) for p in placements), default=0.25)
     if cum_h <= 0.25:
         cum_h = 0.25 + sum(1.05 if b == "FOAM_TAPE" else 0.25 for b in bondings[1:])
-    h_note = "(<=18mm)" if cum_h <= 18.0 else "(>18mm deep-frame)"
+    if has_hybrid_bp and cum_h <= MAX_STACK_HEIGHT_MM:
+        h_note = f"(<= {MAX_STACK_HEIGHT_MM:.1f}mm hybrid)"
+    else:
+        h_note = "(<=18mm)" if cum_h <= 18.0 else "(>18mm deep-frame)"
     tot_pcs = sum(int(p.get("total_pieces", 0)) for p in placements)
     d.text(
         (310, 44),
@@ -1906,7 +2198,11 @@ def render_blueprint_v2(
     )
     d.text(
         (310, 318),
-        "CYAN = Human-Sized Foam Strips & Pads (1/8\" strips & 4mm squares, exact mm below)  |  FLAT GLUE = Glue Flush  |  0px air/bleed",
+        (
+            "CYAN = Zone Foam Strips & Pads  |  ADHESIVE SHEET • FLUSH = 0.05mm Sheet  |  FLAT GLUE = Glue Flush  |  0px air/bleed"
+            if has_adhesive_sheet_bp
+            else "CYAN = Human-Sized Foam Strips & Pads (1/8\" strips & 4mm squares, exact mm below)  |  FLAT GLUE = Glue Flush  |  0px air/bleed"
+        ),
         fill=(0, 105, 140), font=f_tile,
     )
 

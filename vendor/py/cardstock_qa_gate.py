@@ -4,6 +4,7 @@ import os
 from contracts import (
     BLADE_LIFTS_MAX,
     CUT_TIME_MAX_MIN,
+    MAX_LAYERS,
     MM_PER_PT,
     SCALE_ERR_MAX_MM,
     SVG_MAX_BYTES,
@@ -104,7 +105,7 @@ def evaluate_9point_qa_gate(svg_path, wasm_row, placements, maxP, target_w_mm, t
             and malformed_pen == 0
         ),
         "8_cut_time_budget": (raw_est_min <= CUT_TIME_MAX_MIN and int(mfg["blade_lifts"]) <= BLADE_LIFTS_MAX),
-        "9_palette_swatches": (1 <= n_layers <= 18),
+        "9_palette_swatches": (1 <= n_layers <= MAX_LAYERS),
     }
     passed = sum(1 for v in checks.values() if v)
     return {

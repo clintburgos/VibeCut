@@ -6,8 +6,15 @@ import xml.etree.ElementTree as ET
 
 import cv2
 import numpy as np
+from scipy.ndimage import binary_fill_holes
 
-from contracts import MM_PER_PT, PT_PER_MM
+from contracts import (
+    CONTOUR_MATTE_MIN_PEEL_NECK_MM,
+    GLITTER_MIN_PEEL_NECK_MM,
+    MM_PER_PT,
+    PT_PER_MM,
+    VALID_STYLE_PROFILES,
+)
 
 from .audit_manufacturing_v7 import (  # noqa: E402
     IDENTITY_MAT,
@@ -729,14 +736,389 @@ def audit_svg_peel_integrity(svg_path, min_neck_mm=1.0, min_layer_max_width_mm=2
     return out
 
 
+_SYMMETRIC_MOTIF_TOKENS = (
+    "bauble", "ornament", "snowflake", "mandala", "rosette",
+    "wheel", "starburst", "medallion", "gear", "compass", "crest", "floret",
+)
+_ASYMMETRIC_ORGANIC_HERO_RE = re.compile(
+    r"\b(?:wolf|wolves|fox|foxes|deer|stag|elk|dog|cat|bear|bird|cardinal|owl|eagle|hawk|koi|fish|turtle|"
+    r"lion|tiger|dragon|horse|unicorn|mermaid|fairy|person|people|human|man|woman|child|santa|elf|gnome|"
+    r"nutcracker|camper|van|train|locomotive|boat|sailboat|lighthouse|cabin|cottage|castle|tree|pine|"
+    r"spruce|fir|cactus|mountain|hill|cliff|canyon|mesa|cloud|wave|river|ocean|waterfall)\b",
+    re.IGNORECASE,
+)
+
+
+def _compute_local_sym_centers(sub_b: np.ndarray) -> List[Tuple[float, float]]:
+    """Return deduplicated local symmetry axis candidates (DT hub peak, bbox center, mass centroid)."""
+    h_s, w_s = sub_b.shape[:2]
+    ys, xs = np.nonzero(sub_b)
+    if len(ys) == 0:
+        return []
+    cands: List[Tuple[float, float]] = []
+    # 1. Distance-transform peak of filled silhouette (stays anchored to central hub even when 1 outer petal is missing)
+    filled = binary_fill_holes(sub_b).astype(np.uint8)
+    dt = cv2.distanceTransform(np.pad(filled, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
+    d_max = float(dt.max()) if dt.size else 0.0
+    if d_max > 0.0:
+        py, px = np.nonzero(dt >= 0.90 * d_max)
+        if len(px) > 0:
+            cands.append((float(px.mean()), float(py.mean())))
+    # 2. Tight bounding-box center
+    y0, y1 = int(ys.min()), int(ys.max())
+    x0, x1 = int(xs.min()), int(xs.max())
+    cands.append((0.5 * float(x0 + x1), 0.5 * float(y0 + y1)))
+    # 3. Mass centroid
+    cands.append((float(xs.mean()), float(ys.mean())))
+
+    dedup: List[Tuple[float, float]] = []
+    for cx, cy in cands:
+        if not any(math.hypot(cx - ox, cy - oy) <= 1.25 for ox, oy in dedup):
+            dedup.append((cx, cy))
+    return dedup
+
+
+def _rot_dn_consensus(
+    bin_mask: np.ndarray,
+    cx: float,
+    cy: float,
+    n_fold: int,
+) -> Tuple[np.ndarray, np.ndarray, float, float, float]:
+    """Rotate bin_mask across D_n folds around (cx, cy) and measure majority consensus + completed rot_iou."""
+    sh, sw = bin_mask.shape[:2]
+    src_f = bin_mask.astype(np.float32)
+    votes = np.zeros((sh, sw), dtype=np.int32)
+    for k in range(n_fold):
+        ang = 360.0 * float(k) / float(n_fold)
+        if k == 0:
+            rot_k = bin_mask
+        else:
+            mat = cv2.getRotationMatrix2D((cx, cy), ang, 1.0)
+            rot_k = cv2.warpAffine(src_f, mat, (sw, sh), flags=cv2.INTER_LINEAR) >= 0.48
+        votes += rot_k.astype(np.int32)
+
+    req_votes = max(2, int(math.ceil(0.75 * float(n_fold))))
+    consensus = votes >= req_votes
+    missing = consensus & (~bin_mask)
+    cand = bin_mask | missing
+    prec = float((bin_mask & consensus).sum()) / float(max(1, int(bin_mask.sum())))
+
+    # Measure full rotational IoU of the majority-voted candidate shape to reject organic asymmetric blobs
+    cand_f = cand.astype(np.float32)
+    ious: List[float] = []
+    for k in range(1, n_fold):
+        ang = 360.0 * float(k) / float(n_fold)
+        mat = cv2.getRotationMatrix2D((cx, cy), ang, 1.0)
+        rot_c = cv2.warpAffine(cand_f, mat, (sw, sh), flags=cv2.INTER_LINEAR) >= 0.48
+        inter = int((cand & rot_c).sum())
+        uni = int((cand | rot_c).sum())
+        ious.append(float(inter) / float(max(1, uni)))
+    min_rot_iou = min(ious) if ious else 0.0
+    raw_ious: List[float] = []
+    for k in range(1, n_fold):
+        ang = 360.0 * float(k) / float(n_fold)
+        mat = cv2.getRotationMatrix2D((cx, cy), ang, 1.0)
+        rot_b = cv2.warpAffine(src_f, mat, (sw, sh), flags=cv2.INTER_LINEAR) >= 0.48
+        inter = int((bin_mask & rot_b).sum())
+        uni = int((bin_mask | rot_b).sum())
+        raw_ious.append(float(inter) / float(max(1, uni)))
+    mean_raw_iou = sum(raw_ious) / float(max(1, len(raw_ious)))
+    return consensus, missing, prec, min_rot_iou, mean_raw_iou
+
+
+def heal_local_motif_symmetry(
+    mask_bool: np.ndarray,
+    ppm: float,
+    *,
+    support_env: Optional[np.ndarray] = None,
+    allow_glitter: bool = False,
+    motif_hint: str = "",
+    pre_peel_mask: Optional[np.ndarray] = None,
+    protect_holes: bool = True,
+    multi_cc_cluster: bool = False,
+) -> Tuple[np.ndarray, Dict[str, Any]]:
+    """Selectively protect and majority-vote heal symmetrical geometric ornaments around each local centroid.
+
+    Never fires on organic/asymmetric shapes whose pre-peel / consensus symmetry is below 0.78.
+    Restored sectors meet cuttable gauge (>= 1.25 mm matte, >= 1.35 mm glitter).
+    """
+    m = np.asarray(mask_bool, dtype=bool)
+    H, W = m.shape[:2]
+    p = max(float(ppm), 1e-6)
+    p2 = p * p
+    if not m.any():
+        return m.copy(), {"healed_components": 0, "added_px": 0, "healed_holes": 0}
+
+    sup = (
+        np.asarray(support_env, dtype=bool)
+        if (support_env is not None and support_env.shape == (H, W))
+        else np.ones((H, W), dtype=bool)
+    )
+    norm_hint = re.sub(r"[_-]+", " ", str(motif_hint or "")).lower()
+    has_tag = any(tok in norm_hint for tok in _SYMMETRIC_MOTIF_TOKENS)
+    if (not has_tag) and _ASYMMETRIC_ORGANIC_HERO_RE.search(norm_hint):
+        return m.copy(), {"healed_components": 0, "added_px": 0, "healed_holes": 0}
+    min_comp_area_mm2 = 4.5 if has_tag else 12.0
+    min_heal_w_mm = float(GLITTER_MIN_PEEL_NECK_MM) if allow_glitter else 1.25
+    min_restore_mm2 = 6.0
+
+    out = m.copy()
+    healed_components = 0
+    healed_holes = 0
+    added_px_total = 0
+    k3 = np.ones((3, 3), dtype=np.uint8)
+    r_gauge = max(1, int(round(0.50 * min_heal_w_mm * p)))
+    k_gauge = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_gauge + 1, 2 * r_gauge + 1))
+    r_sec_open = max(1, int(round(0.475 * p)))
+    k_sec_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_sec_open + 1, 2 * r_sec_open + 1))
+
+    def _filter_real_missing_sectors(miss_b: np.ndarray) -> np.ndarray:
+        """Retain only genuine missing structural sectors (>= 6.0 mm^2), ignoring <=1px boundary jitter and 2x2 burrs."""
+        if not miss_b.any():
+            return miss_b
+        op_m = (cv2.morphologyEx(miss_b.astype(np.uint8), cv2.MORPH_OPEN, k_sec_open) > 0) & miss_b
+        if not op_m.any():
+            return np.zeros_like(miss_b, dtype=bool)
+        n_ms, l_ms, st_ms, _ = cv2.connectedComponentsWithStats(op_m.astype(np.uint8), connectivity=8)
+        kept_ms = np.zeros_like(miss_b, dtype=bool)
+        for mid in range(1, n_ms):
+            if float(st_ms[mid, cv2.CC_STAT_AREA]) / p2 >= 6.0:
+                kept_ms |= (cv2.dilate((l_ms == mid).astype(np.uint8), k3) > 0) & miss_b
+        return kept_ms
+
+    def _heal_roi_mask(
+        roi_m: np.ndarray,
+        roi_sup: np.ndarray,
+        roi_pre: Optional[np.ndarray],
+        *,
+        enforce_single_cc: bool,
+    ) -> Tuple[np.ndarray, bool, int]:
+        rh, rw = roi_m.shape[:2]
+        centers = _compute_local_sym_centers(roi_m)
+        if roi_pre is not None and roi_pre.any():
+            for pcx, pcy in _compute_local_sym_centers(roi_pre):
+                if not any(math.hypot(pcx - ox, pcy - oy) <= 1.25 for ox, oy in centers):
+                    centers.insert(0, (pcx, pcy))
+        if not centers:
+            return roi_m, False, 0
+
+        # Embed inside a rotation-safe square canvas centered on (cx, cy) so 45/60/90 deg rotations never clip
+        side = max(rh, rw)
+        S = int(math.ceil(side * 1.45)) + 16
+        if S % 2 == 0:
+            S += 1
+        hc = float(S // 2)
+
+        best_score = -1.0
+        best_extra: Optional[np.ndarray] = None
+        best_dx_dy = (0, 0)
+        best_pre_ok = False
+
+        for cx, cy in centers[:3]:
+            dx = int(round(hc - cx))
+            dy = int(round(hc - cy))
+            sq_m = np.zeros((S, S), dtype=bool)
+            y_src0 = max(0, -dy)
+            y_src1 = min(rh, S - dy)
+            x_src0 = max(0, -dx)
+            x_src1 = min(rw, S - dx)
+            if y_src1 <= y_src0 or x_src1 <= x_src0:
+                continue
+            sq_m[y_src0 + dy : y_src1 + dy, x_src0 + dx : x_src1 + dx] = roi_m[y_src0:y_src1, x_src0:x_src1]
+
+            sq_pre = None
+            if roi_pre is not None and roi_pre.any():
+                sq_pre = np.zeros((S, S), dtype=bool)
+                sq_pre[y_src0 + dy : y_src1 + dy, x_src0 + dx : x_src1 + dx] = roi_pre[y_src0:y_src1, x_src0:x_src1]
+
+            for n_fold in (8, 6, 12, 5, 4):
+                _cons, miss_raw, prec, min_riou, raw_riou = _rot_dn_consensus(sq_m, hc, hc, n_fold)
+                miss = _filter_real_missing_sectors(miss_raw)
+                miss_mm2 = float(miss.sum()) / p2
+                if miss_mm2 < min_restore_mm2 or float(miss.sum()) > 0.45 * float(max(1, sq_m.sum())):
+                    continue
+                pre_sym_ok = False
+                if sq_pre is not None:
+                    _, _, _, pre_riou, pre_raw = _rot_dn_consensus(sq_pre, hc, hc, n_fold)
+                    pre_sym_ok = max(pre_riou, pre_raw) >= 0.78
+                    if (not has_tag) and not pre_sym_ok:
+                        continue
+                req_prec = 0.76 if (has_tag or pre_sym_ok) else 0.82
+                req_riou = 0.78 if (has_tag or pre_sym_ok) else 0.84
+                if prec >= req_prec and min_riou >= req_riou:
+                    sc = float(min_riou + 0.5 * prec + (0.05 if pre_sym_ok else 0.0))
+                    if sc > best_score:
+                        best_score = sc
+                        best_extra = miss
+                        best_dx_dy = (dx, dy)
+                        best_pre_ok = True
+
+            # Bilateral D_2 fallback ONLY when motif is tagged geometric OR pre-peel mask was itself bilaterally symmetric (>= 0.82) and lost pixels
+            if best_extra is None:
+                allow_bi = bool(has_tag)
+                if (not allow_bi) and sq_pre is not None:
+                    pre_lost_mm2 = float((sq_pre & (~sq_m)).sum()) / p2
+                    if pre_lost_mm2 >= 6.0:
+                        for fl_pre in (np.fliplr(sq_pre), np.flipud(sq_pre)):
+                            u_p = int((sq_pre | fl_pre).sum())
+                            if u_p > 0 and float((sq_pre & fl_pre).sum()) / float(u_p) >= 0.82:
+                                allow_bi = True
+                                break
+                if allow_bi:
+                    flip_h = np.fliplr(sq_m)
+                    flip_v = np.flipud(sq_m)
+                    for fl in (flip_h, flip_v):
+                        inter_f = int((sq_m & fl).sum())
+                        uni_f = int((sq_m | fl).sum())
+                        b_iou = float(inter_f) / float(max(1, uni_f))
+                        thr_bi = 0.78 if has_tag else 0.84
+                        if b_iou >= thr_bi:
+                            miss_bi = _filter_real_missing_sectors(fl & (~sq_m))
+                            if float(miss_bi.sum()) / p2 >= min_restore_mm2 and float(miss_bi.sum()) <= 0.30 * float(max(1, sq_m.sum())):
+                                best_score = b_iou
+                                best_extra = miss_bi
+                                best_dx_dy = (dx, dy)
+                                best_pre_ok = True
+                                break
+
+        holes_healed_cnt = 0
+        res_m = roi_m.copy()
+        changed_here = False
+        if best_extra is not None and best_pre_ok:
+            dx, dy = best_dx_dy
+            y_src0 = max(0, -dy)
+            y_src1 = min(rh, S - dy)
+            x_src0 = max(0, -dx)
+            x_src1 = min(rw, S - dx)
+            restored_roi = np.zeros((rh, rw), dtype=bool)
+            restored_roi[y_src0:y_src1, x_src0:x_src1] = best_extra[y_src0 + dy : y_src1 + dy, x_src0 + dx : x_src1 + dx]
+            # Enforce cuttable gauge (>= min_heal_w_mm) on newly synthesized sector pixels cleanly inside roi_sup
+            rest_u8 = restored_roi.astype(np.uint8)
+            dt_r = cv2.distanceTransform(np.pad(rest_u8, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
+            r_need = 0.50 * min_heal_w_mm * p
+            if float(dt_r[rest_u8 > 0].max() if rest_u8.any() else 0.0) < r_need:
+                dil_r = (cv2.dilate(rest_u8, k3) > 0) & roi_sup
+                restored_roi = restored_roi | (dil_r & (~roi_m))
+                dt_r2 = cv2.distanceTransform(
+                    np.pad((roi_m | restored_roi).astype(np.uint8), 1, mode="constant", constant_values=0), cv2.DIST_L2, 5
+                )[1:-1, 1:-1]
+                thin_new = restored_roi & (dt_r2 < r_need)
+                if thin_new.any():
+                    restored_roi |= (cv2.dilate(thin_new.astype(np.uint8), k3) > 0) & roi_sup
+            restored_roi &= roi_sup
+            if restored_roi.any():
+                cand_roi = roi_m | restored_roi
+                if enforce_single_cc:
+                    # Bridge any <= 1.5 px gap between restored sector and host so max_pieces == 1
+                    n_c_after = int(cv2.connectedComponents(cand_roi.astype(np.uint8), connectivity=8)[0] - 1)
+                    if n_c_after > 1:
+                        bridged = cv2.morphologyEx(cand_roi.astype(np.uint8), cv2.MORPH_CLOSE, k3) > 0
+                        cand_roi = (cand_roi | (bridged & roi_sup))
+                    cand_roi = _keep_largest_cc(cand_roi)
+                if np.any(cand_roi ^ roi_m):
+                    res_m = cand_roi
+                    changed_here = True
+
+        # Also heal asymmetrical filled-over petal cutouts inside an intact symmetric ornament
+        if protect_holes:
+            holes_m = binary_fill_holes(res_m) & (~res_m)
+            if holes_m.any():
+                nh, _, sth, _ = cv2.connectedComponentsWithStats(holes_m.astype(np.uint8), connectivity=4)
+                sig_h = sum(1 for hi in range(1, nh) if float(sth[hi, cv2.CC_STAT_AREA]) / p2 >= 1.2)
+                if sig_h >= 3:
+                    for cx, cy in centers[:2]:
+                        dx = int(round(hc - cx))
+                        dy = int(round(hc - cy))
+                        sq_h = np.zeros((S, S), dtype=bool)
+                        y_src0, y_src1 = max(0, -dy), min(rh, S - dy)
+                        x_src0, x_src1 = max(0, -dx), min(rw, S - dx)
+                        if y_src1 <= y_src0 or x_src1 <= x_src0:
+                            continue
+                        sq_h[y_src0 + dy : y_src1 + dy, x_src0 + dx : x_src1 + dx] = holes_m[y_src0:y_src1, x_src0:x_src1]
+                        for n_fold in (8, 6, 12, 5, 4):
+                            _ch, miss_h, prec_h, min_riou_h, _ = _rot_dn_consensus(sq_h, hc, hc, n_fold)
+                            if float(miss_h.sum()) / p2 < min_restore_mm2 or float(miss_h.sum()) > 0.45 * float(max(1, sq_h.sum())):
+                                continue
+                            if prec_h >= 0.78 and min_riou_h >= 0.78:
+                                hole_roi = np.zeros((rh, rw), dtype=bool)
+                                hole_roi[y_src0:y_src1, x_src0:x_src1] = miss_h[y_src0 + dy : y_src1 + dy, x_src0 + dx : x_src1 + dx]
+                                inner_wall = cv2.erode(binary_fill_holes(res_m).astype(np.uint8), k_gauge) > 0
+                                hole_roi &= res_m & inner_wall
+                                if float(hole_roi.sum()) / p2 >= min_restore_mm2:
+                                    res_m = res_m & (~hole_roi)
+                                    holes_healed_cnt += 1
+                                    changed_here = True
+                                    break
+        return res_m, changed_here, holes_healed_cnt
+
+    if multi_cc_cluster and has_tag:
+        # Handle detached rosette/petal ring on a FLAT_GLUE layer as one local ROI
+        ys, xs = np.nonzero(m)
+        pad_c = max(6, int(round(3.0 * p)))
+        ry0, rx0 = max(0, int(ys.min()) - pad_c), max(0, int(xs.min()) - pad_c)
+        ry1, rx1 = min(H, int(ys.max()) + 1 + pad_c), min(W, int(xs.max()) + 1 + pad_c)
+        pre_roi = pre_peel_mask[ry0:ry1, rx0:rx1] if (pre_peel_mask is not None and pre_peel_mask.shape == (H, W)) else None
+        healed_roi, chg, h_cnt = _heal_roi_mask(m[ry0:ry1, rx0:rx1], sup[ry0:ry1, rx0:rx1], pre_roi, enforce_single_cc=False)
+        if chg:
+            out[ry0:ry1, rx0:rx1] = healed_roi
+            healed_components += 1
+            healed_holes += h_cnt
+            added_px_total += int((healed_roi & (~m[ry0:ry1, rx0:rx1])).sum())
+        return out, {"healed_components": healed_components, "added_px": added_px_total, "healed_holes": healed_holes}
+
+    n_cc, lbls, stats, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
+    for cid in range(1, n_cc):
+        area_px_c = int(stats[cid, cv2.CC_STAT_AREA])
+        area_mm2 = float(area_px_c) / p2
+        if area_mm2 < min_comp_area_mm2:
+            continue
+        comp_full = lbls == cid
+        # Never symmetrize full-bleed scenery/frame-anchored sheets (>=3 borders >=80% covered or >35% of canvas unless explicitly tagged)
+        if not has_tag:
+            bcov_c = (
+                float(comp_full[0, :].mean()),
+                float(comp_full[-1, :].mean()),
+                float(comp_full[:, 0].mean()),
+                float(comp_full[:, -1].mean()),
+            )
+            if sum(1 for c in bcov_c if c >= 0.80) >= 3 or float(area_px_c) > 0.35 * float(H * W):
+                continue
+        x0 = int(stats[cid, cv2.CC_STAT_LEFT])
+        y0 = int(stats[cid, cv2.CC_STAT_TOP])
+        bw = int(stats[cid, cv2.CC_STAT_WIDTH])
+        bh = int(stats[cid, cv2.CC_STAT_HEIGHT])
+        pad_c = max(6, int(round(0.25 * max(bw, bh))))
+        ry0, rx0 = max(0, y0 - pad_c), max(0, x0 - pad_c)
+        ry1, rx1 = min(H, y0 + bh + pad_c), min(W, x0 + bw + pad_c)
+        comp_roi = (lbls[ry0:ry1, rx0:rx1] == cid)
+        other_roi = (m[ry0:ry1, rx0:rx1] & (~comp_roi))
+        sup_roi = sup[ry0:ry1, rx0:rx1] & (~(cv2.dilate(other_roi.astype(np.uint8), k3) > 0))
+        pre_roi = pre_peel_mask[ry0:ry1, rx0:rx1] if (pre_peel_mask is not None and pre_peel_mask.shape == (H, W)) else None
+        healed_roi, chg, h_cnt = _heal_roi_mask(comp_roi, sup_roi, pre_roi, enforce_single_cc=True)
+        if chg:
+            out[ry0:ry1, rx0:rx1] = (out[ry0:ry1, rx0:rx1] & (~comp_roi)) | healed_roi
+            healed_components += 1
+            healed_holes += h_cnt
+            added_px_total += int((healed_roi & (~comp_roi)).sum())
+
+    return out, {
+        "healed_components": int(healed_components),
+        "added_px": int(added_px_total),
+        "healed_holes": int(healed_holes),
+    }
+
+
 def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_paths=None,
                               min_neck_mm=1.4, min_layer_area_mm2=25.0, min_layer_max_w_mm=2.2,
                               protect_top_layers=0, protect_bboxes_px=None,
                               multipiece_layer_indices=None, hero_bboxes_px=None,
                               support_layer_indices=None, text_layer_idx=None,
                               layer_names=None, glitter_layer_indices=None,
-                              palette_finishes=None):
+                              palette_finishes=None, style_profile="classic"):
     """Prune ghost layers and surgically thicken only sub-threshold bridge necks inside base_sheet."""
+    eff_style = str(style_profile or "classic").strip().lower()
+    if eff_style not in VALID_STYLE_PROFILES:
+        eff_style = "classic"
     n_orig = len(masks_b2f)
     H, W = masks_b2f[0].shape
     base_sheet = masks_b2f[0]
@@ -1031,7 +1413,7 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                         return opened, len(sig_ep) + 1, cc_clean, st_clean, True
             return opened, n_o, cc_o, st_o, False
 
-        is_vis = pass_mode == "vis"
+        is_vis = (pass_mode == "vis") or (eff_style == "contour_relief" and pass_mode == "hidden")
         opened = _open_vis_disk(m_u8_cur) if is_vis else cv2.morphologyEx(m_u8_cur, cv2.MORPH_OPEN, k_check)
         n_o, cc_o, st_o, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
         if n_o > 2:
@@ -2435,7 +2817,11 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                     a_roi = clean_mp[y1:y2, x1:x2]
                     iou_h = float((b_roi & a_roi).sum()) / float(max(int((b_roi | a_roi).sum()), 1))
                     if iou_h < 0.85:
-                        sub_h = _thicken_local_hero_pinches(b_roi, base_sheet[y1:y2, x1:x2])
+                        sub_h = _thicken_local_hero_pinches(
+                            b_roi,
+                            base_sheet[y1:y2, x1:x2],
+                            target_neck_mm=(float(GLITTER_MIN_PEEL_NECK_MM) if k in glitter_new_set else (float(CONTOUR_MATTE_MIN_PEEL_NECK_MM) if eff_style == "contour_relief" else 1.26)),
+                        )
                         clean_mp[y1:y2, x1:x2] = sub_h & base_sheet[y1:y2, x1:x2]
                         hero_iou_rollbacks += 1
             if clean_mp.any():
@@ -2589,7 +2975,11 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                 a_roi = cand_k[y1:y2, x1:x2]
                 iou_s = float((b_roi & a_roi).sum()) / float(max(int((b_roi | a_roi).sum()), 1))
                 if iou_s < 0.85:
-                    rb_sub = _thicken_local_hero_pinches(b_roi, base_sheet[y1:y2, x1:x2])
+                    rb_sub = _thicken_local_hero_pinches(
+                        b_roi,
+                        base_sheet[y1:y2, x1:x2],
+                        target_neck_mm=(float(GLITTER_MIN_PEEL_NECK_MM) if k in glitter_new_set else (float(CONTOUR_MATTE_MIN_PEEL_NECK_MM) if eff_style == "contour_relief" else 1.26)),
+                    )
                     cand_rb = cand_k.copy()
                     cand_rb[y1:y2, x1:x2] = rb_sub
                     cand_rb = _keep_largest_cc(cand_rb)
@@ -2729,7 +3119,15 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
         ceil_id = np.where(m0_sim, 0, -1).astype(np.int32)
 
         for k in range(1, new_top_cutoff):
-            cur_layer_min_neck_mm = max(float(min_neck_mm), 1.35) if (k in glitter_new_set) else min(float(min_neck_mm), 1.0)
+            cur_layer_min_neck_mm = (
+                max(float(min_neck_mm), float(GLITTER_MIN_PEEL_NECK_MM))
+                if (k in glitter_new_set)
+                else (
+                    min(float(min_neck_mm), float(CONTOUR_MATTE_MIN_PEEL_NECK_MM))
+                    if eff_style == "contour_relief"
+                    else min(float(min_neck_mm), 1.0)
+                )
+            )
             if k in drop_empty_mp:
                 continue
             mk = new_masks[k] > 0
@@ -2964,10 +3362,14 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
             if not mk_v.any():
                 continue
             is_glitter_k = k in glitter_new_set
-            min_erosion_mm = max(1.35, float(min_neck_mm)) if is_glitter_k else 1.08
+            min_erosion_mm = (
+                max(float(GLITTER_MIN_PEEL_NECK_MM), float(min_neck_mm))
+                if is_glitter_k
+                else (1.06 if eff_style == "contour_relief" else 1.08)
+            )
             cur_layer_min_neck_mm = min_erosion_mm
             r_ver = 0.50 * min_erosion_mm * max(float(ppm), 1e-6)
-            er_ver_thr = max(1.5, r_ver + 0.5)
+            er_ver_thr = max(1.5, r_ver) if (eff_style == "contour_relief" and not is_glitter_k) else max(1.5, r_ver + 0.5)
 
             def _fractures_at_ver(comp_u8):
                 dt_v = cv2.distanceTransform(
@@ -3123,6 +3525,44 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
             mk_upd_v = new_masks[k] > 0
             below_ver |= mk_upd_v
             inter_below_ver |= mk_upd_v
+
+        # §12.1 Selective local-centroid symmetry healing on geometric ornament layers / high-symmetry sub-motifs
+        new_layer_names = [
+            str(layer_names[kept_indices[idx_k]]) if (layer_names and idx_k < len(kept_indices) and kept_indices[idx_k] < len(layer_names)) else ""
+            for idx_k in range(len(new_masks))
+        ]
+        below_sym = (new_masks[0] > 0).copy()
+        for k_s in range(1, new_top_cutoff):
+            if k_s in drop_empty_mp or k_s in text_new_set:
+                if k_s < len(new_masks):
+                    below_sym |= (new_masks[k_s] > 0)
+                continue
+            mk_s = new_masks[k_s] > 0
+            if not mk_s.any():
+                continue
+            role_s = new_layer_names[k_s] if k_s < len(new_layer_names) else ""
+            role_has_sym_tag = any(tok in re.sub(r"[_-]+", " ", role_s.lower()) for tok in _SYMMETRIC_MOTIF_TOKENS)
+            if _is_frame_anchored_mask(mk_s) and (not role_has_sym_tag):
+                below_sym |= mk_s
+                continue
+            pre_s = orig_masks[k_s] if k_s < len(orig_masks) else None
+            if is_stacked_prev[k_s] and k_s >= 1:
+                sup_sym = (new_masks[k_s - 1] > 0) & base_sheet & (~protect_zone)
+            else:
+                sup_sym = below_sym & base_sheet & (~protect_zone)
+            healed_s, sym_info = heal_local_motif_symmetry(
+                mk_s,
+                float(ppm),
+                support_env=sup_sym,
+                allow_glitter=(k_s in glitter_new_set),
+                motif_hint=role_s,
+                pre_peel_mask=pre_s,
+                protect_holes=(k_s not in mp_new_set),
+                multi_cc_cluster=(k_s in mp_new_set),
+            )
+            if int(sym_info.get("healed_components", 0)) > 0 and healed_s.any():
+                new_masks[k_s] = healed_s
+            below_sym |= (new_masks[k_s] > 0)
 
     if drop_empty_mp and (len(new_masks) - len(drop_empty_mp)) >= 2:
         keep_idx = [i for i in range(len(new_masks)) if i not in drop_empty_mp]

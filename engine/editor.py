@@ -541,6 +541,7 @@ def resume_project(
     api_key: Optional[str] = None,
     progress_cb: Optional[ProgressCallback] = None,
     cancel_event: Optional[threading.Event] = None,
+    ai_driver: Optional[Any] = None,
 ) -> BundleResult:
     """Resume a persisted project from checkpoint 'source', 'adapted', or 'layers' atomically.
 
@@ -606,8 +607,6 @@ def resume_project(
                 old_sp.mode == "diecut_cake_topper" and new_spec.mode == "diecut_ornament"
             ):
                 incompat.append("mode")
-            if bool(new_spec.allow_multipiece_applique) != bool(old_sp.allow_multipiece_applique):
-                incompat.append("allow_multipiece_applique")
             if bool(new_spec.enable_pen_accents) != bool(old_sp.enable_pen_accents):
                 incompat.append("enable_pen_accents")
             if incompat:
@@ -633,6 +632,14 @@ def resume_project(
             note_parts.append(f"updated {len(layer_color_overrides)} layer color(s)")
         if bool(new_spec.enable_pen_accents) != bool(state["spec"].enable_pen_accents):
             note_parts.append("enabled Joy Pen accents" if new_spec.enable_pen_accents else "disabled Joy Pen accents")
+        if (
+            getattr(new_spec, "font_style", "auto") != getattr(state["spec"], "font_style", "auto")
+            or getattr(new_spec, "lettering_mode", "stencil_cutout") != getattr(state["spec"], "lettering_mode", "stencil_cutout")
+            or bool(new_spec.allow_multipiece_applique) != bool(state["spec"].allow_multipiece_applique)
+        ):
+            note_parts.append(
+                f"updated typography ({getattr(new_spec, 'font_style', 'auto')}/{getattr(new_spec, 'lettering_mode', 'stencil_cutout')})"
+            )
         history_entry = ": ".join(note_parts) if len(note_parts) > 1 else f"Resume({ckpt}): {new_spec.converter_id}"
         edit_history = list(state["edit_history"]) + [history_entry]
 
@@ -672,6 +679,7 @@ def resume_project(
                     "source_kind": "project_raster",
                     "source_payload": None,
                     "wasm_audit_fn": wasm_audit_fn,
+                    "api_key": api_key,
                     "skip_adapt": True,
                     "write_adapted": False,
                     "patch_pass": 0,
@@ -698,6 +706,9 @@ def resume_project(
                     "interior_bondings": state["interior_bondings"],
                     "interior_pens": state["interior_pens"],
                     "interior_multipiece_layers": state.get("interior_multipiece_layers", []),
+                    "interior_sub_stack_bondings": state.get("interior_sub_stack_bondings"),
+                    "interior_layer_meta": state.get("interior_layer_meta"),
+                    "interior_vector_rings_mm": state.get("interior_vector_rings_mm"),
                     "text_boxes": state["text_boxes"],
                     "pad_px": state["pad_px"],
                     "ppm": state["interior_ppm"],
@@ -708,6 +719,8 @@ def resume_project(
                 bus_event = "Studio.resume_layers_requested"
                 flow_name = "resume_layers"
                 init_adapted = adapted_rgb
+            if ai_driver is not None:
+                ctx["ai_driver"] = ai_driver
 
             reporter = (
                 ProgressReporter(

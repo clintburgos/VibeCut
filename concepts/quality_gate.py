@@ -12,16 +12,25 @@ import numpy as np
 from scipy.ndimage import binary_fill_holes
 
 from contracts import (
+    CONTOUR_MATTE_MIN_PEEL_NECK_MM,
+    DEFAULT_ADHESIVE_SHEET_THICKNESS_MM,
+    DEFAULT_FLUSH_SHEET_THICKNESS_MM,
+    DEFAULT_ZONE_FOAM_MM,
     GLITTER_MIN_PEEL_NECK_MM,
+    MAX_LAYERS,
+    MAX_STACK_HEIGHT_MM,
     MM_PER_PT,
     PUNCTUATION_MIN_DOT_AREA_MM2,
+    RAMP_INTRA_MIN_DE,
     STENCIL_MIN_DOT_APERTURE_AREA_MM2,
     SevereDefect,
     SevereQualityDefectError,
     TYPOGRAPHY_MIN_COUNTER_AREA_MM2,
     TYPOGRAPHY_MIN_COUNTER_WIDTH_MM,
+    VALID_SUB_STACK_BONDINGS,
     VirtualCutReport,
     WasmAuditFn,
+    map_sub_stack_to_canonical_bonding,
     normalize_custom_palette,
     normalize_hex_color,
     normalize_palette_finishes,
@@ -2044,6 +2053,13 @@ def _audit_post_svg_foam_physics(
     ppm: float = 4.0,
     has_frame: bool = False,
     issues_out: Optional[List[str]] = None,
+    *,
+    zone_foam_mm: float = DEFAULT_ZONE_FOAM_MM,
+    sub_stack_bondings: Optional[Sequence[str]] = None,
+    layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
+    colors: Optional[List[Any]] = None,
+    palette_finishes: Optional[Dict[str, str]] = None,
+    style_profile: str = "classic",
 ) -> Dict[str, int]:
     """Verify compiled SVG layer masks have zero 3D Z-collisions, LED leaks, <3mm micro-dots, or framed interior pads."""
     out = {
@@ -2057,10 +2073,41 @@ def _audit_post_svg_foam_physics(
     if not any("bonding" in p for p in placements[1:]):
         return out
 
+    try:
+        fin_map = normalize_palette_finishes(palette_finishes) or {}
+    except ValueError:
+        fin_map = {}
+    uses_sub_stack = bool(
+        str(style_profile or "classic").strip().lower() == "contour_relief"
+        or (sub_stack_bondings is not None and any(bool(b) for b in sub_stack_bondings))
+        or (
+            layer_meta is not None
+            and any(
+                isinstance(m, dict) and (m.get("sub_stack_bonding") is not None or m.get("depth_zone_id") is not None)
+                for m in layer_meta
+            )
+        )
+        or any(isinstance(p, dict) and p.get("sub_stack_bonding") is not None for p in placements)
+    )
+
+    def _layer_paper_thickness(idx: int, pl_obj: Dict[str, Any]) -> float:
+        m_obj = layer_meta[idx] if (layer_meta and 0 <= idx < len(layer_meta) and isinstance(layer_meta[idx], dict)) else {}
+        raw_t = m_obj.get("layer_thickness_mm") if m_obj.get("layer_thickness_mm") is not None else pl_obj.get("layer_thickness_mm")
+        if raw_t is not None and float(raw_t) > 0.0:
+            return float(raw_t)
+        fin_v = str(m_obj.get("paper_finish") or pl_obj.get("paper_finish") or "")
+        if not fin_v and colors and 0 <= idx < len(colors):
+            try:
+                fin_v = fin_map.get(normalize_hex_color(colors[idx]), "matte")
+            except ValueError:
+                fin_v = "matte"
+        return 0.34 if str(fin_v).strip().lower() == "glitter" else float(DEFAULT_FLUSH_SHEET_THICKNESS_MM)
+
     H_s, W_s = svg_masks[0].shape
     m0 = svg_masks[0] > 0
-    layer_z: List[float] = [0.25]
-    z_ceiling = np.where(m0, 0.25, 0.0).astype(np.float32)
+    t0 = _layer_paper_thickness(0, placements[0] if isinstance(placements[0], dict) else {})
+    layer_z: List[float] = [t0]
+    z_ceiling = np.where(m0, t0, 0.0).astype(np.float32)
     min_coll_px = max(4, int(round(1.5 * float(ppm) * float(ppm))))
     z_coll_px = 0
     led_leak_px = 0
@@ -2141,10 +2188,23 @@ def _audit_post_svg_foam_physics(
                         f"(cfh={bool(pl.get('is_centered_foam_hero'))},pad_d={pad_d_i:.1f},min_w={strip_w_i:.1f},used={centered_foam_heroes_used})"
                     )
 
+        meta_i = layer_meta[i] if (layer_meta and 0 <= i < len(layer_meta) and isinstance(layer_meta[i], dict)) else {}
+        t_paper_i = _layer_paper_thickness(i, pl)
+        ssb_i = _resolve_sub_stack_bonding(i, pl, sub_stack_bondings, layer_meta)
+        explicit_sp = (
+            meta_i.get("spacer_mm")
+            if meta_i.get("spacer_mm") is not None
+            else (pl.get("spacer_mm") if pl.get("spacer_mm") is not None else pl.get("foam_mm"))
+        )
         if bond == "FOAM_TAPE":
-            sp = max(1, int(pl.get("spacer_layers", 1)))
-            z_bottom_i = z_host + 0.80 * sp
-            z_top_i = z_bottom_i + 0.25
+            sp = max(1, int(pl.get("spacer_layers", 1) or 1))
+            if ssb_i == "ADHESIVE_SHEET":
+                t_sp_i = float(explicit_sp) if explicit_sp is not None else float(DEFAULT_ADHESIVE_SHEET_THICKNESS_MM)
+            else:
+                eff_foam_mm = float(zone_foam_mm) if uses_sub_stack else 0.80
+                t_sp_i = float(explicit_sp) if explicit_sp is not None else (eff_foam_mm * sp)
+            z_bottom_i = z_host + t_sp_i
+            z_top_i = z_bottom_i + t_paper_i
             raw_coll = m_i & (z_ceiling > (z_bottom_i + 0.12))
             if int(raw_coll.sum()) >= min_coll_px:
                 n_cc, _, st, _ = cv2.connectedComponentsWithStats(raw_coll.astype(np.uint8), connectivity=8)
@@ -2176,14 +2236,25 @@ def _audit_post_svg_foam_physics(
                             issues_out.append(f"L{i:02d}:led_window_leak_px={layer_leak}")
         elif bool(pl.get("is_multipiece_applique")) and bond == "FLAT_GLUE":
             # Each discrete flat-glued appliqué piece rests directly atop its own underlying solid layer.
-            z_ceiling = np.where(m_i, z_ceiling + 0.25, z_ceiling)
-            z_top_i = float(z_ceiling[m_i].max()) if m_i.any() else (z_host + 0.25)
+            t_adh_mp = (
+                (float(explicit_sp) if explicit_sp is not None else float(DEFAULT_ADHESIVE_SHEET_THICKNESS_MM))
+                if ssb_i == "ADHESIVE_SHEET"
+                else 0.0
+            )
+            z_ceiling = np.where(m_i, z_ceiling + t_adh_mp + t_paper_i, z_ceiling)
+            z_top_i = float(z_ceiling[m_i].max()) if m_i.any() else (z_host + t_adh_mp + t_paper_i)
             layer_z.append(z_top_i)
             continue
         else:
-            z_top_i = z_host + 0.25
+            t_adh_i = (
+                (float(explicit_sp) if explicit_sp is not None else float(DEFAULT_ADHESIVE_SHEET_THICKNESS_MM))
+                if ssb_i == "ADHESIVE_SHEET"
+                else 0.0
+            )
+            z_bottom_i = z_host + t_adh_i
+            z_top_i = z_bottom_i + t_paper_i
             if host is not None:
-                raw_coll = m_i & (z_ceiling > (z_host + 0.12))
+                raw_coll = m_i & (z_ceiling > (z_bottom_i + 0.12))
                 if int(raw_coll.sum()) >= min_coll_px:
                     n_cc, _, st, _ = cv2.connectedComponentsWithStats(raw_coll.astype(np.uint8), connectivity=8)
                     layer_coll = 0
@@ -2512,6 +2583,102 @@ def assert_certified_or_raise(qa: Dict[str, Any]) -> None:
     raise RuntimeError(msg)
 
 
+def _hex_delta_e76(hx_a: str, hx_b: str) -> float:
+    """Compute CIELAB Delta-E76 between two '#RRGGBB' hex colors."""
+    ra, ga, ba = _parse_hex_rgb(hx_a)
+    rb, gb, bb = _parse_hex_rgb(hx_b)
+    arr = np.array([[[ra, ga, ba], [rb, gb, bb]]], dtype=np.float32) / 255.0
+    lab = cv2.cvtColor(arr, cv2.COLOR_RGB2Lab)[0]
+    diff = lab[0].astype(np.float32) - lab[1].astype(np.float32)
+    return float(np.sqrt(np.sum(diff * diff)))
+
+
+def _resolve_sub_stack_bonding(
+    idx: int,
+    placement: Optional[Dict[str, Any]],
+    sub_stack_bondings: Optional[Sequence[str]],
+    layer_meta: Optional[Sequence[Dict[str, Any]]],
+) -> Optional[str]:
+    """Resolve explicit sub-stack bonding ('FLAT_GLUE' | 'ADHESIVE_SHEET' | 'FOAM_SPACER') if present."""
+    cand = None
+    if isinstance(placement, dict) and placement.get("sub_stack_bonding"):
+        cand = str(placement.get("sub_stack_bonding"))
+    elif layer_meta and 0 <= idx < len(layer_meta) and isinstance(layer_meta[idx], dict) and layer_meta[idx].get("sub_stack_bonding"):
+        cand = str(layer_meta[idx].get("sub_stack_bonding"))
+    elif sub_stack_bondings and 0 <= idx < len(sub_stack_bondings) and sub_stack_bondings[idx]:
+        cand = str(sub_stack_bondings[idx])
+    if not cand:
+        return None
+    up = cand.strip().upper()
+    return up if up in VALID_SUB_STACK_BONDINGS else None
+
+
+def _compute_total_stack_height_mm(
+    eff_layers: int,
+    placements: Optional[List[Dict[str, Any]]],
+    sub_stack_bondings: Optional[Sequence[str]],
+    layer_meta: Optional[Sequence[Dict[str, Any]]],
+    colors: Optional[List[Any]],
+    palette_finishes: Optional[Dict[str, str]],
+    zone_foam_mm: float,
+    style_profile: str,
+) -> Tuple[float, bool]:
+    """Compute physical Z-cavity stack height in mm and whether sub-stack / contour Z-rules apply."""
+    try:
+        fin_map = normalize_palette_finishes(palette_finishes) or {}
+    except ValueError:
+        fin_map = {}
+    uses_sub_stack = bool(
+        str(style_profile or "classic").strip().lower() == "contour_relief"
+        or (sub_stack_bondings is not None and any(bool(b) for b in sub_stack_bondings))
+        or (
+            layer_meta is not None
+            and any(
+                isinstance(m, dict) and (m.get("sub_stack_bonding") is not None or m.get("depth_zone_id") is not None)
+                for m in layer_meta
+            )
+        )
+        or (
+            placements is not None
+            and any(isinstance(p, dict) and p.get("sub_stack_bonding") is not None for p in placements)
+        )
+    )
+    total_mm = 0.0
+    for i in range(max(0, int(eff_layers))):
+        pl_i = placements[i] if (placements and i < len(placements) and isinstance(placements[i], dict)) else {}
+        meta_i = layer_meta[i] if (layer_meta and i < len(layer_meta) and isinstance(layer_meta[i], dict)) else {}
+        raw_t = meta_i.get("layer_thickness_mm") if meta_i.get("layer_thickness_mm") is not None else pl_i.get("layer_thickness_mm")
+        if raw_t is not None and float(raw_t) > 0.0:
+            t_paper = float(raw_t)
+        else:
+            fin_i = str(meta_i.get("paper_finish") or pl_i.get("paper_finish") or "")
+            if not fin_i and colors and i < len(colors):
+                try:
+                    fin_i = fin_map.get(normalize_hex_color(colors[i]), "matte")
+                except ValueError:
+                    fin_i = "matte"
+            t_paper = 0.34 if str(fin_i).strip().lower() == "glitter" else float(DEFAULT_FLUSH_SHEET_THICKNESS_MM)
+        t_spacer = 0.0
+        if i > 0:
+            ssb = _resolve_sub_stack_bonding(i, pl_i, sub_stack_bondings, layer_meta)
+            bond = str(pl_i.get("bonding") or "FOAM_TAPE").strip().upper()
+            explicit_sp = (
+                meta_i.get("spacer_mm")
+                if meta_i.get("spacer_mm") is not None
+                else (pl_i.get("spacer_mm") if pl_i.get("spacer_mm") is not None else pl_i.get("foam_mm"))
+            )
+            if ssb == "ADHESIVE_SHEET":
+                t_spacer = float(explicit_sp) if explicit_sp is not None else float(DEFAULT_ADHESIVE_SHEET_THICKNESS_MM)
+            elif ssb == "FLAT_GLUE" or (ssb is None and bond == "FLAT_GLUE"):
+                t_spacer = 0.0
+            else:
+                n_sp = max(1, int(pl_i.get("spacer_layers", 1) or 1))
+                default_foam = float(zone_foam_mm) if uses_sub_stack else 1.5
+                t_spacer = float(explicit_sp) if explicit_sp is not None else (float(n_sp) * default_foam)
+        total_mm += max(0.0, t_paper) + max(0.0, t_spacer)
+    return round(total_mm, 3), uses_sub_stack
+
+
 def certify(
     svg_path: Path,
     placements: List[Dict[str, Any]],
@@ -2550,8 +2717,16 @@ def certify(
     palette_locked: bool = False,
     palette_finishes: Optional[Dict[str, str]] = None,
     custom_palette: Optional[Sequence[str]] = None,
+    style_profile: str = "classic",
+    font_style: str = "auto",
+    lettering_mode: str = "stencil_cutout",
+    zone_foam_mm: float = DEFAULT_ZONE_FOAM_MM,
+    sub_stack_bondings: Optional[Sequence[str]] = None,
+    layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
+    layer_metadata: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Run CriCanvas.wasm layout fit + physical QA certification (including Gates 11 & 12) on a compiled SVG."""
+    eff_layer_meta = layer_metadata if layer_metadata is not None else layer_meta
     svg_p = Path(svg_path)
     if wasm_row is None:
         if wasm_audit_fn is not None:
@@ -2707,6 +2882,8 @@ def certify(
             foam_issues.append(f"L{li:02d}:exposed_edge_violations={int(pl['exposed_edge_violations'])}")
         if int(pl.get("footprint_pieces", pl.get("total_pieces", 0))) > 25:
             foam_issues.append(f"L{li:02d}:footprint_pieces={int(pl.get('footprint_pieces', pl.get('total_pieces', 0)))}>25")
+    eff_zone_foam_mm = float(zone_foam_mm if zone_foam_mm is not None else DEFAULT_ZONE_FOAM_MM)
+    norm_style_profile = str(style_profile or "classic").strip().lower() or "classic"
     post_svg_foam = _audit_post_svg_foam_physics(
         svg_masks_4,
         placements,
@@ -2714,6 +2891,12 @@ def certify(
         ppm=4.0,
         has_frame=bool(frame_tail is not None and int(frame_tail) > 0),
         issues_out=foam_issues,
+        zone_foam_mm=eff_zone_foam_mm,
+        sub_stack_bondings=sub_stack_bondings,
+        layer_meta=eff_layer_meta,
+        colors=colors,
+        palette_finishes=palette_finishes,
+        style_profile=norm_style_profile,
     )
     frame_downgraded_flat_glue = 0
     if frame_tail is not None and int(frame_tail) > 0 and placements:
@@ -2722,13 +2905,43 @@ def certify(
         for fi_q in range(f_start_q, f_end_q):
             pl_f = placements[fi_q]
             if isinstance(pl_f, dict) and "bonding" in pl_f and str(pl_f.get("bonding") or "").upper() != "FOAM_TAPE":
+                ssb_f = _resolve_sub_stack_bonding(fi_q, pl_f, sub_stack_bondings, eff_layer_meta)
+                is_intentional_flush = bool(
+                    ssb_f in ("FLAT_GLUE", "ADHESIVE_SHEET")
+                    or (
+                        norm_style_profile == "contour_relief"
+                        and ssb_f != "FOAM_SPACER"
+                        and int(pl_f.get("foam_over_air_px", 0)) == 0
+                        and int(pl_f.get("exposed_edge_violations", 0)) == 0
+                        and not pl_f.get("downgraded_overhang")
+                    )
+                )
+                if is_intentional_flush:
+                    continue
                 frame_downgraded_flat_glue += 1
                 li_f = int(pl_f.get("layer_idx", fi_q))
                 foam_issues.append(
                     f"L{li_f:02d}:frame_downgraded_to_{pl_f.get('bonding')}(host={pl_f.get('mount_host_layer')})"
                 )
+    total_stack_h_mm, stack_z_enforced = _compute_total_stack_height_mm(
+        eff_layers,
+        placements,
+        sub_stack_bondings,
+        eff_layer_meta,
+        colors,
+        palette_finishes,
+        eff_zone_foam_mm,
+        norm_style_profile,
+    )
     qa["metrics"].update(post_svg_foam)
     qa["metrics"]["frame_downgraded_flat_glue"] = int(frame_downgraded_flat_glue)
+    qa["metrics"]["total_stack_height_mm"] = float(total_stack_h_mm)
+    qa["metrics"]["max_stack_height_mm"] = float(MAX_STACK_HEIGHT_MM)
+    qa["metrics"]["style_profile"] = norm_style_profile
+    if stack_z_enforced and total_stack_h_mm > float(MAX_STACK_HEIGHT_MM) + 1e-6:
+        foam_issues.append(
+            f"total_stack_height_mm={total_stack_h_mm:.2f}>{float(MAX_STACK_HEIGHT_MM):.2f}"
+        )
     qa["metrics"]["foam_issues"] = foam_issues
     if (
         post_svg_foam["post_svg_z_collision_px"] > 0
@@ -2736,6 +2949,7 @@ def certify(
         or post_svg_foam["post_svg_micro_dots"] > 0
         or post_svg_foam["framed_interior_pads"] > 0
         or frame_downgraded_flat_glue > 0
+        or (stack_z_enforced and total_stack_h_mm > float(MAX_STACK_HEIGHT_MM) + 1e-6)
     ):
         qa["checks"]["6_foam_zero_defect"] = False
     svg_pen_oob = _check_svg_pen_host_containment(svg_p, ppm=float(ppm) if ppm > 0 else 5.0)
@@ -2812,6 +3026,31 @@ def certify(
         colors and (not is_led) and (len(colors) >= 3 or source_rgb is not None) and sanity["unique_swatches"] < 2
     )
     if monochrome_swatch_fail:
+        qa["checks"]["9_palette_swatches"] = False
+    # Contour-relief intra-ramp Delta-E gate (>= RAMP_INTRA_MIN_DE = 4.5 across adjacent layers sharing ramp_group)
+    min_intra_ramp_de: Optional[float] = None
+    ramp_groups_list: List[Optional[str]] = []
+    for li_r in range(eff_layers):
+        rg_val = None
+        if layer_meta and li_r < len(layer_meta) and isinstance(layer_meta[li_r], dict):
+            rg_val = layer_meta[li_r].get("ramp_group")
+        if rg_val is None and placements and li_r < len(placements) and isinstance(placements[li_r], dict):
+            rg_val = placements[li_r].get("ramp_group")
+        ramp_groups_list.append(str(rg_val).strip() if rg_val else None)
+    if colors and len(colors) >= 2:
+        for li_r in range(1, min(len(colors), len(ramp_groups_list))):
+            rg_prev = ramp_groups_list[li_r - 1]
+            rg_cur = ramp_groups_list[li_r]
+            if rg_prev and rg_cur and rg_prev == rg_cur:
+                de_r = _hex_delta_e76(_norm_color_hex(colors[li_r - 1]), _norm_color_hex(colors[li_r]))
+                if min_intra_ramp_de is None or de_r < min_intra_ramp_de:
+                    min_intra_ramp_de = float(de_r)
+    qa["metrics"]["min_intra_ramp_dE"] = round(min_intra_ramp_de, 2) if min_intra_ramp_de is not None else None
+    if (
+        min_intra_ramp_de is not None
+        and (not bool(palette_locked))
+        and float(min_intra_ramp_de) < float(RAMP_INTRA_MIN_DE) - 1e-6
+    ):
         qa["checks"]["9_palette_swatches"] = False
     gamut_de = sanity.get("source_gamut_dE")
     focal_de = sanity.get("focal_gamut_dE")
@@ -3021,17 +3260,31 @@ def certify(
                     ).to_dict()
                 )
 
+    # Compute resolved text_layer_idx early so glitter & contour-matte peel checks can scope accurately
+    ft_q = max(0, int(frame_tail or 0))
+    eff_text_layer_idx: Optional[int] = int(text_layer_idx) if text_layer_idx is not None else None
+    if eff_text_layer_idx is None:
+        if isinstance(banner_layers, (list, tuple, set)) and banner_layers:
+            eff_text_layer_idx = max(int(i) for i in banner_layers)
+        elif pinned_tail > 0 and masks:
+            eff_text_layer_idx = max(0, len(masks) - 1 - ft_q)
+        else:
+            sb_excl = sanity.get("shadowbox_banner_excluded_layers") or []
+            if sb_excl:
+                eff_text_layer_idx = max(int(i) for i in sb_excl)
+
     # Glitter Cardstock stricter peel-neck check (>= GLITTER_MIN_PEEL_NECK_MM = 1.35 mm)
     glitter_fragments: Dict[int, Any] = {}
     qa["metrics"]["glitter_peel_failures"] = []
+    qa["metrics"]["contour_matte_peel_failures"] = []
     try:
         fin_map = normalize_palette_finishes(palette_finishes) or {}
     except ValueError:
         fin_map = {}
     glitter_hexes = {hx for hx, fin in fin_map.items() if fin == "glitter"}
+    glitter_layer_indices: List[int] = []
     if glitter_hexes and svg_p.is_file():
         qa["metrics"]["glitter_min_neck_mm"] = float(GLITTER_MIN_PEEL_NECK_MM)
-        glitter_layer_indices: List[int] = []
         if svg_layer_fills:
             for l_idx, _gid, fills in svg_layer_fills:
                 if any(hx in glitter_hexes for hx in fills):
@@ -3093,6 +3346,61 @@ def certify(
                     sum(int(f["vanished_parts"]) for f in g_failures),
                 )
 
+    # Contour-relief matte peel-neck check (>= CONTOUR_MATTE_MIN_PEEL_NECK_MM = 1.15 mm on non-text interior sheets)
+    contour_matte_fragments: Dict[int, Any] = {}
+    if (
+        norm_style_profile == "contour_relief"
+        and float(min_neck_mm) < float(CONTOUR_MATTE_MIN_PEEL_NECK_MM)
+        and svg_p.is_file()
+    ):
+        qa["metrics"]["contour_matte_min_neck_mm"] = float(CONTOUR_MATTE_MIN_PEEL_NECK_MM)
+        contour_peel = audit_svg_peel_integrity(
+            str(svg_p),
+            min_neck_mm=float(CONTOUR_MATTE_MIN_PEEL_NECK_MM),
+            return_masks=True,
+        )
+        c_details = contour_peel.get("layers_detail") or []
+        c_raw_frags = contour_peel.get("failing_layer_fragments") or {}
+        glitter_set = set(glitter_layer_indices)
+        c_end = len(c_details) - ft_q if (ft_q > 0 and len(c_details) > ft_q) else len(c_details)
+        norm_let_mode = str(lettering_mode or "stencil_cutout").strip().lower()
+        c_failures: List[Dict[str, Any]] = []
+        for ci in range(1, max(1, c_end)):
+            if ci in glitter_set or ci in verified_mp_set:
+                continue
+            if eff_text_layer_idx is not None and ci == eff_text_layer_idx and norm_let_mode != "applique_letters":
+                continue
+            cd = c_details[ci]
+            pf = int(cd.get("peel_fractures", 0))
+            rt = int(cd.get("ring_pinch_tears", 0))
+            vp = int(cd.get("vanished_parts", 0))
+            if pf > 0 or rt > 0 or vp > 0 or bool(cd.get("is_ghost")):
+                c_failures.append({
+                    "layer_idx": ci,
+                    "layer_id": str(cd.get("layer_id") or f"L{ci:02d}"),
+                    "peel_fractures": pf,
+                    "ring_pinch_tears": rt,
+                    "vanished_parts": vp,
+                    "min_neck_mm": float(CONTOUR_MATTE_MIN_PEEL_NECK_MM),
+                })
+                if ci in c_raw_frags:
+                    contour_matte_fragments[ci] = c_raw_frags[ci]
+        qa["metrics"]["contour_matte_peel_failures"] = c_failures
+        if c_failures:
+            qa["checks"]["10_peel_integrity"] = False
+            qa["metrics"]["peel_fractures"] = max(
+                int(qa["metrics"].get("peel_fractures", 0)),
+                sum(int(f["peel_fractures"]) for f in c_failures),
+            )
+            qa["metrics"]["ring_pinch_tears"] = max(
+                int(qa["metrics"].get("ring_pinch_tears", 0)),
+                sum(int(f["ring_pinch_tears"]) for f in c_failures),
+            )
+            qa["metrics"]["vanished_parts"] = max(
+                int(qa["metrics"].get("vanished_parts", 0)),
+                sum(int(f["vanished_parts"]) for f in c_failures),
+            )
+
     # Gate 11: Deterministic Hero Object Guarantee directly on compiled SVG truth
     has_hero_inputs = bool(
         svg_text
@@ -3124,19 +3432,7 @@ def certify(
         severe_defects.extend(hero_sdefs)
 
     # Gate 12: Zero-tolerance Typography & Punctuation SVG Integrity (both die-cut banners & shadowbox greeting plaques,
-    # supporting both single-piece stencil_cutout plaques and legacy loose_letters plaques).
-    eff_text_layer_idx: Optional[int] = int(text_layer_idx) if text_layer_idx is not None else None
-    ft_q = max(0, int(frame_tail or 0))
-    if eff_text_layer_idx is None:
-        if isinstance(banner_layers, (list, tuple, set)) and banner_layers:
-            eff_text_layer_idx = max(int(i) for i in banner_layers)
-        elif pinned_tail > 0 and masks:
-            eff_text_layer_idx = max(0, len(masks) - 1 - ft_q)
-        else:
-            sb_excl = sanity.get("shadowbox_banner_excluded_layers") or []
-            if sb_excl:
-                eff_text_layer_idx = max(int(i) for i in sb_excl)
-
+    # supporting single-piece stencil_cutout plaques, expressive font styles, and applique_letters / loose_letters plaques).
     if clean_custom_text and svg_text:
         exp_mask_holes = (
             int(expected_text_apertures)
@@ -3152,6 +3448,8 @@ def certify(
             text_layer_idx=eff_text_layer_idx,
             expected_mask_holes=exp_mask_holes,
             text_style=text_style,
+            font_style=font_style,
+            lettering_mode=lettering_mode,
         )
         qa["typography_audit"] = typo_res
         qa["checks"]["12_typography_punctuation_integrity"] = bool(typo_res.get("passed", False))
@@ -3231,6 +3529,9 @@ def certify(
     for g_k, g_v in glitter_fragments.items():
         if g_k not in merged_failing_frags:
             merged_failing_frags[g_k] = g_v
+    for c_k, c_v in contour_matte_fragments.items():
+        if c_k not in merged_failing_frags:
+            merged_failing_frags[c_k] = c_v
 
     return {
         "wasm": wasm_row,
@@ -3242,6 +3543,7 @@ def certify(
                 or qa["metrics"].get("ring_pinch_tears", 0) > 0
                 or qa["metrics"].get("vanished_parts", 0) > 0
                 or bool(glitter_fragments)
+                or bool(contour_matte_fragments)
                 or not qa["checks"].get("3_single_piece", True)
             )
             else {}
@@ -3277,6 +3579,8 @@ def audit_perceptual_fidelity(
     custom_text: Optional[str] = None,
     allow_multipiece_applique: Optional[bool] = None,
     text_style: Optional[str] = None,
+    style_profile: str = "classic",
+    ai_driver: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Run the 4 orthogonal perceptual validation gates (ordinal depth, focal hero solidity, zero-prior Blind-Eye VLM, heavily-weighted Master Aesthetic Judge)."""
     return run_perceptual_validation_gate(
@@ -3303,6 +3607,8 @@ def audit_perceptual_fidelity(
         custom_text=custom_text,
         allow_multipiece_applique=allow_multipiece_applique,
         text_style=text_style,
+        style_profile=style_profile,
+        ai_driver=ai_driver,
     )
 
 

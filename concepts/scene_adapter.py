@@ -117,7 +117,7 @@ def _compute_interior_layer_budget(spec: CraftSpec) -> int:
     """Compute interior Z-plane count after reserving MatFrame and welded greeting-plaque layers."""
     overhead = total_layer_overhead(spec.mode, spec.frame_shape, spec.custom_text)
     interior = int(spec.max_layers) - int(overhead)
-    return max(4, min(12, interior))
+    return max(4, min(16, interior))
 
 
 def _estimate_frame_border_mm(
@@ -976,6 +976,7 @@ def adapt_scene(
         frame_border_mm=frame_border_mm,
         custom_text=eff_custom_text,
         include_hanging_eyelet=eff_include_eyelet,
+        style_profile=getattr(norm_spec, "style_profile", "classic"),
         api_key=api_key,
     )
 
@@ -1000,6 +1001,7 @@ def adapt_scene(
         include_hanging_eyelet=eff_include_eyelet,
         palette_locked=norm_spec.palette_locked,
         palette_finishes=norm_spec.palette_finishes,
+        style_profile=getattr(norm_spec, "style_profile", "classic"),
         api_key=api_key,
         iterative_notes=eff_notes,
     )
@@ -1089,6 +1091,7 @@ def adapt_scene(
                     include_hanging_eyelet=eff_include_eyelet,
                     palette_locked=norm_spec.palette_locked,
                     palette_finishes=norm_spec.palette_finishes,
+                    style_profile=getattr(norm_spec, "style_profile", "classic"),
                     api_key=api_key,
                     iterative_notes=retry_notes,
                 )
@@ -1192,6 +1195,16 @@ def adapt_scene(
     if eff_notes:
         enriched_raw["iterative_notes"] = eff_notes
 
+    eff_style_profile = str(
+        raw_plan.get("style_profile") or getattr(norm_spec, "style_profile", "classic") or "classic"
+    ).strip().lower()
+    merged_finishes = dict(norm_spec.palette_finishes or {})
+    for _zp in (enriched_raw.get("z_planes") or []):
+        if isinstance(_zp, dict) and _zp.get("swatch_hex") and _zp.get("paper_finish"):
+            _hx = str(_zp["swatch_hex"]).strip().upper()
+            merged_finishes.setdefault(_hx, str(_zp["paper_finish"]).strip().lower())
+    enriched_raw["style_profile"] = eff_style_profile
+
     dto = AdaptationPlan.from_dict({
         "raw_plan": enriched_raw,
         "aspect_ratio": aspect_ratio,
@@ -1203,6 +1216,7 @@ def adapt_scene(
     plan_dict = dto.to_dict()
     plan_dict.update({
         "mode": enriched_raw.get("mode", norm_spec.mode),
+        "style_profile": eff_style_profile,
         "mood": enriched_raw.get("mood", ""),
         "story_essence": enriched_raw.get("story_essence", dto.subject_essence),
         "focal_subjects": list(enriched_raw.get("focal_subjects") or []),
@@ -1217,7 +1231,7 @@ def adapt_scene(
         "rationale": enriched_raw.get("rationale", dto.composition_strategy),
         "engine_used": enriched_raw.get("engine_used", "deterministic_fallback"),
         "palette_locked": bool(norm_spec.palette_locked),
-        "palette_finishes": dict(norm_spec.palette_finishes or {}),
+        "palette_finishes": merged_finishes,
         "realization_metrics": dict(realize_meta),
     })
     if enriched_raw.get("aperture_clipping_warning"):

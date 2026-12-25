@@ -31,8 +31,10 @@ from contracts import (
     CARDSTOCK_72_SWATCHES,
     CARDSTOCK_PACKS,
     CraftSpec,
+    DEFAULT_ZONE_FOAM_MM,
     GeminiSourcePayload,
     GenerationCancelledError,
+    MAX_CUSTOM_PALETTE_COLORS,
     MAX_LAYERS,
     MAX_PROMPT_LEN,
     MAX_UPLOAD_BYTES,
@@ -44,11 +46,14 @@ from contracts import (
     SevereQualityDefectError,
     UpstreamProviderError,
     VALID_FILIGREE,
+    VALID_FONT_STYLES,
     VALID_FRAMES,
+    VALID_LETTERING_MODES,
     VALID_MODES,
     VALID_PACKS,
     VALID_PAPER_FINISHES,
     VALID_RESUME_CHECKPOINTS,
+    VALID_STYLE_PROFILES,
     normalize_custom_palette,
     normalize_hex_color,
     normalize_palette_finishes,
@@ -257,6 +262,10 @@ class ReconvertRequest(BaseModel):
     custom_palette: Optional[Any] = None
     palette_locked: Optional[bool] = None
     palette_finishes: Optional[Dict[str, str]] = None
+    style_profile: Optional[str] = None
+    zone_foam_mm: Optional[float] = None
+    font_style: Optional[str] = None
+    lettering_mode: Optional[str] = None
     adaptation_notes: Optional[str] = None
     swarm_personas: Any = 3
     medium_autonomy: bool = True
@@ -279,6 +288,10 @@ class ResumeProjectRequest(BaseModel):
     custom_palette: Optional[Any] = None
     palette_locked: Optional[bool] = None
     palette_finishes: Optional[Dict[str, str]] = None
+    style_profile: Optional[str] = None
+    zone_foam_mm: Optional[float] = None
+    font_style: Optional[str] = None
+    lettering_mode: Optional[str] = None
     converter_id: Optional[str] = None
     pack_theme: Optional[str] = None
     frame_shape: Optional[str] = None
@@ -338,6 +351,10 @@ _RESUME_TOP_LEVEL_SPEC_FIELDS: Tuple[str, ...] = (
     "custom_palette",
     "palette_locked",
     "palette_finishes",
+    "style_profile",
+    "zone_foam_mm",
+    "font_style",
+    "lettering_mode",
     "converter_id",
     "pack_theme",
     "frame_shape",
@@ -961,6 +978,10 @@ async def _prepare_generate_inputs(
     custom_palette: Optional[str],
     palette_locked: Optional[bool] = None,
     palette_finishes: Optional[str] = None,
+    style_profile: str = "classic",
+    zone_foam_mm: float = DEFAULT_ZONE_FOAM_MM,
+    font_style: str = "auto",
+    lettering_mode: str = "stencil_cutout",
     adaptation_notes: str,
     swarm_personas: int,
     medium_autonomy: bool,
@@ -1011,6 +1032,10 @@ async def _prepare_generate_inputs(
                 custom_palette=norm_palette,
                 palette_locked=eff_locked,
                 palette_finishes=norm_finishes,
+                style_profile=style_profile,
+                zone_foam_mm=float(zone_foam_mm),
+                font_style=font_style,
+                lettering_mode=lettering_mode,
                 adaptation_notes=adaptation_notes or "",
                 swarm_personas=int(swarm_personas),
                 medium_autonomy=bool(medium_autonomy),
@@ -1159,6 +1184,10 @@ async def _prepare_reconvert_inputs(
     raw_palette = req.custom_palette if "custom_palette" in fields_set else old_spec_dict.get("custom_palette")
     raw_locked = req.palette_locked if "palette_locked" in fields_set and req.palette_locked is not None else old_spec_dict.get("palette_locked", False)
     raw_finishes = req.palette_finishes if "palette_finishes" in fields_set else old_spec_dict.get("palette_finishes")
+    eff_style = req.style_profile if req.style_profile is not None else str(old_spec_dict.get("style_profile") or "classic")
+    eff_zfoam = float(req.zone_foam_mm) if req.zone_foam_mm is not None else float(old_spec_dict.get("zone_foam_mm") or DEFAULT_ZONE_FOAM_MM)
+    eff_font = req.font_style if req.font_style is not None else str(old_spec_dict.get("font_style") or "auto")
+    eff_lmode = req.lettering_mode if req.lettering_mode is not None else str(old_spec_dict.get("lettering_mode") or "stencil_cutout")
 
     try:
         norm_palette = _parse_custom_palette_input(raw_palette)
@@ -1181,6 +1210,10 @@ async def _prepare_reconvert_inputs(
                 custom_palette=norm_palette,
                 palette_locked=bool(raw_locked),
                 palette_finishes=norm_finishes,
+                style_profile=eff_style,
+                zone_foam_mm=eff_zfoam,
+                font_style=eff_font,
+                lettering_mode=eff_lmode,
                 adaptation_notes=eff_notes,
                 swarm_personas=swarm_p,
                 medium_autonomy=bool(req.medium_autonomy),
@@ -1293,6 +1326,8 @@ async def _prepare_resume_inputs(
             incompat.append("allow_multipiece_applique")
         if bool(new_spec.enable_pen_accents) != bool(old_spec.enable_pen_accents):
             incompat.append("enable_pen_accents")
+        if str(new_spec.style_profile) != str(old_spec.style_profile):
+            incompat.append("style_profile")
         if incompat:
             raise HTTPException(
                 status_code=400,
@@ -1441,6 +1476,10 @@ async def generate_endpoint(
     custom_palette: Optional[str] = Form(None),
     palette_locked: Optional[bool] = Form(None),
     palette_finishes: Optional[str] = Form(None),
+    style_profile: str = Form("classic"),
+    zone_foam_mm: float = Form(DEFAULT_ZONE_FOAM_MM),
+    font_style: str = Form("auto"),
+    lettering_mode: str = Form("stencil_cutout"),
     adaptation_notes: str = Form(""),
     swarm_personas: int = Form(3),
     medium_autonomy: bool = Form(True),
@@ -1466,6 +1505,10 @@ async def generate_endpoint(
         custom_palette=custom_palette,
         palette_locked=palette_locked,
         palette_finishes=palette_finishes,
+        style_profile=style_profile,
+        zone_foam_mm=zone_foam_mm,
+        font_style=font_style,
+        lettering_mode=lettering_mode,
         adaptation_notes=adaptation_notes,
         swarm_personas=swarm_personas,
         medium_autonomy=medium_autonomy,
@@ -1517,6 +1560,10 @@ async def generate_stream_endpoint(
     custom_palette: Optional[str] = Form(None),
     palette_locked: Optional[bool] = Form(None),
     palette_finishes: Optional[str] = Form(None),
+    style_profile: str = Form("classic"),
+    zone_foam_mm: float = Form(DEFAULT_ZONE_FOAM_MM),
+    font_style: str = Form("auto"),
+    lettering_mode: str = Form("stencil_cutout"),
     adaptation_notes: str = Form(""),
     swarm_personas: int = Form(3),
     medium_autonomy: bool = Form(True),
@@ -1542,6 +1589,10 @@ async def generate_stream_endpoint(
         custom_palette=custom_palette,
         palette_locked=palette_locked,
         palette_finishes=palette_finishes,
+        style_profile=style_profile,
+        zone_foam_mm=zone_foam_mm,
+        font_style=font_style,
+        lettering_mode=lettering_mode,
         adaptation_notes=adaptation_notes,
         swarm_personas=swarm_personas,
         medium_autonomy=medium_autonomy,
@@ -1982,24 +2033,30 @@ class ChatTurnRequest(BaseModel):
 _CONTROL_REGISTRY_KEYS: Tuple[str, ...] = (
     "size",
     "mode",
+    "style_profile",
     "frame_shape",
     "filigree_style",
     "layer_count",
     "palette",
     "custom_text",
+    "font_style",
+    "lettering_mode",
     "enable_pen_accents",
     "allow_multipiece_applique",
     "adaptation_fidelity",
 )
 
 _CONTROL_TRIGGER_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
-    ("size", re.compile(r"\b(?:5\s*x\s*7|6\s*x\s*6|8\s*x\s*8|4\s*x\s*4|4\s*in(?:ch)?|6\s*in(?:ch)?|size|dimension|portrait|square)\b", re.I)),
+    ("size", re.compile(r"\b(?:5\s*x\s*7|6\s*x\s*6|8\s*x\s*8|4\s*x\s*4|4\s*in(?:ch)?|6\s*in(?:ch)?|8\s*in(?:ch)?|size|dimension|portrait|square)\b", re.I)),
     ("mode", re.compile(r"\b(?:shadow\s*box|light\s*box|led|backlit|cake\s*topper|ornament|photo\s*shadow)\b", re.I)),
+    ("style_profile", re.compile(r"\b(?:contour[-\s]*relief|tonal\s*ramp|contour\s*stepping|mandala\s*landscape|flush\s*sub[-\s]*stack|zone\s*foam)\b", re.I)),
     ("frame_shape", re.compile(r"\b(?:arch(?:ed)?|oval|circle|scallop(?:ed)?|frameless|frame)\b", re.I)),
     ("filigree_style", re.compile(r"\b(?:filigree|mandala|botanical|art\s*deco|lace)\b", re.I)),
-    ("layer_count", re.compile(r"\b(?:layers?|depth\s*planes?|simplify)\b", re.I)),
+    ("layer_count", re.compile(r"\b(?:layers?|depth\s*planes?|simplify|15\s*layers?|16\s*layers?|14\s*layers?)\b", re.I)),
     ("palette", re.compile(r"(?:#[0-9A-Fa-f]{6}\b|\b(?:palette|color|colors|swatch|swatches|hearth|cardinal|aurora|nutcracker|terracotta|coastal|pastel|midnight|crimson|pine|gold|ivory|glitter|sparkl(?:ing|e)|shimmer|metallic|foil|vellum|red|green|white)\b)", re.I)),
     ("custom_text", re.compile(r"\b(?:text|plaque|banner|greeting|lettering|stencil|quote|merry\s+christmas|happy\s+\d+\w*)\b", re.I)),
+    ("font_style", re.compile(r"\b(?:font|typeface|serif|storybook|retro|script|calligraph(?:y|ic)|clean\s*sans|art\s*deco\s*type)\b", re.I)),
+    ("lettering_mode", re.compile(r"\b(?:appliqu[eé]\s*letters|loose\s*letters|stencil\s*cutout|stencil\s*letters)\b", re.I)),
     ("enable_pen_accents", re.compile(r"\b(?:joy\s*pen|pen\s+accents?|cut[-\s]?only|drawn\s+lines?|without\s+pen)\b", re.I)),
     ("allow_multipiece_applique", re.compile(r"\b(?:appliqu[eé]|multi[-\s]?piece|1[-\s]?piece|single[-\s]?piece)\b", re.I)),
     ("adaptation_fidelity", re.compile(r"\b(?:faithful|balanced|bold|fidelity|latitude|converter)\b", re.I)),
@@ -2010,6 +2067,8 @@ _SPEC_CHANGE_TO_CONTROL: Dict[str, str] = {
     "w_mm": "size",
     "h_mm": "size",
     "mode": "mode",
+    "style_profile": "style_profile",
+    "zone_foam_mm": "style_profile",
     "frame_shape": "frame_shape",
     "filigree_style": "filigree_style",
     "max_layers": "layer_count",
@@ -2018,6 +2077,8 @@ _SPEC_CHANGE_TO_CONTROL: Dict[str, str] = {
     "palette_locked": "palette",
     "palette_finishes": "palette",
     "custom_text": "custom_text",
+    "font_style": "font_style",
+    "lettering_mode": "lettering_mode",
     "enable_pen_accents": "enable_pen_accents",
     "allow_multipiece_applique": "allow_multipiece_applique",
     "adaptation_latitude": "adaptation_fidelity",
@@ -2168,6 +2229,10 @@ def _detect_revealed_controls(
             ("joy pen", "enable_pen_accents"),
             ("multi-piece", "allow_multipiece_applique"),
             ("1-piece", "allow_multipiece_applique"),
+            ("contour", "style_profile"),
+            ("style profile", "style_profile"),
+            ("font", "font_style"),
+            ("lettering", "lettering_mode"),
             ("converter", "adaptation_fidelity"),
         ):
             if prefix in low_ch:
@@ -2191,6 +2256,12 @@ def _detect_revealed_controls(
             _push("filigree_style")
         if spec_dict.get("mode") and spec_dict.get("mode") != "shadowbox_framed":
             _push("mode")
+        if spec_dict.get("style_profile") and spec_dict.get("style_profile") != "classic":
+            _push("style_profile")
+        if spec_dict.get("font_style") and spec_dict.get("font_style") != "auto":
+            _push("font_style")
+        if spec_dict.get("lettering_mode") and spec_dict.get("lettering_mode") != "stencil_cutout":
+            _push("lettering_mode")
         if assistant_decision == "build_cut_files":
             _push("layer_count")
 
@@ -2441,6 +2512,25 @@ def _normalize_draft_spec_dict(
             custom_pal = None
     pal_locked = bool(src.get("palette_locked", False)) and bool(custom_pal and len(custom_pal) >= 2)
     pal_finishes = normalize_palette_finishes(src.get("palette_finishes"))
+    style_val = str(src.get("style_profile") or "classic").strip().lower()
+    if style_val not in VALID_STYLE_PROFILES:
+        style_val = "classic"
+    try:
+        z_foam = float(src.get("zone_foam_mm", DEFAULT_ZONE_FOAM_MM))
+    except (TypeError, ValueError):
+        z_foam = DEFAULT_ZONE_FOAM_MM
+    if not math.isfinite(z_foam):
+        z_foam = DEFAULT_ZONE_FOAM_MM
+    z_foam = max(0.25, min(2.50, z_foam))
+    font_val = str(src.get("font_style") or "auto").strip().lower()
+    if font_val not in VALID_FONT_STYLES:
+        font_val = "auto"
+    allow_mp = bool(src.get("allow_multipiece_applique", False))
+    let_val = str(src.get("lettering_mode") or "stencil_cutout").strip().lower()
+    if let_val not in VALID_LETTERING_MODES:
+        let_val = "stencil_cutout"
+    if let_val == "applique_letters" and not allow_mp:
+        let_val = "stencil_cutout"
     swarm_p = max(1, min(4, int(src.get("swarm_personas", 3))))
     max_r = max(1, min(4, int(src.get("max_orchestration_rounds", 3))))
     raw_text = src.get("custom_text")
@@ -2459,12 +2549,16 @@ def _normalize_draft_spec_dict(
             custom_text=clean_text,
             converter_id=conv_val,
             adaptation_latitude=lat_val,
-            allow_multipiece_applique=bool(src.get("allow_multipiece_applique", False)),
+            allow_multipiece_applique=allow_mp,
             enable_pen_accents=bool(src.get("enable_pen_accents", False)),
             use_semantic_adaptation=bool(src.get("use_semantic_adaptation", True)),
             custom_palette=custom_pal,
             palette_locked=pal_locked,
             palette_finishes=pal_finishes,
+            style_profile=style_val,
+            zone_foam_mm=z_foam,
+            font_style=font_val,
+            lettering_mode=let_val,
             layer_color_overrides=src.get("layer_color_overrides"),
             adaptation_notes=str(src.get("adaptation_notes") or ""),
             swarm_personas=swarm_p,
@@ -2955,6 +3049,33 @@ def _offline_chat_router(
         base_raw["converter_id"] = parsed_muts["converter_id"]
         spec_changes.append(f"converter -> {parsed_muts['converter_id']}")
 
+    # Style profile, font style & lettering mode recognition
+    if re.search(r"\bcontour[-\s]*relief\b", msg, re.I):
+        base_raw["style_profile"] = "contour_relief"
+        spec_changes.append("style_profile -> contour_relief")
+    elif re.search(r"\bclassic\s+(?:style|profile)\b", msg, re.I):
+        base_raw["style_profile"] = "classic"
+        spec_changes.append("style_profile -> classic")
+    for fn_re, fn_val in (
+        (r"\bclassic\s+serif\b|\bserif\b", "classic_serif"),
+        (r"\bstorybook(?:\s+display)?\b", "storybook_display"),
+        (r"\bretro(?:\s+rounded)?\b", "retro_rounded"),
+        (r"\bart\s*deco\s+(?:font|type|lettering)\b", "art_deco"),
+        (r"\bscript(?:\s+bold)?\b|\bcalligraph(?:y|ic)\b", "script_bold"),
+        (r"\bclean\s+sans\b|\bsans\s+serif\b", "clean_sans"),
+    ):
+        if re.search(fn_re, msg, re.I):
+            base_raw["font_style"] = fn_val
+            spec_changes.append(f"font -> {fn_val}")
+            break
+    if re.search(r"\b(?:appliqu[eé]|loose)\s+letters?\b", msg, re.I):
+        base_raw["allow_multipiece_applique"] = True
+        base_raw["lettering_mode"] = "applique_letters"
+        spec_changes.append("lettering -> applique_letters")
+    elif re.search(r"\bstencil\s*(?:cutout|letters?)\b", msg, re.I):
+        base_raw["lettering_mode"] = "stencil_cutout"
+        spec_changes.append("lettering -> stencil_cutout")
+
     # Pen & appliqué & holiday palette recognition
     if _PEN_OFF_RE.search(msg):
         base_raw["enable_pen_accents"] = False
@@ -3270,8 +3391,10 @@ def _call_gemini_chat_router(
         "Cricut Joy Xtra domain craft knowledge:\n"
         "- Cut envelope <= 208x271 mm; common sizes: 5x7 (127x177.8 mm), 6in (152.4x152.4 mm), 8x8 (203.2x203.2 mm), 4in (101.6x101.6 mm).\n"
         "- Modes: shadowbox_framed, photo_shadowbox, led_lightbox, diecut_cake_topper, diecut_ornament.\n"
+        "- Style profiles: classic | contour_relief (8x8 tonal-stepped & braided-lattice sheets, max_layers 6..16, zone_foam_mm 0.25..2.5).\n"
+        "- Typography: font_style (auto, classic_serif, storybook_display, retro_rounded, art_deco, script_bold, clean_sans) & lettering_mode (stencil_cutout, or applique_letters when allow_multipiece_applique=true).\n"
         "- Frames: arch, oval, scalloped, none. Filigree: none, botanical, mandala, art_deco.\n"
-        "- Packs: Custom_72_Swatch, Autumn_Terracotta, Coastal_Breeze, Pastel_Nursery, Midnight_Gold (or custom_palette of 2..14 #RRGGBB hexes).\n"
+        "- Packs: Custom_72_Swatch, Autumn_Terracotta, Coastal_Breeze, Pastel_Nursery, Midnight_Gold (or custom_palette of 2..16 #RRGGBB hexes).\n"
         "- Constrained Palettes & Paper Finishes: if the user asks to use ONLY specific colors/finishes (e.g. glitter red, green, sparkling white), set palette_locked=true, custom_palette=[...], and palette_finishes={\"#RRGGBB\": \"matte|glitter|shimmer|metallic_foil|vellum\"}, include \"palette\" in revealed_controls, and explicitly acknowledge those exact colors & finishes.\n"
         "- Cut-Only (enable_pen_accents=false) avoids Joy Xtra blade/pen swaps; 65 lb cardstock needs bold >=1.0 mm peel necks.\n"
         "- Available tools (pick ONE in tool_call.tool):\n"
@@ -3775,6 +3898,8 @@ def _execute_project_stage_sync(
     resolved_key: Optional[str],
     emit: Optional[Callable[[Dict[str, Any]], None]] = None,
     cancel_event: Optional[threading.Event] = None,
+    *,
+    ai_driver: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Run a single studio checkpoint procedure ('source' | 'adapted' | 'build') atomically."""
     from PIL import Image
@@ -3974,13 +4099,17 @@ def _execute_project_stage_sync(
                     pct,
                 )
 
-        adapted_rgb, plan_dict = scene_adapter.adapt_scene(
-            src_rgb,
-            spec,
-            api_key=resolved_key,
-            iterative_notes=eff_notes,
-            progress_cb=_adapt_cb,
-        )
+        if ai_driver is not None:
+            plan_dict = ai_driver.plan_director(src_rgb, spec, iterative_notes=eff_notes)
+            adapted_rgb = ai_driver.realize_image(spec.prompt, src_rgb, spec, plan_dict, iterative_notes=eff_notes)
+        else:
+            adapted_rgb, plan_dict = scene_adapter.adapt_scene(
+                src_rgb,
+                spec,
+                api_key=resolved_key,
+                iterative_notes=eff_notes,
+                progress_cb=_adapt_cb,
+            )
         _check_cancel()
         planned_swatches = _planned_swatches_from_plan(plan_dict, spec_dict)
 
@@ -4148,6 +4277,8 @@ def _execute_project_stage_sync(
                 "patch_pass": 0,
                 "cut_time_pass": 0,
             }
+            if ai_driver is not None:
+                ctx["ai_driver"] = ai_driver
             if has_approved_adapt:
                 ctx["adapted_rgb"] = adapted_rgb
                 ctx["adaptation_plan"] = adapted_plan

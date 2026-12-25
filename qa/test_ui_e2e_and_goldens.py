@@ -794,10 +794,28 @@ def run_suite(update_goldens: bool = False) -> int:
             assert not j2["overflow"]
             _assert_or_update_golden("04_clarify_emergent_controls_1440_dark.png", cdp.screenshot_png(), update_goldens)
 
-            # Verify "Show all controls" toggle
+            # Verify "Show all controls" toggle (13 progressive controls including §11/§13) and lettering_mode topology gating
             cdp.eval_js("document.getElementById('toggle-show-all-controls-btn').click();")
-            vis_all = cdp.eval_js("return Array.from(document.querySelectorAll('.emergent-control-card[data-control-key]')).filter(el => !el.classList.contains('hidden')).length;")
-            assert vis_all == 10, f"Expected all 10 controls visible after Show all controls, got {vis_all}"
+            all_info = cdp.eval_js("""
+                const visCount = Array.from(document.querySelectorAll('.emergent-control-card[data-control-key]'))
+                  .filter(el => !el.classList.contains('hidden')).length;
+                const appBtn = document.querySelector('[data-lettering-mode="applique_letters"]');
+                const contourBtn = document.querySelector('[data-style-profile="contour_relief"]');
+                const fontOpts = Array.from(document.getElementById('font-style-select')?.options || []).map(o => o.value);
+                const maxLayers = document.getElementById('layers-slider')?.getAttribute('max');
+                return {
+                  visCount,
+                  appliqueDisabledInitially: Boolean(appBtn && appBtn.disabled),
+                  hasContourProfile: Boolean(contourBtn),
+                  fontOpts,
+                  maxLayers,
+                };
+            """)
+            assert all_info["visCount"] == 13, f"Expected all 13 controls visible after Show all controls, got {all_info['visCount']}"
+            assert all_info["appliqueDisabledInitially"], "Expected applique_letters gated/disabled when allow_multipiece_applique=False"
+            assert all_info["hasContourProfile"], "Expected contour_relief style_profile button"
+            assert "classic_serif" in all_info["fontOpts"] and len(all_info["fontOpts"]) == 7, f"Unexpected font_style options: {all_info['fontOpts']}"
+            assert str(all_info["maxLayers"]) == "16", f"Expected layers-slider max=16, got {all_info['maxLayers']}"
             cdp.eval_js("document.getElementById('toggle-show-all-controls-btn').click();")
             print("[PASS] Journey 2: Open-Ended Clarify -> Progressive Control Emergence + Show All Toggle")
 

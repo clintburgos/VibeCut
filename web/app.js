@@ -203,6 +203,8 @@
     layersSlider: $("layers-slider"),
     layersValue: $("layers-value"),
     bannerTextInput: $("banner-text-input"),
+    fontStyleSelect: $("font-style-select"),
+    letteringModeNotice: $("lettering-mode-notice"),
     converterSelect: $("converter-select"),
     swarmPersonasSlider: $("swarm-personas-slider"),
     swarmPersonasValue: $("swarm-personas-value"),
@@ -264,6 +266,10 @@
       custom_palette: null,
       palette_locked: false,
       palette_finishes: null,
+      style_profile: "classic",
+      zone_foam_mm: 0.80,
+      font_style: "auto",
+      lettering_mode: "stencil_cutout",
       swarm_personas: 3,
       medium_autonomy: true,
       max_orchestration_rounds: 3,
@@ -286,6 +292,14 @@
       checkpoint: "source",
       specFields: ["mode"],
       keywords: ["shadowbox", "lightbox", "led", "cake topper", "ornament", "photo"],
+    },
+    style_profile: {
+      key: "style_profile",
+      label: "Relief Style Profile",
+      widget: "segmented",
+      checkpoint: "source",
+      specFields: ["style_profile", "zone_foam_mm"],
+      keywords: ["contour_relief", "contour relief", "tonal ramp", "mandala landscape"],
     },
     frame_shape: {
       key: "frame_shape",
@@ -326,6 +340,22 @@
       checkpoint: "layers",
       specFields: ["custom_text"],
       keywords: ["text", "plaque", "banner", "greeting", "stencil"],
+    },
+    font_style: {
+      key: "font_style",
+      label: "Typography Font",
+      widget: "select",
+      checkpoint: "layers",
+      specFields: ["font_style"],
+      keywords: ["font", "serif", "storybook", "retro", "art deco", "script", "sans"],
+    },
+    lettering_mode: {
+      key: "lettering_mode",
+      label: "Lettering Mode",
+      widget: "segmented",
+      checkpoint: "layers",
+      specFields: ["lettering_mode"],
+      keywords: ["stencil_cutout", "applique_letters", "loose letters", "applique letters"],
     },
     enable_pen_accents: {
       key: "enable_pen_accents",
@@ -421,6 +451,9 @@
       }
     } catch (_e) {
       // Ignore storage errors
+    }
+    if (IS_MCP_APP_HOST) {
+      mcpCallServerTool("vibecut_app_save_ui_prefs", { theme_pref: pref }).catch(() => {});
     }
   }
 
@@ -613,7 +646,383 @@
     return `${sizeLbl} · ${frameLbl} · ${sp.max_layers || 10} layers · ${cutLbl}`;
   }
 
+  /* ------------------------------------------------------------------
+   * DRY MCP App Host Transport Adapter (Active ONLY outside http(s): inside iframe)
+   * ------------------------------------------------------------------ */
+
+  const IS_MCP_APP_HOST =
+    typeof window !== "undefined" &&
+    window.location &&
+    window.location.protocol !== "http:" &&
+    window.location.protocol !== "https:" &&
+    typeof window.parent !== "undefined" &&
+    window.parent !== null &&
+    window.parent !== window;
+
+  const mcpBridge = {
+    initialized: false,
+    initPromise: null,
+    nextId: 1,
+    pending: new Map(),
+    hostCapabilities: {},
+    hostContext: null,
+    artifactCache: new Map(),
+    blobUrls: [],
+  };
+
+  function getHostCapabilities() {
+    return mcpBridge.hostCapabilities || {};
+  }
+
+  function applyMcpHostContext(ctx) {
+    if (!ctx || typeof ctx !== "object") return;
+    mcpBridge.hostContext = ctx;
+    if (ctx.theme === "dark" || ctx.theme === "light") {
+      applyThemePref(ctx.theme, false);
+    }
+    const vars = ctx.styles && ctx.styles.variables;
+    const rootEl = typeof document !== "undefined" ? document.documentElement : null;
+    if (vars && typeof vars === "object" && rootEl && rootEl.style && typeof rootEl.style.setProperty === "function") {
+      Object.keys(vars).forEach((k) => {
+        if (typeof k === "string" && k.startsWith("--") && typeof vars[k] === "string") {
+          rootEl.style.setProperty(k, vars[k]);
+        }
+      });
+    }
+  }
+
+  function mcpSendRaw(msg) {
+    if (!IS_MCP_APP_HOST) return;
+    window.parent.postMessage(msg, "*");
+  }
+
+  function mcpRequest(method, params = {}) {
+    if (!IS_MCP_APP_HOST) return Promise.reject(new Error("Not inside MCP App host"));
+    const id = mcpBridge.nextId++;
+    return new Promise((resolve, reject) => {
+      mcpBridge.pending.set(id, { resolve, reject });
+      mcpSendRaw({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+
+  function handleMcpToolResultNotification(result) {
+    if (!result || typeof result !== "object") return;
+    const sc = result.structuredContent;
+    if (!sc || typeof sc !== "object") return;
+    if (Array.isArray(sc.projects)) {
+      state.projects = sc.projects;
+      renderSavedProjectsList();
+    }
+    if (Array.isArray(sc.samples)) {
+      state.samples = sc.samples;
+      renderSamplesGrid();
+    }
+    if (Array.isArray(sc.converters)) {
+      state.converters = sc.converters;
+    }
+    if (sc.ui_prefs && (sc.ui_prefs.theme_pref === "dark" || sc.ui_prefs.theme_pref === "light" || sc.ui_prefs.theme_pref === "system")) {
+      applyThemePref(sc.ui_prefs.theme_pref, false);
+    }
+    const proj = sc.project || sc.bundle;
+    if (proj && typeof proj === "object" && proj.project_id) {
+      renderProject(proj);
+      hydrateChatForLoadedProject(proj);
+    }
+  }
+
+  function initMcpAppBridge() {
+    if (!IS_MCP_APP_HOST) return Promise.resolve(null);
+    if (mcpBridge.initialized) return Promise.resolve(mcpBridge.hostContext);
+    if (mcpBridge.initPromise) return mcpBridge.initPromise;
+
+    window.addEventListener("message", (event) => {
+      const msg = event && event.data;
+      if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+
+      if (msg.id != null && (Object.prototype.hasOwnProperty.call(msg, "result") || Object.prototype.hasOwnProperty.call(msg, "error"))) {
+        const entry = mcpBridge.pending.get(msg.id);
+        if (entry) {
+          mcpBridge.pending.delete(msg.id);
+          if (msg.error) {
+            const err = new Error(msg.error.message || "MCP host RPC error");
+            err.code = msg.error.code;
+            entry.reject(err);
+          } else {
+            entry.resolve(msg.result);
+          }
+        }
+        return;
+      }
+
+      if (msg.id != null && msg.method === "ping") {
+        mcpSendRaw({ jsonrpc: "2.0", id: msg.id, result: {} });
+        return;
+      }
+
+      if (msg.method === "ui/notifications/host-context-changed") {
+        applyMcpHostContext(msg.params || {});
+      } else if (msg.method === "ui/notifications/tool-input") {
+        const args = (msg.params && msg.params.arguments) || {};
+        if (args.prompt && !state.currentProject) {
+          state.draftSpec.prompt = String(args.prompt);
+          syncControlsFromDraftSpec(state.draftSpec);
+        }
+      } else if (msg.method === "ui/notifications/tool-result") {
+        handleMcpToolResultNotification(msg.params || {});
+      }
+    });
+
+    mcpBridge.initPromise = mcpRequest("ui/initialize", {
+      protocolVersion: "2026-01-26",
+      appInfo: { name: "VibeCut Cardstock Studio", version: "1.0.0" },
+      appCapabilities: {},
+    }).then((res) => {
+      mcpBridge.initialized = true;
+      mcpBridge.hostCapabilities = (res && res.hostCapabilities) || {};
+      applyMcpHostContext((res && res.hostContext) || {});
+      mcpSendRaw({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
+      return res;
+    });
+    return mcpBridge.initPromise;
+  }
+
+  async function mcpCallServerTool(name, args = {}) {
+    await initMcpAppBridge();
+    const res = await mcpRequest("tools/call", { name, arguments: args || {} });
+    if (res && res.isError) {
+      const txt = Array.isArray(res.content) && res.content[0] ? res.content[0].text : "Tool error";
+      const err = new Error(txt || "MCP tool failed");
+      if (res.structuredContent && typeof res.structuredContent === "object") {
+        err.payload = res.structuredContent;
+        if (res.structuredContent.status_code) err.status = res.structuredContent.status_code;
+      }
+      throw err;
+    }
+    if (res && res.structuredContent !== undefined) return res.structuredContent;
+    if (res && Array.isArray(res.content) && res.content[0] && typeof res.content[0].text === "string") {
+      try {
+        return JSON.parse(res.content[0].text);
+      } catch (_e) {
+        return { text: res.content[0].text };
+      }
+    }
+    return res || {};
+  }
+
+  async function mcpSendHostMessage(text) {
+    if (!IS_MCP_APP_HOST || !getHostCapabilities().message) return null;
+    await initMcpAppBridge();
+    return mcpRequest("ui/message", {
+      role: "user",
+      content: [{ type: "text", text: String(text || "") }],
+    });
+  }
+
+  async function mcpUpdateModelContext(blocks) {
+    if (!IS_MCP_APP_HOST || !getHostCapabilities().updateModelContext) return null;
+    await initMcpAppBridge();
+    return mcpRequest("ui/update-model-context", { content: Array.isArray(blocks) ? blocks : [] });
+  }
+
+  function parseApiArtifactRef(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return null;
+    const clean = rawUrl.split("?")[0];
+    const mProj = clean.match(/^\/api\/projects\/([^/]+)\/files\/([^/]+)$/);
+    if (mProj) {
+      return { kind: "project", project_id: decodeURIComponent(mProj[1]), filename: decodeURIComponent(mProj[2]) };
+    }
+    const mSamp = clean.match(/^\/api\/samples\/([^/]+)$/);
+    if (mSamp) {
+      return { kind: "sample", sample_filename: decodeURIComponent(mSamp[1]) };
+    }
+    return null;
+  }
+
+  function applyMediaUrl(imgEl, url) {
+    if (!imgEl || !url) return;
+    if (!IS_MCP_APP_HOST) {
+      imgEl.src = url;
+      return;
+    }
+    const ref = parseApiArtifactRef(url);
+    if (!ref) {
+      imgEl.src = url;
+      return;
+    }
+    const cacheKey = `${url}`;
+    const cached = mcpBridge.artifactCache.get(cacheKey);
+    if (cached) {
+      imgEl.src = cached;
+      return;
+    }
+    imgEl.dataset.mcpPendingUrl = cacheKey;
+    mcpCallServerTool("vibecut_app_read_artifact", { ...ref, mode: "data_uri" })
+      .then((res) => {
+        if (res && res.data_uri) {
+          mcpBridge.artifactCache.set(cacheKey, res.data_uri);
+          if (imgEl.dataset.mcpPendingUrl === cacheKey) {
+            imgEl.src = res.data_uri;
+          }
+        }
+      })
+      .catch(() => {});
+  }
+
+  function load3dExplorerIntoIframe(iframeEl, url) {
+    if (!iframeEl || !url) return;
+    if (!IS_MCP_APP_HOST) {
+      iframeEl.src = url;
+      return;
+    }
+    const ref = parseApiArtifactRef(url);
+    if (!ref) return;
+    iframeEl.removeAttribute("src");
+    mcpCallServerTool("vibecut_app_read_artifact", { ...ref, mode: "text" })
+      .then((res) => {
+        if (res && typeof res.text === "string") {
+          iframeEl.srcdoc = res.text;
+        }
+      })
+      .catch(() => {});
+  }
+
+  async function triggerMcpDownload(url, fallbackName = "cardstock_artifact") {
+    const ref = parseApiArtifactRef(url);
+    if (!ref) return;
+    try {
+      const parts = [];
+      let offset = 0;
+      let mimeType = "application/octet-stream";
+      let dlName = ref.filename || fallbackName;
+      for (let guard = 0; guard < 32; guard++) {
+        const res = await mcpCallServerTool("vibecut_app_read_artifact", { ...ref, mode: "base64", offset });
+        if (!res || !res.base64) break;
+        if (res.mime_type) mimeType = res.mime_type;
+        if (res.download_name) dlName = res.download_name;
+        const bin = atob(res.base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        parts.push(bytes);
+        if (!res.has_more || res.next_offset == null || res.next_offset <= offset) break;
+        offset = res.next_offset;
+      }
+      if (!parts.length) return;
+      const blob = new Blob(parts, { type: mimeType });
+      const blobUrl = URL.createObjectURL(blob);
+      mcpBridge.blobUrls.push(blobUrl);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = dlName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch (err) {
+      showToast((err && err.message) || "Download failed in MCP App view.", "error");
+    }
+  }
+
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => {
+        const s = String(fr.result || "");
+        const idx = s.indexOf(",");
+        resolve(idx >= 0 ? s.slice(idx + 1) : s);
+      };
+      fr.onerror = () => reject(new Error("Could not read local file."));
+      fr.readAsDataURL(file);
+    });
+  }
+
+  async function mcpApiFetch(url, opts = {}) {
+    const clean = String(url || "").split("?")[0];
+    let bodyObj = {};
+    if (opts && opts.body && typeof opts.body === "string") {
+      try {
+        bodyObj = JSON.parse(opts.body);
+      } catch (_e) {
+        bodyObj = {};
+      }
+    }
+    if (clean === "/api/health") return mcpCallServerTool("vibecut_app_get_state", { action: "health" });
+    if (clean === "/api/samples") return mcpCallServerTool("vibecut_app_get_state", { action: "samples" });
+    if (clean === "/api/projects") return mcpCallServerTool("vibecut_app_get_state", { action: "projects" });
+    if (clean === "/api/swatches") return mcpCallServerTool("vibecut_app_get_state", { action: "swatches" });
+    if (clean === "/api/chat/turn") return mcpCallServerTool("vibecut_app_studio_action", { action: "chat_turn", payload: bodyObj });
+    if (clean === "/api/optimize-prompt") return mcpCallServerTool("vibecut_app_studio_action", { action: "optimize_prompt", payload: bodyObj });
+    if (clean === "/api/cricut/status") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "status" });
+    if (clean === "/api/cricut/cut-state") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "cut_state" });
+    if (clean === "/api/cricut/launch-bridge") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "launch_bridge", confirmed_by_user: true, ...bodyObj });
+    if (clean === "/api/cricut/select-material") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "select_material", confirmed_by_user: true, ...bodyObj });
+    if (clean === "/api/cricut/mat-action") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "mat_action", confirmed_by_user: true, ...bodyObj });
+    if (clean === "/api/chat/upload" && opts && opts.body && typeof FormData !== "undefined" && opts.body instanceof FormData) {
+      const f = opts.body.get("file");
+      const b64 = f ? await readFileAsBase64(f) : "";
+      let spObj = {};
+      try { spObj = JSON.parse(opts.body.get("spec_json") || "{}"); } catch (_e) {}
+      return mcpCallServerTool("vibecut_app_upload_source", {
+        filename: (f && f.name) || "upload.png",
+        image_base64: b64,
+        prompt: String(opts.body.get("prompt") || ""),
+        spec: spObj,
+      });
+    }
+    if ((clean === "/api/generate" || clean === "/api/generate/stream") && opts && opts.body) {
+      if (typeof FormData !== "undefined" && opts.body instanceof FormData) {
+        const f = opts.body.get("file");
+        const b64 = f ? await readFileAsBase64(f) : "";
+        const spObj = {};
+        for (const [k, v] of opts.body.entries()) {
+          if (k === "file" || k === "api_key") continue;
+          if (v === "true" || v === "false") spObj[k] = v === "true";
+          else if ((k === "custom_palette" || k === "palette_finishes") && typeof v === "string") {
+            try { spObj[k] = JSON.parse(v); } catch (_e) {}
+          } else if (k === "max_layers" || k === "swarm_personas" || k === "max_orchestration_rounds") {
+            spObj[k] = Number(v);
+          } else if (k === "zone_foam_mm") {
+            spObj[k] = Number(v);
+          } else if (v !== "") {
+            spObj[k] = v;
+          }
+        }
+        const up = await mcpCallServerTool("vibecut_app_upload_source", {
+          filename: (f && f.name) || "upload.png",
+          image_base64: b64,
+          prompt: String(spObj.prompt || ""),
+          spec: spObj,
+        });
+        const pid = up && (up.project_id || (up.project && up.project.project_id));
+        const res = await mcpCallServerTool("vibecut_compile_and_audit", { project_id: pid, spec_updates: spObj });
+        return { bundle: (res && (res.bundle || res.project)) || up.project, project: res && res.project };
+      }
+      const res = await mcpCallServerTool("vibecut_app_studio_action", { action: "stage", payload: { stage: "build", ...bodyObj } });
+      return { bundle: (res && (res.project || res.bundle)) || res, ...(res || {}) };
+    }
+    const mRead = clean.match(/^\/api\/projects\/([^/]+)\/readiness$/);
+    if (mRead) return mcpCallServerTool("vibecut_app_get_state", { action: "readiness", project_id: decodeURIComponent(mRead[1]) });
+    const mSend = clean.match(/^\/api\/projects\/([^/]+)\/cricut\/send$/);
+    if (mSend) return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "send_to_design_space", project_id: decodeURIComponent(mSend[1]), confirmed_by_user: true, ...bodyObj });
+    const mExp = clean.match(/^\/api\/projects\/([^/]+)\/export-local$/);
+    if (mExp) return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "export_local", project_id: decodeURIComponent(mExp[1]), ...bodyObj });
+    const mTrace = clean.match(/^\/api\/projects\/([^/]+)\/files\/([^/]+)$/);
+    if (mTrace) return mcpCallServerTool("vibecut_app_read_artifact", { project_id: decodeURIComponent(mTrace[1]), filename: decodeURIComponent(mTrace[2]), mode: "json" });
+    const mRes = clean.match(/^\/api\/projects\/([^/]+)\/resume(?:\/stream)?$/);
+    if (mRes) return mcpCallServerTool("vibecut_recolor_or_resume", { project_id: decodeURIComponent(mRes[1]), ...bodyObj });
+    const mRec = clean.match(/^\/api\/projects\/([^/]+)\/recolor-layers(?:\/stream)?$/);
+    if (mRec) return mcpCallServerTool("vibecut_recolor_or_resume", { project_id: decodeURIComponent(mRec[1]), recolor_only: true, ...bodyObj });
+    const mReconv = clean.match(/^\/api\/projects\/([^/]+)\/reconvert(?:\/stream)?$/);
+    if (mReconv) return mcpCallServerTool("vibecut_app_studio_action", { action: "reconvert", project_id: decodeURIComponent(mReconv[1]), payload: bodyObj });
+    const mStage = clean.match(/^\/api\/projects\/(?:([^/]+)\/)?stage(?:\/stream)?$/);
+    if (mStage) return mcpCallServerTool("vibecut_app_studio_action", { action: "stage", project_id: mStage[1] ? decodeURIComponent(mStage[1]) : bodyObj.project_id || null, payload: bodyObj });
+    const mProj = clean.match(/^\/api\/projects\/([^/]+)$/);
+    if (mProj) return mcpCallServerTool("vibecut_app_get_state", { action: "project", project_id: decodeURIComponent(mProj[1]) });
+    throw new Error(`Unsupported MCP App API route: ${clean}`);
+  }
+
   async function apiFetch(url, opts = {}) {
+    if (IS_MCP_APP_HOST) {
+      return mcpApiFetch(url, opts);
+    }
     const resp = await fetch(url, opts);
     let data = null;
     try {
@@ -744,8 +1153,8 @@
     const cur = state.draftSpec || {};
     let rank = 0; // 0 = layers, 1 = adapted, 2 = source
     dirtySet.forEach((key) => {
-      if (key === "mode") {
-        const cakeToOrn = base.mode === "diecut_cake_topper" && cur.mode === "diecut_ornament";
+      if (key === "mode" || key === "style_profile") {
+        const cakeToOrn = key === "mode" && base.mode === "diecut_cake_topper" && cur.mode === "diecut_ornament";
         rank = Math.max(rank, cakeToOrn ? 1 : 2);
       } else if (key === "adaptation_fidelity") {
         if ((cur.adaptation_latitude || "balanced") !== (base.adaptation_latitude || "balanced")) {
@@ -817,6 +1226,7 @@
       nextDirty.add("size");
     }
     if ((cur.mode || "shadowbox_framed") !== (base.mode || "shadowbox_framed")) nextDirty.add("mode");
+    if ((cur.style_profile || "classic") !== (base.style_profile || "classic")) nextDirty.add("style_profile");
     if ((cur.frame_shape || null) !== (base.frame_shape || null)) nextDirty.add("frame_shape");
     if ((cur.filigree_style || "none") !== (base.filigree_style || "none")) nextDirty.add("filigree_style");
     if (Number(cur.max_layers || 10) !== Number(base.max_layers || 10)) nextDirty.add("layer_count");
@@ -829,6 +1239,8 @@
       nextDirty.add("palette");
     }
     if ((cur.custom_text || null) !== (base.custom_text || null)) nextDirty.add("custom_text");
+    if ((cur.font_style || "auto") !== (base.font_style || "auto")) nextDirty.add("font_style");
+    if ((cur.lettering_mode || "stencil_cutout") !== (base.lettering_mode || "stencil_cutout")) nextDirty.add("lettering_mode");
     if (Boolean(cur.enable_pen_accents) !== Boolean(base.enable_pen_accents)) nextDirty.add("enable_pen_accents");
     if (Boolean(cur.allow_multipiece_applique) !== Boolean(base.allow_multipiece_applique)) nextDirty.add("allow_multipiece_applique");
     if ((cur.adaptation_latitude || "balanced") !== (base.adaptation_latitude || "balanced") || (cur.converter_id || "") !== (base.converter_id || "")) {
@@ -1027,6 +1439,10 @@
         custom_palette: sp.custom_palette,
         palette_locked: Boolean(sp.palette_locked),
         palette_finishes: normalizePaletteFinishesMap(sp.palette_finishes),
+        style_profile: sp.style_profile || "classic",
+        zone_foam_mm: Number(sp.zone_foam_mm || 0.8),
+        font_style: sp.font_style || "auto",
+        lettering_mode: sp.allow_multipiece_applique ? (sp.lettering_mode || "stencil_cutout") : "stencil_cutout",
         converter_id: sp.converter_id,
         mode: sp.mode,
         adaptation_latitude: sp.adaptation_latitude,
@@ -1051,7 +1467,7 @@
       );
       if (seq !== state.requestSeq) return;
       setBusy(false);
-      const bundle = done.bundle || done;
+      const bundle = done.bundle || done.project || done;
       renderProject(bundle, { autoFocusStage: "preview_25d" });
       const sevCnt = getSevereDefects(bundle).length;
       appendStageMockupCard("built", bundle, {
@@ -1149,6 +1565,13 @@
     }
     syncSegmentedGroup("[data-adaptation-latitude]", "adaptationLatitude", spec.adaptation_latitude || "balanced");
     syncSegmentedGroup("[data-allow-multipiece]", "allowMultipiece", Boolean(spec.allow_multipiece_applique));
+    syncSegmentedGroup("[data-style-profile]", "styleProfile", spec.style_profile || "classic");
+    if (els.fontStyleSelect) els.fontStyleSelect.value = spec.font_style || "auto";
+    const mpEnabled = Boolean(spec.allow_multipiece_applique);
+    const effLet = mpEnabled ? (spec.lettering_mode || "stencil_cutout") : "stencil_cutout";
+    state.draftSpec.lettering_mode = effLet;
+    syncSegmentedGroup("[data-lettering-mode]", "letteringMode", effLet);
+    syncLetteringModeAvailability(mpEnabled);
     if (els.swarmPersonasSlider) els.swarmPersonasSlider.value = String(spec.swarm_personas || 3);
     syncSwarmPersonaPills(spec.swarm_personas || 3);
     if (els.mediumAutonomyToggle) els.mediumAutonomyToggle.checked = spec.medium_autonomy !== false;
@@ -1183,6 +1606,8 @@
       custom_palette: state.customPalette.length >= 2 ? [...state.customPalette] : null,
       palette_locked: Boolean(state.draftSpec.palette_locked && state.customPalette.length >= 2),
       palette_finishes: normalizePaletteFinishesMap(state.draftSpec.palette_finishes),
+      font_style: (els.fontStyleSelect && els.fontStyleSelect.value) || state.draftSpec.font_style || "auto",
+      lettering_mode: state.draftSpec.allow_multipiece_applique ? (state.draftSpec.lettering_mode || "stencil_cutout") : "stencil_cutout",
       swarm_personas: Number((els.swarmPersonasSlider && els.swarmPersonasSlider.value) || 3),
       medium_autonomy: els.mediumAutonomyToggle ? Boolean(els.mediumAutonomyToggle.checked) : true,
       enable_pen_accents: els.enablePenAccentsToggle ? Boolean(els.enablePenAccentsToggle.checked) : false,
@@ -1197,6 +1622,17 @@
   /* ------------------------------------------------------------------
    * Live Light-Table SVG Paper-Frame Spec Preview (Before Sketching)
    * ------------------------------------------------------------------ */
+
+  function syncLetteringModeAvailability(mpEnabled) {
+    $$("[data-lettering-mode='applique_letters']").forEach((btn) => {
+      btn.disabled = !mpEnabled;
+      btn.setAttribute("aria-disabled", mpEnabled ? "false" : "true");
+      btn.title = mpEnabled ? "Loose unbridged cut letters with glue guide" : "Requires Multi-Piece Appliqué topology";
+    });
+    if (els.letteringModeNotice) {
+      els.letteringModeNotice.classList.toggle("hidden", Boolean(mpEnabled));
+    }
+  }
 
   function updateBriefSummaryAndLightTable() {
     if (els.composerBriefSummary) {
@@ -1389,12 +1825,12 @@
     if (els.customPaletteHint) {
       els.customPaletteHint.textContent =
         state.customPalette.length === 1
-          ? "Add at least 1 more color (custom palettes require 2–14 colors)."
+          ? "Add at least 1 more color (custom palettes require 2–16 colors)."
           : isLocked
             ? `Strict lock active (${state.customPalette.length} colors) — click a finish badge to change paper stock.`
             : state.customPalette.length >= 2
               ? `${state.customPalette.length} custom cardstock swatches active.`
-              : "Optional: lock 2–14 exact swatches from the 72-color library.";
+              : "Optional: lock 2–16 exact swatches from the 72-color library.";
     }
   }
 
@@ -1405,8 +1841,8 @@
       return;
     }
     if (state.customPalette.includes(hx)) return;
-    if (state.customPalette.length >= 14) {
-      showToast("Custom palette supports up to 14 swatches.", "error");
+    if (state.customPalette.length >= 16) {
+      showToast("Custom palette supports up to 16 swatches.", "error");
       return;
     }
     state.customPalette.push(hx);
@@ -1863,6 +2299,17 @@
    * ------------------------------------------------------------------ */
 
   async function streamSseRequest(url, fetchOpts, { onEvent, onOpen, timeoutMs = 360000 } = {}) {
+    if (IS_MCP_APP_HOST) {
+      if (typeof onOpen === "function") onOpen();
+      if (typeof onEvent === "function") {
+        onEvent({ type: "tool_status", label: "Running studio stage…", detail: "Executing in VibeCut MCP runtime", progress_pct: 42 });
+      }
+      const res = await mcpApiFetch(url, fetchOpts);
+      if (typeof onEvent === "function") {
+        onEvent({ type: "tool_status", label: "Completed", detail: "", progress_pct: 100 });
+      }
+      return res;
+    }
     const controller = new AbortController();
     state.abortController = controller;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -2373,7 +2820,7 @@
     if (stage === "source" && files.source_img) {
       const img = document.createElement("img");
       img.className = "mockup-media-single";
-      img.src = withCacheBust(files.source_img, ver);
+      applyMediaUrl(img, withCacheBust(files.source_img, ver));
       img.alt = "Concept artwork mockup";
       img.addEventListener("click", () => {
         switchPreviewTab("25d");
@@ -2386,7 +2833,7 @@
         pair.className = "mockup-media-pair";
         const f1 = document.createElement("figure");
         const i1 = document.createElement("img");
-        i1.src = withCacheBust(files.source_img, ver);
+        applyMediaUrl(i1, withCacheBust(files.source_img, ver));
         i1.alt = "Concept artwork";
         const c1 = document.createElement("figcaption");
         c1.textContent = "Concept";
@@ -2398,7 +2845,7 @@
         });
         const f2 = document.createElement("figure");
         const i2 = document.createElement("img");
-        i2.src = withCacheBust(files.adapted_img, ver);
+        applyMediaUrl(i2, withCacheBust(files.adapted_img, ver));
         i2.alt = "Flat cardstock translation";
         const c2 = document.createElement("figcaption");
         c2.textContent = "Flat Cardstock";
@@ -2414,14 +2861,14 @@
       } else {
         const img = document.createElement("img");
         img.className = "mockup-media-single";
-        img.src = withCacheBust(files.adapted_img, ver);
+        applyMediaUrl(img, withCacheBust(files.adapted_img, ver));
         img.alt = "Flat cardstock plan";
         card.appendChild(img);
       }
     } else if (files.preview_25d) {
       const img = document.createElement("img");
       img.className = "mockup-media-single";
-      img.src = withCacheBust(files.preview_25d, ver);
+      applyMediaUrl(img, withCacheBust(files.preview_25d, ver));
       img.alt = "2.5D layered cardstock shadow box preview";
       img.addEventListener("click", () => {
         switchPreviewTab("25d");
@@ -2980,12 +3427,12 @@
     if (state.compareSplitMode) {
       if (els.stageSingleWrap) els.stageSingleWrap.classList.add("hidden");
       if (els.stageCompareWrap) els.stageCompareWrap.classList.remove("hidden");
-      if (els.previewSourceImg) els.previewSourceImg.src = withCacheBust(files.source_img, ver);
-      if (els.previewAdaptedImg) els.previewAdaptedImg.src = withCacheBust(files.adapted_img, ver);
+      if (els.previewSourceImg) applyMediaUrl(els.previewSourceImg, withCacheBust(files.source_img, ver));
+      if (els.previewAdaptedImg) applyMediaUrl(els.previewAdaptedImg, withCacheBust(files.adapted_img, ver));
     } else {
       if (els.stageCompareWrap) els.stageCompareWrap.classList.add("hidden");
       if (els.stageSingleWrap) els.stageSingleWrap.classList.remove("hidden");
-      if (els.preview25dImg && activeUrl) els.preview25dImg.src = activeUrl;
+      if (els.preview25dImg && activeUrl) applyMediaUrl(els.preview25dImg, activeUrl);
     }
 
     // Adaptation notes strip when inspecting flat cardstock plan
@@ -3053,7 +3500,7 @@
       btn.type = "button";
       btn.className = `artifact-thumb-btn${state.focusedArtifactKey === slot.key ? " active" : ""}`;
       const img = document.createElement("img");
-      img.src = withCacheBust(files[slot.key], ver);
+      applyMediaUrl(img, withCacheBust(files[slot.key], ver));
       img.alt = slot.label;
       const span = document.createElement("span");
       span.textContent = slot.label;
@@ -3130,7 +3577,7 @@
     if (els.empty3dHint) els.empty3dHint.classList.toggle("hidden", has3d);
     if (els.iframe3dWrap) els.iframe3dWrap.classList.toggle("hidden", !has3d);
     if (els.preview3dIframe && has3d) {
-      els.preview3dIframe.src = withCacheBust(files.explorer_html, ver);
+      load3dExplorerIntoIframe(els.preview3dIframe, withCacheBust(files.explorer_html, ver));
     }
 
     // Foam Blueprint
@@ -3144,7 +3591,7 @@
       els.openBlueprintFullLink.href = bpUrl || "#";
     }
     if (els.previewBlueprintImg && hasBp) {
-      els.previewBlueprintImg.src = bpUrl;
+      applyMediaUrl(els.previewBlueprintImg, bpUrl);
     }
 
     // BOM Metrics
@@ -3459,7 +3906,7 @@
       );
       if (seq !== state.requestSeq) return;
       setBusy(false);
-      const bundle = done.bundle || done;
+      const bundle = done.bundle || done.project || done;
       renderProject(bundle, { autoFocusStage: "preview_25d" });
       appendStageMockupCard("built", bundle, {
         summary: clearAll ? "Restored original cardstock swatches across all layers." : "Updated your cardstock layer swatches cleanly in place.",
@@ -3481,7 +3928,7 @@
     }
     els.swarmTrailCard.classList.remove("hidden");
     if (files.layer_contact_sheet && els.swarmContactSheetImg && els.swarmContactSheetWrap) {
-      els.swarmContactSheetImg.src = withCacheBust(files.layer_contact_sheet, bundle.version || 1, nonce);
+      applyMediaUrl(els.swarmContactSheetImg, withCacheBust(files.layer_contact_sheet, bundle.version || 1, nonce));
       els.swarmContactSheetWrap.classList.remove("hidden");
     } else if (els.swarmContactSheetWrap) {
       els.swarmContactSheetWrap.classList.add("hidden");
@@ -3653,7 +4100,7 @@
         card.type = "button";
         card.className = `sample-card${state.selectedSampleId === s.id ? " active" : ""}`;
         const img = document.createElement("img");
-        img.src = s.thumb_url;
+        applyMediaUrl(img, s.thumb_url);
         img.alt = s.title;
         const t = document.createElement("div");
         t.className = "sample-card-title";
@@ -3672,7 +4119,7 @@
         chip.type = "button";
         chip.className = "welcome-sample-chip";
         const img = document.createElement("img");
-        img.src = s.thumb_url;
+        applyMediaUrl(img, s.thumb_url);
         img.alt = s.title;
         const lbl = document.createElement("span");
         lbl.textContent = s.title;
@@ -3726,7 +4173,7 @@
       const img = document.createElement("img");
       img.loading = "lazy";
       img.decoding = "async";
-      if (thumbUrl) img.src = withCacheBust(thumbUrl, proj.version || 1);
+      if (thumbUrl) applyMediaUrl(img, withCacheBust(thumbUrl, proj.version || 1));
       img.alt = formatProjectTitle(proj, 32);
       const info = document.createElement("div");
       info.className = "project-card-body project-card-info";
@@ -3920,6 +4367,10 @@
       if (sp.custom_palette && sp.custom_palette.length >= 2) fd.append("custom_palette", JSON.stringify(sp.custom_palette));
       if (sp.palette_locked) fd.append("palette_locked", "true");
       if (sp.palette_finishes) fd.append("palette_finishes", JSON.stringify(normalizePaletteFinishesMap(sp.palette_finishes)));
+      if (sp.style_profile) fd.append("style_profile", sp.style_profile);
+      if (sp.zone_foam_mm != null) fd.append("zone_foam_mm", String(sp.zone_foam_mm));
+      if (sp.font_style) fd.append("font_style", sp.font_style);
+      if (sp.lettering_mode) fd.append("lettering_mode", sp.lettering_mode);
       const apiKey = (els.geminiKeyInput && els.geminiKeyInput.value.trim()) || "";
       if (apiKey) fd.append("api_key", apiKey);
       fd.append("file", state.uploadedFile);
@@ -3928,7 +4379,7 @@
         const done = await streamSseRequest("/api/generate/stream", { method: "POST", body: fd }, { onEvent: handleStreamActivityEvent });
         if (seq !== state.requestSeq) return;
         setBusy(false);
-        const bundle = done.bundle || done;
+        const bundle = done.bundle || done.project || done;
         renderProject(bundle, { autoFocusStage: "preview_25d" });
         appendStageMockupCard("built", bundle, { summary: `Certified **${bundle.qa_score}** (${bundle.layers} layers, ~${bundle.est_cut_min} min).` });
         loadProjects();
@@ -3965,6 +4416,10 @@
         custom_palette: sp.custom_palette,
         palette_locked: Boolean(sp.palette_locked),
         palette_finishes: normalizePaletteFinishesMap(sp.palette_finishes),
+        style_profile: sp.style_profile || "classic",
+        zone_foam_mm: Number(sp.zone_foam_mm || 0.8),
+        font_style: sp.font_style || "auto",
+        lettering_mode: sp.allow_multipiece_applique ? (sp.lettering_mode || "stencil_cutout") : "stencil_cutout",
         swarm_personas: sp.swarm_personas,
         medium_autonomy: sp.medium_autonomy,
         enable_pen_accents: sp.enable_pen_accents,
@@ -3982,7 +4437,7 @@
       );
       if (seq !== state.requestSeq) return;
       setBusy(false);
-      const bundle = done.bundle || done;
+      const bundle = done.bundle || done.project || done;
       renderProject(bundle, { autoFocusStage: "preview_25d" });
       appendStageMockupCard("built", bundle, { summary: `Re-converted on locked source — certified **${bundle.qa_score}**.` });
       loadProjects();
@@ -4034,6 +4489,10 @@
         custom_palette: sp.custom_palette,
         palette_locked: Boolean(sp.palette_locked),
         palette_finishes: normalizePaletteFinishesMap(sp.palette_finishes),
+        style_profile: sp.style_profile || "classic",
+        zone_foam_mm: Number(sp.zone_foam_mm || 0.8),
+        font_style: sp.font_style || "auto",
+        lettering_mode: sp.allow_multipiece_applique ? (sp.lettering_mode || "stencil_cutout") : "stencil_cutout",
         converter_id: sp.converter_id,
         mode: sp.mode,
         adaptation_latitude: sp.adaptation_latitude,
@@ -4058,7 +4517,7 @@
       );
       if (seq !== state.requestSeq) return;
       setBusy(false);
-      const bundle = done.bundle || done;
+      const bundle = done.bundle || done.project || done;
       renderProject(bundle, { autoFocusStage: "preview_25d" });
       const sevCnt = getSevereDefects(bundle).length;
       appendStageMockupCard("built", bundle, {
@@ -4653,6 +5112,7 @@
       [els.frameSelect, "frame_shape"],
       [els.filigreeSelect, "filigree_style"],
       [els.packSelect, "palette"],
+      [els.fontStyleSelect, "font_style"],
       [els.converterSelect, "adaptation_fidelity"],
       [els.enablePenAccentsToggle, "enable_pen_accents"],
       [els.mediumAutonomyToggle, null],
@@ -4687,10 +5147,47 @@
     });
     $$("[data-allow-multipiece]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.draftSpec.allow_multipiece_applique = btn.dataset.allowMultipiece === "true";
-        syncSegmentedGroup("[data-allow-multipiece]", "allowMultipiece", state.draftSpec.allow_multipiece_applique);
+        const mp = btn.dataset.allowMultipiece === "true";
+        state.draftSpec.allow_multipiece_applique = mp;
+        syncSegmentedGroup("[data-allow-multipiece]", "allowMultipiece", mp);
+        if (!mp && state.draftSpec.lettering_mode === "applique_letters") {
+          state.draftSpec.lettering_mode = "stencil_cutout";
+          syncSegmentedGroup("[data-lettering-mode]", "letteringMode", "stencil_cutout");
+        }
+        syncLetteringModeAvailability(mp);
         recomputeDirtyControls("allow_multipiece_applique");
       });
+    });
+    $$("[data-style-profile]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.draftSpec.style_profile = btn.dataset.styleProfile || "classic";
+        syncSegmentedGroup("[data-style-profile]", "styleProfile", state.draftSpec.style_profile);
+        recomputeDirtyControls("style_profile");
+      });
+    });
+    $$("[data-lettering-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.dataset.letteringMode || "stencil_cutout";
+        if (mode === "applique_letters" && !state.draftSpec.allow_multipiece_applique) {
+          showToast("Enable Multi-Piece Appliqué in Sheet Topology to unlock loose cut letters.", "info");
+          return;
+        }
+        state.draftSpec.lettering_mode = mode;
+        syncSegmentedGroup("[data-lettering-mode]", "letteringMode", mode);
+        recomputeDirtyControls("lettering_mode");
+      });
+    });
+    [els.downloadZipBtn, els.downloadSvgLink, els.downloadBlueprintLink, els.openArtifactFullLink, els.openBlueprintFullLink].forEach((linkEl) => {
+      if (linkEl) {
+        linkEl.addEventListener("click", (e) => {
+          if (!IS_MCP_APP_HOST) return;
+          const href = linkEl.getAttribute("href");
+          if (href && href !== "#") {
+            e.preventDefault();
+            triggerMcpDownload(href);
+          }
+        });
+      }
     });
     $$("[data-source-tab]").forEach((tab) => {
       tab.addEventListener("click", () => {
@@ -4783,6 +5280,9 @@
    * ------------------------------------------------------------------ */
 
   function init() {
+    if (IS_MCP_APP_HOST) {
+      initMcpAppBridge().catch(() => {});
+    }
     initThemeSync();
     initTopbarResizeSync();
     ensureExportVmPreflightCard();

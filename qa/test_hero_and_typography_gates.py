@@ -1722,6 +1722,373 @@ def test_17_check_b_rim_contrast_excludes_z0_cutout_self_comparison() -> None:
     print("[PASS] Test 17 Check B z=0 cutout self-comparison fix & true low-contrast fail verified")
 
 
+def test_18_selective_unoccluded_per_layer_symmetry_audit() -> None:
+    """Verify §12.2 unoccluded per-layer SVG symmetry audit: broken petal fails even over backing, occluded intact passes, organic asymmetric passes."""
+    from vendor.py.hero_typography_audit import audit_hero_object_guarantee
+
+    w_mm, h_mm = 100.0, 100.0
+    s_pt = 72.0 / 25.4
+    vw, vh = w_mm * s_pt, h_mm * s_pt
+    AH, AW = 400, 400
+    cx_px, cy_px = 200, 200
+
+    def _make_flower_mask(missing_petal_idx: Optional[int] = None) -> np.ndarray:
+        m = np.zeros((AH, AW), dtype=np.uint8)
+        cv2.circle(m, (cx_px, cy_px), 38, 255, -1)
+        for k in range(8):
+            if missing_petal_idx is not None and k == missing_petal_idx:
+                continue
+            ang = k * (2.0 * np.pi / 8.0)
+            px = int(round(cx_px + 72.0 * np.cos(ang)))
+            py = int(round(cy_px + 72.0 * np.sin(ang)))
+            cv2.ellipse(m, (px, py), (38, 13), float(np.degrees(ang)), 0, 360, 255, -1)
+        return m > 0
+
+    def _mask_to_svg_rects_or_d(mask_b: np.ndarray) -> str:
+        from concepts import layer_stack
+        return layer_stack.mask_to_cubic_d_pt(mask_b, w_mm, h_mm, ppm=4.0, min_neck_mm=0.0)
+
+    ad_flower = _make_flower_mask(None)
+    broken_flower = _make_flower_mask(missing_petal_idx=3)
+    # 18A: 8-petal flower with 1 missing petal on L02 sitting atop solid Gold flower backing L01 (composite overlap!) -> MUST FAIL
+    d_base = f"M 0 0 L {vw:.2f} 0 L {vw:.2f} {vh:.2f} L 0 {vh:.2f} Z"
+    d_gold_back = _mask_to_svg_rects_or_d(ad_flower)
+    d_red_broken = _mask_to_svg_rects_or_d(broken_flower)
+    svg_broken = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w_mm:.2f}mm" height="{h_mm:.2f}mm" viewBox="0 0 {vw:.2f} {vh:.2f}">'
+        f'<g id="L00_Base_Navy" fill="#1B2A4A"><path d="{d_base}"/></g>'
+        f'<g id="L01_Gold_Flower_Back" fill="#E5B44B"><path d="{d_gold_back}"/></g>'
+        f'<g id="L02_Crimson_Poinsettia" fill="#C8232C"><path d="{d_red_broken}"/></g>'
+        "</svg>"
+    )
+    ad_rgb_broken = np.full((AH, AW, 3), (27, 42, 74), dtype=np.uint8)
+    ad_rgb_broken[ad_flower] = (200, 35, 44)
+    plan_flower = {
+        "layer_roles": [
+            {"z_idx": 0, "swatch_hex": "#1B2A4A"},
+            {"z_idx": 1, "swatch_hex": "#E5B44B"},
+            {"z_idx": 2, "swatch_hex": "#C8232C"},
+        ],
+        "focal_heroes": [{"name": "crimson_poinsettia_flower", "target_z_idx": 2, "mask": ad_flower}],
+    }
+    res_broken = audit_hero_object_guarantee(svg_broken, w_mm, h_mm, ad_rgb_broken, plan_flower, mode="shadowbox_framed")
+    assert res_broken["passed"] is False and any(
+        d.get("code") == "SEVERE_BROKEN_MOTIF_SYMMETRY" for d in (res_broken.get("severe_defects") or [])
+    ), f"Missing petal in composite stack escaped SEVERE_BROKEN_MOTIF_SYMMETRY: {res_broken}"
+
+    # 18B: Intact 8-petal flower occluded on bottom-right by higher-Z holly leaf L03 -> MUST PASS
+    holly_m = np.zeros((AH, AW), dtype=np.uint8)
+    cv2.circle(holly_m, (255, 255), 38, 255, -1)
+    holly_b = holly_m > 0
+    d_red_intact = _mask_to_svg_rects_or_d(ad_flower)
+    d_holly = _mask_to_svg_rects_or_d(holly_b)
+    svg_occluded_intact = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w_mm:.2f}mm" height="{h_mm:.2f}mm" viewBox="0 0 {vw:.2f} {vh:.2f}">'
+        f'<g id="L00_Base_Navy" fill="#1B2A4A"><path d="{d_base}"/></g>'
+        f'<g id="L01_Crimson_Poinsettia" fill="#C8232C"><path d="{d_red_intact}"/></g>'
+        f'<g id="L02_Green_Holly" fill="#2E6F40"><path d="{d_holly}"/></g>'
+        "</svg>"
+    )
+    ad_rgb_occ = np.full((AH, AW, 3), (27, 42, 74), dtype=np.uint8)
+    ad_rgb_occ[ad_flower] = (200, 35, 44)
+    ad_rgb_occ[holly_b] = (46, 111, 64)
+    plan_occ = {
+        "layer_roles": [
+            {"z_idx": 0, "swatch_hex": "#1B2A4A"},
+            {"z_idx": 1, "swatch_hex": "#C8232C"},
+            {"z_idx": 2, "swatch_hex": "#2E6F40"},
+        ],
+        "focal_heroes": [
+            {"name": "crimson_poinsettia_flower", "target_z_idx": 1, "mask": ad_flower},
+            {"name": "green_holly_cluster", "target_z_idx": 2, "mask": holly_b},
+        ],
+    }
+    res_occ = audit_hero_object_guarantee(svg_occluded_intact, w_mm, h_mm, ad_rgb_occ, plan_occ, mode="shadowbox_framed")
+    assert res_occ["passed"] is True, f"Intact 8-petal flower with valid holly overlap failed symmetry check: {res_occ}"
+
+    # 18C: Intentionally asymmetric organic howling wolf / pine silhouette -> symmetry_type=='none' & PASS
+    wolf_m = np.zeros((AH, AW), dtype=np.uint8)
+    cv2.ellipse(wolf_m, (190, 230), (65, 42), 0, 0, 360, 255, -1)
+    cv2.circle(wolf_m, (245, 165), 24, 255, -1)
+    cv2.ellipse(wolf_m, (130, 250), (35, 12), -30, 0, 360, 255, -1)
+    wolf_b = wolf_m > 0
+    d_wolf = _mask_to_svg_rects_or_d(wolf_b)
+    svg_wolf = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w_mm:.2f}mm" height="{h_mm:.2f}mm" viewBox="0 0 {vw:.2f} {vh:.2f}">'
+        f'<g id="L00_Base_Moon" fill="#F6F1E3"><path d="{d_base}"/></g>'
+        f'<g id="L01_Navy_Wolf" fill="#1B2A4A"><path d="{d_wolf}"/></g>'
+        "</svg>"
+    )
+    ad_wolf = np.full((AH, AW, 3), (246, 241, 227), dtype=np.uint8)
+    ad_wolf[wolf_b] = (27, 42, 74)
+    plan_wolf = {
+        "layer_roles": [{"z_idx": 0, "swatch_hex": "#F6F1E3"}, {"z_idx": 1, "swatch_hex": "#1B2A4A"}],
+        "focal_heroes": [{"name": "howling_wolf", "target_z_idx": 1, "mask": wolf_b}],
+    }
+    res_wolf = audit_hero_object_guarantee(svg_wolf, w_mm, h_mm, ad_wolf, plan_wolf, mode="shadowbox_framed")
+    assert res_wolf["passed"] is True and res_wolf["heroes"][0]["symmetry_type"] == "none", (
+        f"Asymmetric organic wolf falsely checked for symmetry: {res_wolf}"
+    )
+
+    print("[PASS] Test 18 §12.2 selective unoccluded per-layer SVG symmetry audit verified")
+
+
+def test_19_expressive_fonts_script_bold_and_applique_letters() -> None:
+    """Verify §13 expressive font styles, cursive script_bold word topology, and applique_letters Gate 12 handling."""
+    from vendor.py.hero_typography_audit import audit_typography_punctuation_integrity
+
+    w_mm, h_mm = 140.0, 50.0
+    s_pt = 72.0 / 25.4
+    vw, vh = w_mm * s_pt, h_mm * s_pt
+
+    def _rect(x0: float, y0: float, x1: float, y1: float) -> str:
+        return f"M {x0:.2f} {y0:.2f} L {x1:.2f} {y0:.2f} L {x1:.2f} {y1:.2f} L {x0:.2f} {y1:.2f} Z"
+
+    def _hole_ccw(x0: float, y0: float, x1: float, y1: float) -> str:
+        return f"M {x0:.2f} {y0:.2f} L {x0:.2f} {y1:.2f} L {x1:.2f} {y1:.2f} L {x1:.2f} {y0:.2f} Z"
+
+    # 19A: Cursive mixed-case script_bold + applique_letters ("Merry Joy!") -> 2 connected word strokes + '!' stem + '!' dot = 4 outer CCs + counter holes, PASS!
+    w1_with_rr = (
+        f"{_rect(15 * s_pt, 12 * s_pt, 55 * s_pt, 28 * s_pt)} "
+        f"{_hole_ccw(28 * s_pt, 15 * s_pt, 33 * s_pt, 20 * s_pt)} "
+        f"{_hole_ccw(37 * s_pt, 15 * s_pt, 42 * s_pt, 20 * s_pt)}"
+    )
+    w2 = _rect(62 * s_pt, 12 * s_pt, 95 * s_pt, 28 * s_pt)
+    stem = _rect(100 * s_pt, 12 * s_pt, 104 * s_pt, 24 * s_pt)
+    dot = _rect(100 * s_pt, 25.2 * s_pt, 104 * s_pt, 28 * s_pt)
+    # Include counter hole inside 'O' of JOY
+    w2_with_o = f"{w2} {_hole_ccw(74 * s_pt, 16 * s_pt, 80 * s_pt, 24 * s_pt)}"
+    svg_script = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w_mm:.2f}mm" height="{h_mm:.2f}mm" viewBox="0 0 {vw:.2f} {vh:.2f}">'
+        f'<g id="L00_Base" fill="#1B2A4A"><path d="{_rect(0, 0, vw, vh)}"/></g>'
+        f'<g id="L01_Text_Script" fill="#EFE3C8" fill-rule="evenodd">'
+        f'<path d="{w1_with_rr}"/><path d="{w2_with_o}"/><path d="{stem}"/><path d="{dot}"/></g>'
+        "</svg>"
+    )
+    res_script = audit_typography_punctuation_integrity(
+        "Merry Joy!", [], svg_script, w_mm, h_mm, text_layer_idx=1,
+        banner_uppercase=False, font_style="script_bold", lettering_mode="applique_letters",
+    )
+    assert res_script["passed"] is True and res_script["text_style"] == "loose_letters", (
+        f"Valid cursive script_bold applique_letters failed Gate 12: {res_script}"
+    )
+
+    # All-caps script_bold (banner_uppercase=True) renders per-character glyphs -> 4 cursive blobs MUST fail SEVERE_GLYPH_FUSION, while 9 glyphs PASS!
+    res_script_caps_fused = audit_typography_punctuation_integrity(
+        "MERRY JOY!", [], svg_script, w_mm, h_mm, text_layer_idx=1,
+        banner_uppercase=True, font_style="script_bold", lettering_mode="applique_letters",
+    )
+    assert res_script_caps_fused["passed"] is False and any(
+        d.get("code") == "SEVERE_GLYPH_FUSION" for d in (res_script_caps_fused.get("severe_defects") or [])
+    ), f"Fused all-caps script_bold escaped SEVERE_GLYPH_FUSION: {res_script_caps_fused}"
+
+    caps_glyphs = [
+        _rect(10 * s_pt, 12 * s_pt, 18 * s_pt, 28 * s_pt),  # M
+        _rect(20 * s_pt, 12 * s_pt, 27 * s_pt, 28 * s_pt),  # E
+        f"{_rect(29 * s_pt, 12 * s_pt, 36 * s_pt, 28 * s_pt)} {_hole_ccw(31 * s_pt, 14 * s_pt, 34 * s_pt, 19 * s_pt)}",  # R
+        f"{_rect(38 * s_pt, 12 * s_pt, 45 * s_pt, 28 * s_pt)} {_hole_ccw(40 * s_pt, 14 * s_pt, 43 * s_pt, 19 * s_pt)}",  # R
+        _rect(47 * s_pt, 12 * s_pt, 54 * s_pt, 28 * s_pt),  # Y
+        _rect(60 * s_pt, 12 * s_pt, 67 * s_pt, 28 * s_pt),  # J
+        f"{_rect(69 * s_pt, 12 * s_pt, 77 * s_pt, 28 * s_pt)} {_hole_ccw(71 * s_pt, 15 * s_pt, 75 * s_pt, 24 * s_pt)}",  # O
+        _rect(79 * s_pt, 12 * s_pt, 86 * s_pt, 28 * s_pt),  # Y
+        stem,
+        dot,
+    ]
+    svg_script_caps_ok = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w_mm:.2f}mm" height="{h_mm:.2f}mm" viewBox="0 0 {vw:.2f} {vh:.2f}">'
+        f'<g id="L00_Base" fill="#1B2A4A"><path d="{_rect(0, 0, vw, vh)}"/></g>'
+        f'<g id="L01_Text_Script_Caps" fill="#EFE3C8" fill-rule="evenodd">'
+        + "".join(f'<path d="{g}"/>' for g in caps_glyphs)
+        + "</g></svg>"
+    )
+    res_script_caps_ok = audit_typography_punctuation_integrity(
+        "MERRY JOY!", [], svg_script_caps_ok, w_mm, h_mm, text_layer_idx=1,
+        banner_uppercase=True, font_style="script_bold", lettering_mode="applique_letters",
+    )
+    assert res_script_caps_ok["passed"] is True, f"Valid all-caps script_bold failed Gate 12: {res_script_caps_ok}"
+
+    # Same cursive word group with non-script clean_sans MUST still trigger SEVERE_GLYPH_FUSION (4 vs 9 expected glyphs)
+    res_sans = audit_typography_punctuation_integrity(
+        "Merry Joy!", [], svg_script, w_mm, h_mm, text_layer_idx=1,
+        banner_uppercase=False, font_style="clean_sans", lettering_mode="applique_letters",
+    )
+    assert res_sans["passed"] is False and any(
+        d.get("code") == "SEVERE_GLYPH_FUSION" for d in (res_sans.get("severe_defects") or [])
+    ), f"Fused clean_sans escaped SEVERE_GLYPH_FUSION: {res_sans}"
+
+    # 19B: Real welded shadowbox stencil banners across expressive fonts & glitter finish compile & pass Gate 12
+    with tempfile.TemporaryDirectory() as td:
+        tdp = Path(td)
+        for fi_idx, (f_style, txt_s, fin_mode) in enumerate((
+            ("storybook_display", "HAPPY!", "matte"),
+            ("retro_rounded", "ROAD!", "matte"),
+            ("script_bold", "NOEL!", "matte"),
+            ("classic_serif", "NOEL!", "glitter"),
+        )):
+            masks, cols, bonds = _make_base_stack(127.0, 177.8, ppm=5.0, framed=True)
+            b_res = layer_stack.weld_banner(
+                masks, cols, bonds, 5.0, 127.0, 177.8, txt_s,
+                mode="shadowbox_framed", frame_shape="arch", pad_px=25,
+                font_style=f_style, lettering_mode="stencil_cutout",
+                palette_finishes={"#F6F1E3": fin_mode},
+            )
+            t_idx = int(b_res["text_layer_idx"])
+            lnames = [f"L{k:02d}_Layer" for k in range(len(b_res["masks"]))]
+            lnames[t_idx] = b_res["text_layer_name"]
+            vec_d = [""] * len(b_res["masks"])
+            if b_res.get("letters_d_pt"):
+                vec_d[t_idx] = str(b_res["letters_d_pt"])
+            res_c = cricut_exporter.compile_svg(
+                b_res["masks"], b_res["colors"], lnames, b_res["bondings"], [], 5.0, 127.0, 177.8,
+                tdp / f"r_{fi_idx}.svg", tdp / f"c_{fi_idx}.svg", vector_layer_paths_pt=vec_d,
+                text_layer_indices=[t_idx],
+            )
+            svg_txt = Path(res_c["svg_path"]).read_text(encoding="utf-8")
+            tg = audit_typography_punctuation_integrity(
+                txt_s, b_res["masks"], svg_txt, 127.0, 177.8, text_layer_idx=t_idx,
+                font_style=f_style, lettering_mode="stencil_cutout",
+            )
+            assert tg["passed"] is True, f"Font {f_style} ({fin_mode}) failed Gate 12: {tg}"
+
+    print("[PASS] Test 19 §13 expressive fonts, all-caps/cursive script_bold & glitter plaques verified")
+
+
+def test_20_challenger_12fold_wheel_submotif_rosette_and_wolf_exemption() -> None:
+    """Verify Challenger §12-B/C fixes: 12-spoke wheel dropout, L02 internal bauble rosette dropout & mixed wolf exemption."""
+    from concepts import layer_stack
+    from vendor.py.hero_typography_audit import audit_hero_object_guarantee
+
+    w_mm, h_mm = 100.0, 100.0
+    s_pt = 72.0 / 25.4
+    vw, vh = w_mm * s_pt, h_mm * s_pt
+    AH, AW = 400, 400
+    d_base = f"M 0 0 L {vw:.2f} 0 L {vw:.2f} {vh:.2f} L 0 {vh:.2f} Z"
+
+    def _d(m: np.ndarray) -> str:
+        return layer_stack.mask_to_cubic_d_pt(m, w_mm, h_mm, ppm=4.0, min_neck_mm=0.0)
+
+    # 20A: 12-spoke radial wheel missing 1 outer spoke nub MUST fail SEVERE_BROKEN_MOTIF_SYMMETRY
+    def _wheel_12(missing_idx: Optional[int] = None) -> np.ndarray:
+        m = np.zeros((AH, AW), dtype=np.uint8)
+        cv2.circle(m, (200, 200), 62, 255, -1)
+        for k in range(12):
+            if missing_idx is not None and k == missing_idx:
+                continue
+            ang = k * (2.0 * np.pi / 12.0)
+            px = int(round(200 + 76.0 * np.cos(ang)))
+            py = int(round(200 + 76.0 * np.sin(ang)))
+            cv2.circle(m, (px, py), 10, 255, -1)
+        return m > 0
+
+    ad_wheel = _wheel_12(None)
+    br_wheel = _wheel_12(missing_idx=5)
+    ad_rgb_w = np.full((AH, AW, 3), (27, 42, 74), dtype=np.uint8)
+    ad_rgb_w[ad_wheel] = (229, 180, 75)
+    svg_w = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w_mm:.2f}mm" height="{h_mm:.2f}mm" viewBox="0 0 {vw:.2f} {vh:.2f}">'
+        f'<g id="L00_Base" fill="#1B2A4A"><path d="{d_base}"/></g>'
+        f'<g id="L01_Gold_Wheel" fill="#E5B44B"><path d="{_d(br_wheel)}"/></g>'
+        "</svg>"
+    )
+    res_w = audit_hero_object_guarantee(
+        svg_w, w_mm, h_mm, ad_rgb_w,
+        {"layer_roles": [{"z_idx": 0, "swatch_hex": "#1B2A4A"}, {"z_idx": 1, "swatch_hex": "#E5B44B"}],
+         "focal_heroes": [{"name": "holiday_wheel_medallion", "target_z_idx": 1, "mask": ad_wheel}]},
+        mode="shadowbox_framed",
+    )
+    assert res_w["passed"] is False and any(
+        d.get("code") == "SEVERE_BROKEN_MOTIF_SYMMETRY" for d in (res_w.get("severe_defects") or [])
+    ), f"12-spoke wheel missing 1 nub escaped SEVERE_BROKEN_MOTIF_SYMMETRY: {res_w}"
+
+    # 20B (§12-C): focal_heroes marks ONLY outer Crimson bauble disks (L01), while multi-piece L02 Gold holds
+    # 3 internal radial rosettes and 1 rosette drops a petal -> MUST trigger SEVERE_BROKEN_MOTIF_SYMMETRY on L02!
+    def _rosette(cx: int, cy: int, drop_petal: Optional[int] = None) -> np.ndarray:
+        m = np.zeros((AH, AW), dtype=np.uint8)
+        cv2.circle(m, (cx, cy), 14, 255, -1)
+        for k in range(6):
+            if drop_petal is not None and k == drop_petal:
+                continue
+            ang = k * (2.0 * np.pi / 6.0)
+            px = int(round(cx + 22.0 * np.cos(ang)))
+            py = int(round(cy + 22.0 * np.sin(ang)))
+            cv2.ellipse(m, (px, py), (12, 6), float(np.degrees(ang)), 0, 360, 255, -1)
+        return m > 0
+
+    b_centers = [(90, 200), (200, 200), (310, 200)]
+    bauble_disks = []
+    for bx, by in b_centers:
+        dm = np.zeros((AH, AW), dtype=np.uint8)
+        cv2.circle(dm, (bx, by), 44, 255, -1)
+        bauble_disks.append(dm > 0)
+    ad_rosettes = _rosette(90, 200) | _rosette(200, 200) | _rosette(310, 200)
+    svg_rosettes = _rosette(90, 200) | _rosette(200, 200, drop_petal=2) | _rosette(310, 200)
+    all_disks = bauble_disks[0] | bauble_disks[1] | bauble_disks[2]
+    ad_rgb_b = np.full((AH, AW, 3), (27, 42, 74), dtype=np.uint8)
+    ad_rgb_b[all_disks] = (200, 35, 44)
+    ad_rgb_b[ad_rosettes] = (229, 180, 75)
+    svg_baubles = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w_mm:.2f}mm" height="{h_mm:.2f}mm" viewBox="0 0 {vw:.2f} {vh:.2f}">'
+        f'<g id="L00_Base" fill="#1B2A4A"><path d="{d_base}"/></g>'
+        f'<g id="L01_Crimson_Baubles" fill="#C8232C"><path d="{_d(all_disks)}"/></g>'
+        f'<g id="L02_Gold_Rosettes" fill="#E5B44B"><path d="{_d(svg_rosettes)}"/></g>'
+        "</svg>"
+    )
+    res_b = audit_hero_object_guarantee(
+        svg_baubles, w_mm, h_mm, ad_rgb_b,
+        {"layer_roles": [
+            {"z_idx": 0, "swatch_hex": "#1B2A4A"},
+            {"z_idx": 1, "swatch_hex": "#C8232C"},
+            {"z_idx": 2, "swatch_hex": "#E5B44B"},
+        ],
+         "focal_heroes": [
+            {"name": "left_bauble", "role": "ornament", "target_z_idx": 1, "mask": bauble_disks[0]},
+            {"name": "center_bauble", "role": "ornament", "target_z_idx": 1, "mask": bauble_disks[1]},
+            {"name": "right_bauble", "role": "ornament", "target_z_idx": 1, "mask": bauble_disks[2]},
+        ]},
+        mode="shadowbox_framed",
+    )
+    assert res_b["passed"] is False and any(
+        d.get("code") == "SEVERE_BROKEN_MOTIF_SYMMETRY" and d.get("layer_idx") == 2
+        for d in (res_b.get("severe_defects") or [])
+    ), f"Damaged L02 internal bauble rosette escaped §12-C check: {res_b}"
+
+    # 20C: Mixed hero roles (`rosette` before `standing_wolf`) -> hero_role does NOT leak onto standing_wolf -> wolf passes!
+    wolf_m = np.zeros((AH, AW), dtype=np.uint8)
+    cv2.ellipse(wolf_m, (265, 225), (58, 36), 0, 0, 360, 255, -1)
+    cv2.circle(wolf_m, (315, 165), 22, 255, -1)
+    cv2.ellipse(wolf_m, (205, 240), (30, 10), -25, 0, 360, 255, -1)
+    wolf_b = wolf_m > 0
+    small_ros = _rosette(90, 120)
+    ad_mix = np.full((AH, AW, 3), (246, 241, 227), dtype=np.uint8)
+    ad_mix[small_ros] = (229, 180, 75)
+    ad_mix[wolf_b] = (27, 42, 74)
+    svg_mix = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w_mm:.2f}mm" height="{h_mm:.2f}mm" viewBox="0 0 {vw:.2f} {vh:.2f}">'
+        f'<g id="L00_Moon" fill="#F6F1E3"><path d="{d_base}"/></g>'
+        f'<g id="L01_Gold_Rosette" fill="#E5B44B"><path d="{_d(small_ros)}"/></g>'
+        f'<g id="L02_Standing_Wolf" fill="#1B2A4A"><path d="{_d(wolf_b)}"/></g>'
+        "</svg>"
+    )
+    res_mix = audit_hero_object_guarantee(
+        svg_mix, w_mm, h_mm, ad_mix,
+        {"layer_roles": [
+            {"z_idx": 0, "swatch_hex": "#F6F1E3"},
+            {"z_idx": 1, "swatch_hex": "#E5B44B"},
+            {"z_idx": 2, "swatch_hex": "#1B2A4A"},
+        ],
+         "focal_heroes": [
+            {"name": "top_badge", "role": "rosette", "target_z_idx": 1, "mask": small_ros},
+            {"name": "standing_wolf", "role": "animal_silhouette", "target_z_idx": 2, "mask": wolf_b},
+        ]},
+        mode="shadowbox_framed",
+    )
+    assert res_mix["passed"] is True, f"standing_wolf mixed-role check failed: {res_mix}"
+    wolf_rep = [h for h in res_mix["heroes"] if h["name"] == "standing_wolf"][0]
+    assert wolf_rep["symmetry_type"] == "none"
+
+    print("[PASS] Test 20 Challenger 12-spoke wheel, L02 bauble rosette §12-C & wolf exemption verified")
+
+
 def main() -> None:
     tests = [
         test_1_legacy_broken_svgs_on_disk,
@@ -1741,6 +2108,9 @@ def main() -> None:
         test_15_shadowbox_pinned_tail_frame_rim_and_checks,
         test_16_studio_syncs_decompose_preserves_pinned_tail,
         test_17_check_b_rim_contrast_excludes_z0_cutout_self_comparison,
+        test_18_selective_unoccluded_per_layer_symmetry_audit,
+        test_19_expressive_fonts_script_bold_and_applique_letters,
+        test_20_challenger_12fold_wheel_submotif_rosette_and_wolf_exemption,
     ]
     for fn in tests:
         fn()

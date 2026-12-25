@@ -87,6 +87,22 @@ _GEOM_HERO_RE = re.compile(
     r"\b(bauble|ornament|wreath|ring|circle|star|medallion|badge|balloon|moon|sun|snowflake)s?\b",
     re.IGNORECASE,
 )
+_SYMMETRIC_GEOM_HERO_RE = re.compile(
+    r"\b(flower|blossom|poinsettia|petal|daisy|sunflower|lotus|snowflake|starburst|sunburst|"
+    r"mandala|rosette|medallion|compass|star|pinwheel|kaleidoscope|wheel|wreath|floral|"
+    r"ornament|bauble|heart|clover)s?\b",
+    re.IGNORECASE,
+)
+_ASYMMETRIC_ORGANIC_HERO_RE = re.compile(
+    r"\b(wolf|fox|bear|deer|cat|dog|owl|bird|cardinal|eagle|hummingbird|peacock|whale|fish|"
+    r"koi|turtle|dragon|knight|princess|santa|reindeer|sleigh|angel|snowman|pine|evergreen|"
+    r"oak|maple|tree|forest|mountain|ridge|cliff|rock|hill|cloud|wave|ocean|sea|river|lake|"
+    r"castle|turret|tower|house|cabin|cottage|lighthouse|bridge|ship|boat|sailboat|camper|"
+    r"van|train|rocket|balloon|palm|landscape|silhouette|fire|flame|log|logs|stocking|lantern)s?\b",
+    re.IGNORECASE,
+)
+HERO_MIN_MOTIF_SYMMETRY_IOU = 0.70
+HERO_ADAPTED_SYMMETRY_IOU = 0.80
 _OPEN_FRAME_HERO_RE = re.compile(
     r"(?<![a-z0-9])("
     r"arch_?surround|arch_?frame|window_?frame|door_?frame|archway|"
@@ -841,6 +857,94 @@ def _resolve_text_layer_style(
     return "loose_letters"
 
 
+def _expected_script_word_group_count(rendered_text: str) -> int:
+    """Count minimum connected outer pieces/apertures expected for cursive script_bold text."""
+    clean = " ".join(str(rendered_text or "").strip().split())
+    if not clean:
+        return 0
+    total = 0
+    for token in clean.split(" "):
+        if not token:
+            continue
+        in_word = False
+        for ch in token:
+            if ch.isalnum():
+                if not in_word:
+                    total += 1
+                    in_word = True
+                if ch in ("i", "j"):
+                    total += 1
+            else:
+                in_word = False
+                if ch in ("!", "?"):
+                    total += 2
+                elif ch in (":", ";"):
+                    total += 2
+                else:
+                    total += 1
+    return max(1, total)
+
+
+def _verify_script_ij_tittles(
+    glyph_polys: Sequence[Polygon],
+    rendered_text: str,
+    *,
+    min_dot_area_mm2: float,
+    min_dot_diam_mm: float,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Verify lowercase i/j tittle dots sit above cursive word polygons when letters are joined."""
+    ij_chars = [
+        {"char_idx": idx, "char": ch, "relation": "above"}
+        for idx, ch in enumerate(ch for ch in rendered_text if not ch.isspace())
+        if ch in ("i", "j")
+    ]
+    if not ij_chars:
+        return [], []
+    meta = []
+    for p in glyph_polys:
+        x0, y0, x1, y1 = p.bounds
+        meta.append({
+            "x0": float(x0),
+            "y0": float(y0),
+            "x1": float(x1),
+            "y1": float(y1),
+            "cx": 0.5 * float(x0 + x1),
+            "cy": 0.5 * float(y0 + y1),
+            "area": float(p.area),
+            "ins_diam": _inscribed_diameter_mm(p),
+        })
+    lines = _cluster_polygons_into_text_lines(glyph_polys)
+    used_dots: set[int] = set()
+    matched: List[Dict[str, Any]] = []
+    missing: List[Dict[str, Any]] = []
+    for dp in ij_chars:
+        found_idx: Optional[int] = None
+        for ln in lines:
+            for d_i in ln:
+                if d_i in used_dots:
+                    continue
+                md = meta[d_i]
+                if md["area"] < float(min_dot_area_mm2) or md["ins_diam"] < float(min_dot_diam_mm):
+                    continue
+                for w_i in ln:
+                    if w_i == d_i:
+                        continue
+                    mw = meta[w_i]
+                    if mw["area"] >= md["area"] * 1.45 and (mw["x0"] - 1.5) <= md["cx"] <= (mw["x1"] + 1.5) and md["cy"] < mw["cy"]:
+                        found_idx = d_i
+                        break
+                if found_idx is not None:
+                    break
+            if found_idx is not None:
+                break
+        if found_idx is not None:
+            used_dots.add(found_idx)
+            matched.append({**dp, "dot_area_mm2": round(meta[found_idx]["area"], 3)})
+        else:
+            missing.append(dict(dp))
+    return matched, missing
+
+
 def audit_typography_punctuation_integrity(
     custom_text: str,
     masks: List[np.ndarray],
@@ -852,16 +956,32 @@ def audit_typography_punctuation_integrity(
     expected_mask_outer_cc: Optional[int] = None,
     expected_mask_holes: Optional[int] = None,
     text_style: Optional[str] = None,
+    font_style: str = "auto",
+    lettering_mode: str = "stencil_cutout",
 ) -> Dict[str, Any]:
-    """Audit banner/greeting typography (both single-piece stencil-window plaques and legacy loose letters)."""
+    """Audit banner/greeting typography (stencil-window plaques, expressive fonts, script_bold, and applique_letters)."""
     clean_text = " ".join((custom_text or "").strip().split())
     if not clean_text:
         return {"applicable": False, "passed": True, "severe_defects": []}
 
+    norm_font_style = str(font_style or "auto").strip().lower() or "auto"
+    norm_lettering_mode = str(lettering_mode or "stencil_cutout").strip().lower() or "stencil_cutout"
+    is_script_bold = norm_font_style == "script_bold"
     rendered_text = clean_text.upper() if banner_uppercase else clean_text
     spec = expected_text_component_spec(rendered_text)
     expected_outer_cc = int(spec["expected_outer_cc"])
     expected_counter_holes = int(spec["expected_counter_holes"])
+    is_cursive_script = bool(
+        is_script_bold
+        and not banner_uppercase
+        and rendered_text != rendered_text.upper()
+        and any(ch.islower() for ch in rendered_text)
+    )
+    eff_expected_outer = (
+        _expected_script_word_group_count(rendered_text)
+        if is_cursive_script
+        else expected_outer_cc
+    )
     dot_pairs = list(spec["dot_pairs"])
 
     parsed_layers = parse_svg_cut_layers_to_polygons(svg_text)
@@ -898,7 +1018,10 @@ def audit_typography_punctuation_integrity(
     svg_layer = parsed_layers[t_idx]
     svg_outer_cc = int(svg_layer["outer_count"])
     svg_real_holes = int(svg_layer["hole_count"])
-    resolved_style = _resolve_text_layer_style(svg_layer, explicit_style=text_style)
+    eff_explicit_style = text_style
+    if eff_explicit_style is None and norm_lettering_mode == "applique_letters":
+        eff_explicit_style = "loose_letters"
+    resolved_style = _resolve_text_layer_style(svg_layer, explicit_style=eff_explicit_style)
 
     mask_outer_cc: Optional[int] = None
     mask_real_holes: Optional[int] = None
@@ -954,13 +1077,23 @@ def audit_typography_punctuation_integrity(
             )
 
         # 2. Explicit punctuation dot / tittle aperture spatial pairing on interior hole_polys
+        check_dot_pairs = [dp for dp in dot_pairs if str(dp.get("char")) not in ("i", "j")] if is_cursive_script else dot_pairs
         matched_dots, missing_dots = _verify_punctuation_dot_pairs(
             svg_layer["hole_polys"],
-            dot_pairs,
+            check_dot_pairs,
             min_dot_area_mm2=STENCIL_MIN_DOT_APERTURE_AREA_MM2,
             min_dot_diam_mm=STENCIL_MIN_DOT_APERTURE_DIAM_MM,
             min_gap_mm=STENCIL_MIN_WEB_GAP_MM,
         )
+        if is_cursive_script:
+            m_ij, miss_ij = _verify_script_ij_tittles(
+                svg_layer["hole_polys"],
+                rendered_text,
+                min_dot_area_mm2=STENCIL_MIN_DOT_APERTURE_AREA_MM2,
+                min_dot_diam_mm=STENCIL_MIN_DOT_APERTURE_DIAM_MM,
+            )
+            matched_dots.extend(m_ij)
+            missing_dots.extend(miss_ij)
         for md in missing_dots:
             ch = md["char"]
             rel = md["relation"]
@@ -981,11 +1114,11 @@ def audit_typography_punctuation_integrity(
                 )
             )
 
-        # 3. Stencil aperture count parity (every letter & punctuation dot must be a distinct interior cutout)
-        svg_short_expected = svg_real_holes < expected_outer_cc
+        # 3. Stencil aperture count parity (every letter/script-word & punctuation dot must be a distinct interior cutout)
+        svg_short_expected = svg_real_holes < eff_expected_outer
         svg_short_mask = (mask_real_holes is not None) and (svg_real_holes < mask_real_holes)
         if svg_short_expected or svg_short_mask:
-            req_ap = max(expected_outer_cc, mask_real_holes or 0)
+            req_ap = max(eff_expected_outer, mask_real_holes or 0)
             code = "SEVERE_MISSING_GLYPH_COMPONENT" if missing_dots else "SEVERE_GLYPH_FUSION"
             defects.append(
                 SevereDefect(
@@ -997,13 +1130,13 @@ def audit_typography_punctuation_integrity(
                     threshold=float(req_ap),
                     message=(
                         f"Stencil text plaque on layer {t_idx} ({svg_layer['layer_id']}) has "
-                        f"{svg_real_holes}/{expected_outer_cc} glyph cutout apertures for '{clean_text}'"
+                        f"{svg_real_holes}/{eff_expected_outer} glyph cutout apertures for '{clean_text}'"
                         + (f" (mask had {mask_real_holes})" if mask_real_holes is not None else "")
                         + "."
                     ),
                 )
             )
-        if mask_real_holes is not None and mask_real_holes < expected_outer_cc:
+        if mask_real_holes is not None and mask_real_holes < eff_expected_outer:
             code = "SEVERE_MISSING_GLYPH_COMPONENT" if dot_pairs else "SEVERE_GLYPH_FUSION"
             defects.append(
                 SevereDefect(
@@ -1012,9 +1145,9 @@ def audit_typography_punctuation_integrity(
                     target=f"{clean_text} (mask)",
                     layer_idx=t_idx,
                     measured=float(mask_real_holes),
-                    threshold=float(expected_outer_cc),
+                    threshold=float(eff_expected_outer),
                     message=(
-                        f"Raster stencil plaque mask on layer {t_idx} has {mask_real_holes}/{expected_outer_cc} "
+                        f"Raster stencil plaque mask on layer {t_idx} has {mask_real_holes}/{eff_expected_outer} "
                         f"glyph cutout apertures for '{clean_text}'."
                     ),
                 )
@@ -1047,9 +1180,11 @@ def audit_typography_punctuation_integrity(
             "applicable": True,
             "passed": len(defects) == 0,
             "text_style": resolved_style,
+            "font_style": norm_font_style,
+            "lettering_mode": norm_lettering_mode,
             "text_layer_idx": t_idx,
             "text_layer_id": svg_layer["layer_id"],
-            "expected_outer_cc": expected_outer_cc,
+            "expected_outer_cc": eff_expected_outer,
             "expected_counter_holes": expected_counter_holes,
             "mask_outer_cc": mask_outer_cc,
             "svg_outer_cc": svg_outer_cc,
@@ -1061,9 +1196,19 @@ def audit_typography_punctuation_integrity(
             "severe_defects": [d.to_dict() for d in defects],
         }
 
-    # --- Legacy Loose-Letters Plaque Mode ---
+    # --- Loose-Letters / Applique-Letters Plaque Mode ---
     # Check 4: Explicit punctuation dot / tittle spatial pairing
-    matched_dots, missing_dots = _verify_punctuation_dot_pairs(svg_layer["outer_polys"], dot_pairs)
+    check_dot_pairs = [dp for dp in dot_pairs if str(dp.get("char")) not in ("i", "j")] if is_cursive_script else dot_pairs
+    matched_dots, missing_dots = _verify_punctuation_dot_pairs(svg_layer["outer_polys"], check_dot_pairs)
+    if is_cursive_script:
+        m_ij, miss_ij = _verify_script_ij_tittles(
+            svg_layer["outer_polys"],
+            rendered_text,
+            min_dot_area_mm2=PUNCTUATION_MIN_DOT_AREA_MM2,
+            min_dot_diam_mm=_MIN_DOT_INSCRIBED_DIAM_MM,
+        )
+        matched_dots.extend(m_ij)
+        missing_dots.extend(miss_ij)
     for md in missing_dots:
         ch = md["char"]
         rel = md["relation"]
@@ -1083,11 +1228,11 @@ def audit_typography_punctuation_integrity(
             )
         )
 
-    # Check 1: Compiled SVG outer glyph component count
-    svg_short_expected = svg_outer_cc < expected_outer_cc
+    # Check 1: Compiled SVG outer glyph/word component count
+    svg_short_expected = svg_outer_cc < eff_expected_outer
     svg_short_mask = (mask_outer_cc is not None) and (svg_outer_cc < mask_outer_cc)
     if svg_short_expected or svg_short_mask:
-        req_cc = max(expected_outer_cc, mask_outer_cc or 0)
+        req_cc = max(eff_expected_outer, mask_outer_cc or 0)
         code = "SEVERE_MISSING_GLYPH_COMPONENT" if missing_dots else "SEVERE_GLYPH_FUSION"
         defects.append(
             SevereDefect(
@@ -1098,7 +1243,7 @@ def audit_typography_punctuation_integrity(
                 measured=float(svg_outer_cc),
                 threshold=float(req_cc),
                 message=(
-                    f"SVG text layer {t_idx} ({svg_layer['layer_id']}) has {svg_outer_cc}/{expected_outer_cc} "
+                    f"SVG text layer {t_idx} ({svg_layer['layer_id']}) has {svg_outer_cc}/{eff_expected_outer} "
                     f"outer glyph components for '{clean_text}'"
                     + (f" (mask had {mask_outer_cc})" if mask_outer_cc is not None else "")
                     + "."
@@ -1106,8 +1251,8 @@ def audit_typography_punctuation_integrity(
             )
         )
 
-    # Check 2: Pre-export mask outer glyph component count
-    if mask_outer_cc is not None and mask_outer_cc < expected_outer_cc:
+    # Check 2: Pre-export mask outer glyph/word component count
+    if mask_outer_cc is not None and mask_outer_cc < eff_expected_outer:
         code = "SEVERE_MISSING_GLYPH_COMPONENT" if dot_pairs else "SEVERE_GLYPH_FUSION"
         defects.append(
             SevereDefect(
@@ -1116,9 +1261,9 @@ def audit_typography_punctuation_integrity(
                 target=f"{clean_text} (mask)",
                 layer_idx=t_idx,
                 measured=float(mask_outer_cc),
-                threshold=float(expected_outer_cc),
+                threshold=float(eff_expected_outer),
                 message=(
-                    f"Raster text mask on layer {t_idx} has {mask_outer_cc}/{expected_outer_cc} "
+                    f"Raster text mask on layer {t_idx} has {mask_outer_cc}/{eff_expected_outer} "
                     f"outer glyph components for '{clean_text}'."
                 ),
             )
@@ -1150,9 +1295,11 @@ def audit_typography_punctuation_integrity(
         "applicable": True,
         "passed": len(defects) == 0,
         "text_style": resolved_style,
+        "font_style": norm_font_style,
+        "lettering_mode": norm_lettering_mode,
         "text_layer_idx": t_idx,
         "text_layer_id": svg_layer["layer_id"],
-        "expected_outer_cc": expected_outer_cc,
+        "expected_outer_cc": eff_expected_outer,
         "expected_counter_holes": expected_counter_holes,
         "mask_outer_cc": mask_outer_cc,
         "svg_outer_cc": svg_outer_cc,
@@ -1966,6 +2113,199 @@ def _audit_planned_swatch_survival(
     return defects
 
 
+def _flip_lr_around_cx(mask_bool: np.ndarray, cx: float) -> np.ndarray:
+    """Reflect boolean mask horizontally across exact vertical line x = cx."""
+    h, w = mask_bool.shape[:2]
+    m_aff = np.array([[-1.0, 0.0, 2.0 * float(cx)], [0.0, 1.0, 0.0]], dtype=np.float32)
+    warped = cv2.warpAffine(
+        mask_bool.astype(np.uint8),
+        m_aff,
+        (w, h),
+        flags=cv2.INTER_NEAREST,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    )
+    return warped > 0
+
+
+def _rotate_around_pt(mask_bool: np.ndarray, cx: float, cy: float, angle_deg: float) -> np.ndarray:
+    """Rotate boolean mask around exact (cx, cy) by angle_deg."""
+    h, w = mask_bool.shape[:2]
+    m_rot = cv2.getRotationMatrix2D((float(cx), float(cy)), float(angle_deg), 1.0)
+    warped = cv2.warpAffine(
+        mask_bool.astype(np.uint8),
+        m_rot,
+        (w, h),
+        flags=cv2.INTER_NEAREST,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    )
+    return warped > 0
+
+
+def _classify_motif_symmetry(
+    name: str,
+    role: str,
+    adapted_mask: np.ndarray,
+) -> Tuple[str, Optional[float], float, Optional[Tuple[float, float]]]:
+    """Classify motif symmetry ('none', 'bilateral', 'rotational') using semantics + raw adapted symmetry IoU >= 0.80."""
+    m = np.asarray(adapted_mask, dtype=bool)
+    ys, xs = np.where(m)
+    if len(ys) < 32:
+        return "none", None, 0.0, None
+    cx = float(xs.mean())
+    cy = float(ys.mean())
+    label_txt = re.sub(r"[_\-]+", " ", f"{name or ''} {role or ''}")
+    is_geom_kw = bool(_SYMMETRIC_GEOM_HERO_RE.search(label_txt))
+    is_org_kw = bool(_ASYMMETRIC_ORGANIC_HERO_RE.search(label_txt))
+    if is_org_kw and not is_geom_kw:
+        return "none", None, 0.0, (cx, cy)
+    if not is_geom_kw:
+        return "none", None, 0.0, (cx, cy)
+
+    flipped = _flip_lr_around_cx(m, cx)
+    bil_iou = float((m & flipped).sum()) / float(max(1, (m | flipped).sum()))
+    rot_scores: List[Tuple[float, float]] = []
+    best_rot_angle: Optional[float] = None
+    best_rot_iou = 0.0
+    for ang in (30.0, 45.0, 60.0, 72.0, 90.0, 120.0):
+        rot_m = _rotate_around_pt(m, cx, cy, ang)
+        r_iou = float((m & rot_m).sum()) / float(max(1, (m | rot_m).sum()))
+        rot_scores.append((ang, r_iou))
+        if r_iou > best_rot_iou:
+            best_rot_iou = r_iou
+            best_rot_angle = ang
+
+    if best_rot_iou >= HERO_ADAPTED_SYMMETRY_IOU:
+        # Prefer the finest valid rotational fold so 12-fold/8-fold motifs don't resolve to 90 deg due to pixel rounding
+        for ang, r_iou in rot_scores:
+            if r_iou >= max(HERO_ADAPTED_SYMMETRY_IOU, best_rot_iou - 0.12, 0.85):
+                best_rot_angle = ang
+                best_rot_iou = r_iou
+                break
+        return "rotational", best_rot_angle, best_rot_iou, (cx, cy)
+    if bil_iou >= HERO_ADAPTED_SYMMETRY_IOU:
+        return "bilateral", 0.0, bil_iou, (cx, cy)
+    return "none", None, max(best_rot_iou, bil_iou), (cx, cy)
+
+
+def _measure_rotational_dn_mask(adapted_mask: np.ndarray) -> Tuple[Optional[float], float, Optional[Tuple[float, float]]]:
+    """Measure finest local rotational Dn symmetry on an adapted sub-component (ignoring semantic keywords)."""
+    m = np.asarray(adapted_mask, dtype=bool)
+    ys, xs = np.where(m)
+    if len(ys) < 48:
+        return None, 0.0, None
+    cx = float(xs.mean())
+    cy = float(ys.mean())
+    rot_scores: List[Tuple[float, float]] = []
+    best_ang: Optional[float] = None
+    best_iou = 0.0
+    for ang in (30.0, 45.0, 60.0, 72.0, 90.0):
+        rot_m = _rotate_around_pt(m, cx, cy, ang)
+        r_iou = float((m & rot_m).sum()) / float(max(1, (m | rot_m).sum()))
+        rot_scores.append((ang, r_iou))
+        if r_iou > best_iou:
+            best_iou = r_iou
+            best_ang = ang
+    if best_iou < 0.78:
+        return None, best_iou, (cx, cy)
+    for ang, r_iou in rot_scores:
+        if r_iou >= max(0.78, best_iou - 0.12, 0.84):
+            return ang, r_iou, (cx, cy)
+    return best_ang, best_iou, (cx, cy)
+
+
+def _evaluate_unoccluded_layer_symmetry(
+    layer_mask: np.ndarray,
+    adapted_mask: np.ndarray,
+    sym_type: str,
+    rot_angle: Optional[float],
+    cx: float,
+    cy: float,
+    occ_mask: np.ndarray,
+    ppm: float,
+) -> Optional[float]:
+    """Evaluate unoccluded per-layer SVG symmetry around local centroid/polar axis (returns effective symmetry IoU or None if occluded)."""
+    if sym_type not in ("bilateral", "rotational"):
+        return None
+    ad_area = int(adapted_mask.sum())
+    if ad_area < 32:
+        return None
+    k_roi_sz = max(5, int(round(4.0 * ppm)) | 1)
+    kern_roi = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_roi_sz, k_roi_sz))
+    hero_roi = cv2.dilate(adapted_mask.astype(np.uint8), kern_roi) > 0
+    layer_local = np.asarray(layer_mask, dtype=bool) & hero_roi
+    if int(layer_local.sum()) < max(24, int(round(0.20 * float(ad_area)))):
+        return None
+
+    occ = np.asarray(occ_mask, dtype=bool)
+    if sym_type == "rotational" and rot_angle is not None and rot_angle > 0.0:
+        ang = float(rot_angle)
+        valid_rot = (~occ) & _rotate_around_pt(~occ, cx, cy, ang) & hero_roi
+        if int((valid_rot & adapted_mask).sum()) < max(24, int(round(0.35 * float(ad_area)))):
+            return None
+        rot_l = _rotate_around_pt(layer_local, cx, cy, ang)
+        a = layer_local & valid_rot
+        b = rot_l & valid_rot
+        if int((a | b).sum()) < 24:
+            return None
+        eff_iou = float((a & b).sum()) / float(max(1, (a | b).sum()))
+
+        # Polar-axis wedge check across mid + outer annuli & half-wedge phase offsets
+        # catches single missing petal/spoke/nub on 4..12-fold radial motifs
+        n_sec = max(3, int(round(360.0 / ang)))
+        ys_a, xs_a = np.where(adapted_mask)
+        dy_a = ys_a.astype(np.float32) - float(cy)
+        dx_a = xs_a.astype(np.float32) - float(cx)
+        r_a = np.sqrt(dx_a * dx_a + dy_a * dy_a)
+        r_max_a = float(np.percentile(r_a, 98)) if len(r_a) > 0 else 0.0
+        ys_l, xs_l = np.where(layer_local & (~occ))
+        dy_l = ys_l.astype(np.float32) - float(cy)
+        dx_l = xs_l.astype(np.float32) - float(cx)
+        r_l = np.sqrt(dx_l * dx_l + dy_l * dy_l)
+        wedge_deg = 360.0 / float(n_sec)
+        for r_frac in (0.55, 0.76, 0.86):
+            r_core = r_frac * r_max_a
+            outer_ad = r_a >= r_core
+            outer_l = r_l >= r_core
+            if int(outer_ad.sum()) < 24 or int(outer_l.sum()) < 12:
+                continue
+            ang_a_base = (np.degrees(np.arctan2(dy_a[outer_ad], dx_a[outer_ad])) + 360.0) % 360.0
+            ang_l_base = (np.degrees(np.arctan2(dy_l[outer_l], dx_l[outer_l])) + 360.0) % 360.0
+            occ_outer = occ[ys_a[outer_ad], xs_a[outer_ad]]
+            for phase_deg in (0.0, 0.5 * wedge_deg):
+                sec_a = np.floor((ang_a_base + phase_deg) / wedge_deg).astype(np.int32) % n_sec
+                ad_counts = [int((sec_a == s).sum()) for s in range(n_sec)]
+                unocc_secs = [
+                    s for s in range(n_sec)
+                    if ad_counts[s] > 0 and (float((occ_outer & (sec_a == s)).sum()) / float(ad_counts[s])) < 0.15
+                ]
+                if len(unocc_secs) < 3:
+                    continue
+                ad_med = float(np.median([ad_counts[s] for s in unocc_secs]))
+                ad_min_ratio = float(min(ad_counts[s] for s in unocc_secs)) / max(1.0, ad_med)
+                if ad_min_ratio < 0.70:
+                    continue
+                sec_l = np.floor((ang_l_base + phase_deg) / wedge_deg).astype(np.int32) % n_sec
+                svg_counts = {s: int((sec_l == s).sum()) for s in unocc_secs}
+                svg_med = float(np.median(list(svg_counts.values())))
+                if svg_med >= 4.0:
+                    sec_ratio = float(min(svg_counts.values())) / svg_med
+                    if sec_ratio < 0.55:
+                        eff_iou = min(eff_iou, sec_ratio)
+        return eff_iou
+
+    valid_bil = (~occ) & _flip_lr_around_cx(~occ, cx) & hero_roi
+    if int((valid_bil & adapted_mask).sum()) < max(24, int(round(0.35 * float(ad_area)))):
+        return None
+    flip_l = _flip_lr_around_cx(layer_local, cx)
+    a = layer_local & valid_bil
+    b = flip_l & valid_bil
+    if int((a | b).sum()) < 24:
+        return None
+    return float((a & b).sum()) / float(max(1, (a | b).sum()))
+
+
 def audit_hero_object_guarantee(
     svg_text: str,
     w_mm: float,
@@ -2085,8 +2425,9 @@ def audit_hero_object_guarantee(
     n_interior_layers = max(1, len(svg_masks) - len(frame_set) - len(banner_set))
 
     # Pre-build intended masks for every hero so collar contrast can exclude neighboring heroes
-    hero_entries: List[Tuple[Dict[str, Any], np.ndarray, bool, bool, Optional[int]]] = []
+    hero_entries: List[Tuple[Dict[str, Any], np.ndarray, bool, bool, Optional[int], str]] = []
     all_heroes_union = np.zeros((h, w), dtype=bool)
+    organic_exempt_union = np.zeros((h, w), dtype=bool)
     for hr, (s_xy, s_yx) in zip(merged_heroes, per_hero_orient_scores):
         name = str(hr.get("name") or "focal_hero")
         hero_role = str(hr.get("role") or "")
@@ -2124,7 +2465,10 @@ def audit_hero_object_guarantee(
                 n_interior_layers,
             )
         if int(m_int.sum()) >= 24:
-            hero_entries.append((hr, m_int, is_plural, is_open_frame, open_fg_thresh))
+            lbl_txt = re.sub(r"[_\-]+", " ", f"{name} {hero_role}")
+            if _ASYMMETRIC_ORGANIC_HERO_RE.search(lbl_txt) and not _SYMMETRIC_GEOM_HERO_RE.search(lbl_txt):
+                organic_exempt_union |= m_int
+            hero_entries.append((hr, m_int, is_plural, is_open_frame, open_fg_thresh, hero_role))
             all_heroes_union |= m_int
 
     int_svg_indices = [z for z in range(len(svg_masks)) if z not in frame_set and z not in banner_set]
@@ -2154,7 +2498,7 @@ def audit_hero_object_guarantee(
         ad_de_full = np.take_along_axis(dists_full, min_i_full[:, :, None], axis=2)[:, :, 0]
 
     per_hero_reports: List[Dict[str, Any]] = []
-    for idx_h, (hr, m_int, is_plural, is_open_frame, open_fg_thresh) in enumerate(hero_entries):
+    for idx_h, (hr, m_int, is_plural, is_open_frame, open_fg_thresh, hero_role) in enumerate(hero_entries):
         name = str(hr.get("name") or "focal_hero")
         intended_px_raw = int(m_int.sum())
         if float(intended_px_raw) / (ppm * ppm) < 10.0:
@@ -2197,7 +2541,7 @@ def audit_hero_object_guarantee(
             # (b) Declared lower-z sibling hero nested inside an encompassing bbox_1000 hero
             if hr.get("mask") is None and tz_int >= 2:
                 cand_low = np.zeros((h, w), dtype=bool)
-                for idx_o, (hr_o, m_o, _, _, _) in enumerate(hero_entries):
+                for idx_o, (hr_o, m_o, _, _, _, _) in enumerate(hero_entries):
                     if idx_o == idx_h or hr_o.get("target_z_idx") is None:
                         continue
                     otz = int(hr_o["target_z_idx"])
@@ -2508,7 +2852,7 @@ def audit_hero_object_guarantee(
                 m_fin = m_fin & (~ext_higher)
         if (is_open_frame or hr.get("mask") is not None) and m_fin.any():
             sibling_disjoint = np.zeros((h, w), dtype=bool)
-            for idx_o, (hr_o, m_o, _, _, _) in enumerate(hero_entries):
+            for idx_o, (hr_o, m_o, _, _, _, _) in enumerate(hero_entries):
                 if idx_o == idx_h:
                     continue
                 if (not is_open_frame) and (hr_o.get("mask") is None or hr_o.get("target_z_idx") == hr.get("target_z_idx")):
@@ -2686,6 +3030,138 @@ def audit_hero_object_guarantee(
                 )
             )
 
+        # Check F: Selective unoccluded per-layer SVG symmetry audit (never uses composite m_fin)
+        sym_type, sym_angle, ad_sym_iou, sym_center = _classify_motif_symmetry(name, hero_role, m_eval)
+        svg_sym_min_iou: Optional[float] = None
+        sym_fail_layer_idx: Optional[int] = None
+        is_organic_hero = bool(
+            _ASYMMETRIC_ORGANIC_HERO_RE.search(re.sub(r"[_\-]+", " ", f"{name} {hero_role}"))
+            and not _SYMMETRIC_GEOM_HERO_RE.search(re.sub(r"[_\-]+", " ", f"{name} {hero_role}"))
+        )
+        if sym_type in ("bilateral", "rotational") and sym_center is not None and not is_open_frame:
+            sym_occ = frame_bezel_mask | banner_mask | fg_occ_m
+            int_canvas_px = max(1, int(((~frame_bezel_mask) & (~banner_mask)).sum()))
+            k_hroi_sz = max(5, int(round(4.0 * ppm)) | 1)
+            hero_roi_sym = cv2.dilate(m_eval.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_hroi_sz, k_hroi_sz))) > 0
+            for z_sym, m_sym_u8 in enumerate(svg_masks):
+                if z_sym in frame_set or z_sym in banner_set or z_sym <= local_bg_z:
+                    continue
+                m_sym = m_sym_u8 > 0
+                ov_px = int((m_sym & m_eval).sum())
+                if ov_px < max(24, int(round(0.20 * float(intended_px)))):
+                    continue
+                if int(m_sym.sum()) >= int(round(0.75 * float(int_canvas_px))):
+                    continue
+                ext_px = int((m_sym & (~hero_roi_sym) & (~frame_bezel_mask) & (~banner_mask)).sum())
+                in_roi_px = max(1, int((m_sym & hero_roi_sym).sum()))
+                if float(ext_px) > 0.65 * float(in_roi_px):
+                    continue
+                l_sym_iou = _evaluate_unoccluded_layer_symmetry(
+                    (m_sym | faithful_cutout_m) if faithful_cutout_m.any() else m_sym,
+                    m_eval,
+                    sym_type,
+                    sym_angle,
+                    sym_center[0],
+                    sym_center[1],
+                    sym_occ,
+                    ppm,
+                )
+                if l_sym_iou is not None and (svg_sym_min_iou is None or l_sym_iou < svg_sym_min_iou):
+                    svg_sym_min_iou = float(l_sym_iou)
+                    if l_sym_iou < HERO_MIN_MOTIF_SYMMETRY_IOU:
+                        sym_fail_layer_idx = int(z_sym)
+            if svg_sym_min_iou is not None and svg_sym_min_iou < HERO_MIN_MOTIF_SYMMETRY_IOU:
+                hero_defects.append(
+                    SevereDefect(
+                        code="SEVERE_BROKEN_MOTIF_SYMMETRY",
+                        category="symmetry",
+                        target=name,
+                        layer_idx=sym_fail_layer_idx,
+                        measured=round(svg_sym_min_iou, 3),
+                        threshold=HERO_MIN_MOTIF_SYMMETRY_IOU,
+                        message=(
+                            f"Symmetric {sym_type} motif '{name}' broke symmetry on SVG layer L{int(sym_fail_layer_idx or 0):02d}: "
+                            f"unoccluded symmetry IoU={svg_sym_min_iou:.2f} (< {HERO_MIN_MOTIF_SYMMETRY_IOU:.2f}; "
+                            f"adapted IoU={ad_sym_iou:.2f})."
+                        ),
+                    )
+                )
+
+        # Bug §12-C: Disconnected internal radial sub-motifs on higher L02+ layers inside non-organic heroes
+        if (not is_organic_hero) and (not is_open_frame) and aligned_adapted_lab is not None:
+            k_sub_roi_sz = max(5, int(round(4.0 * ppm)) | 1)
+            kern_sub_roi = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_sub_roi_sz, k_sub_roi_sz))
+            int_canvas_sub = max(1, int(((~frame_bezel_mask) & (~banner_mask)).sum()))
+            for z_sub in range(2, len(svg_masks)):
+                if z_sub in frame_set or z_sub in banner_set or z_sub <= local_bg_z:
+                    continue
+                m_sub_layer = (svg_masks[z_sub] > 0) & (~frame_bezel_mask) & (~banner_mask)
+                if not (m_sub_layer & m_eval).any():
+                    continue
+                if int(m_sub_layer.sum()) >= int(round(0.55 * float(int_canvas_sub))):
+                    continue
+                higher_occ_sub = frame_bezel_mask | banner_mask
+                for z_hi in range(z_sub + 1, len(svg_masks)):
+                    if z_hi not in frame_set and z_hi not in banner_set:
+                        higher_occ_sub = higher_occ_sub | (svg_masks[z_hi] > 0)
+                hero_roi_sub = cv2.dilate(m_eval.astype(np.uint8), kern_sub_roi) > 0
+                ad_z_match = np.linalg.norm(aligned_adapted_lab - svg_z_labs[z_sub][None, None, :], axis=-1) <= 26.0
+                ad_z_match = ad_z_match & hero_roi_sub & (~frame_bezel_mask) & (~banner_mask)
+                nc_ad, lbl_ad, _, _ = cv2.connectedComponentsWithStats(ad_z_match.astype(np.uint8))
+                nc_sub, lbl_sub, st_sub, _ = cv2.connectedComponentsWithStats(m_sub_layer.astype(np.uint8))
+                for cid_s in range(1, nc_sub):
+                    area_s = int(st_sub[cid_s, cv2.CC_STAT_AREA])
+                    if float(area_s) / (ppm * ppm) < 12.0 or area_s < 48:
+                        continue
+                    comp_m = lbl_sub == cid_s
+                    if int((comp_m & m_eval).sum()) < int(round(0.50 * float(area_s))):
+                        continue
+                    if int((comp_m & organic_exempt_union).sum()) > int(round(0.25 * float(area_s))):
+                        continue
+                    # Keep adapted connected component(s) touching comp_m inside parent hero ROI
+                    touch_ids = [
+                        int(cid_a) for cid_a in np.unique(lbl_ad[comp_m]).tolist()
+                        if cid_a > 0 and int(((lbl_ad == cid_a) & comp_m).sum()) >= 16
+                    ]
+                    if not touch_ids:
+                        continue
+                    ad_sub = np.isin(lbl_ad, touch_ids)
+                    if int(ad_sub.sum()) < 48:
+                        continue
+                    sub_ang, sub_ad_iou, sub_ctr = _measure_rotational_dn_mask(ad_sub)
+                    if sub_ang is None or sub_ctr is None:
+                        continue
+                    sub_svg_iou = _evaluate_unoccluded_layer_symmetry(
+                        comp_m,
+                        ad_sub,
+                        "rotational",
+                        sub_ang,
+                        sub_ctr[0],
+                        sub_ctr[1],
+                        higher_occ_sub,
+                        ppm,
+                    )
+                    if sub_svg_iou is not None and (svg_sym_min_iou is None or sub_svg_iou < svg_sym_min_iou):
+                        svg_sym_min_iou = float(sub_svg_iou)
+                    if sub_svg_iou is not None and sub_svg_iou < HERO_MIN_MOTIF_SYMMETRY_IOU:
+                        if not any(d.code == "SEVERE_BROKEN_MOTIF_SYMMETRY" and d.layer_idx == int(z_sub) for d in hero_defects):
+                            hero_defects.append(
+                                SevereDefect(
+                                    code="SEVERE_BROKEN_MOTIF_SYMMETRY",
+                                    category="symmetry",
+                                    target=f"{name}:L{z_sub:02d}",
+                                    layer_idx=int(z_sub),
+                                    measured=round(sub_svg_iou, 3),
+                                    threshold=HERO_MIN_MOTIF_SYMMETRY_IOU,
+                                    message=(
+                                        f"Internal radial sub-motif on layer L{z_sub:02d} inside '{name}' broke symmetry: "
+                                        f"unoccluded symmetry IoU={sub_svg_iou:.2f} (< {HERO_MIN_MOTIF_SYMMETRY_IOU:.2f}; "
+                                        f"adapted Dn IoU={sub_ad_iou:.2f})."
+                                    ),
+                                )
+                            )
+                        break
+
         defects.extend(hero_defects)
         per_hero_reports.append({
             "name": name,
@@ -2708,6 +3184,9 @@ def audit_hero_object_guarantee(
             "solidity_intended": round(sol_int, 3),
             "solidity_final": round(sol_fin, 3),
             "solidity_retention": round(sol_ret, 3),
+            "symmetry_type": sym_type,
+            "adapted_symmetry_iou": round(ad_sym_iou, 3),
+            "svg_symmetry_iou": round(svg_sym_min_iou, 3) if svg_sym_min_iou is not None else None,
             "defect_codes": [d.code for d in hero_defects],
         })
 

@@ -23,6 +23,7 @@ from contracts import (
 )
 from .audit_manufacturing_v7 import IDENTITY_MAT
 from .cardstock_r13_core import orient_geom_opposite_winding
+from .contour_lattices import synthesize_contour_lattice_overlay
 from .geom_ops import _keep_largest_cc
 from .layered_text_welder_v2 import (
     _render_clean_text_mask,
@@ -1630,6 +1631,74 @@ def _rect_cmds_mm(x0: float, y0: float, x1: float, y1: float, ccw: bool = False)
     ]
 
 
+def rings_mm_to_shapely_geom(rings_mm: Sequence[Dict[str, Any]]) -> Any:
+    """Convert canonical contour-lattice rings_mm dicts into a valid Shapely Polygon/MultiPolygon."""
+    polys: List[Polygon] = []
+    for item in rings_mm or []:
+        if not isinstance(item, dict):
+            continue
+        ext = item.get("exterior")
+        if not isinstance(ext, (list, tuple)) or len(ext) < 3:
+            continue
+        holes = [
+            [(float(pt[0]), float(pt[1])) for pt in h]
+            for h in (item.get("holes") or [])
+            if isinstance(h, (list, tuple)) and len(h) >= 3
+        ]
+        try:
+            poly = Polygon([(float(pt[0]), float(pt[1])) for pt in ext], holes)
+        except Exception:
+            continue
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if isinstance(poly, Polygon) and not poly.is_empty and poly.area >= 0.25:
+            polys.append(poly)
+        elif hasattr(poly, "geoms"):
+            for sub in poly.geoms:
+                if isinstance(sub, Polygon) and not sub.is_empty and sub.area >= 0.25:
+                    polys.append(sub)
+    if not polys:
+        return Polygon()
+    return polys[0] if len(polys) == 1 else unary_union(polys)
+
+
+def build_plane_from_rings_mm(
+    name: str,
+    rings_mm: Sequence[Dict[str, Any]],
+    fill_hex: str,
+    w_mm: float,
+    h_mm: float,
+    ppm: float = 5.0,
+    bonding: str = "FOAM_TAPE",
+    frame_clip_geom_mm: Optional[Any] = None,
+    max_err_pt: float = 0.28,
+    corner_deg: float = 45.0,
+    window_mm: float = 0.85,
+) -> Dict[str, Any]:
+    """Direct Bezier bypass for precision procedural contour_lattices rings_mm (skips raster morphology)."""
+    geom_mm = rings_mm_to_shapely_geom(rings_mm)
+    canvas = Polygon([(0.0, 0.0), (float(w_mm), 0.0), (float(w_mm), float(h_mm)), (0.0, float(h_mm))])
+    if not geom_mm.is_empty:
+        geom_mm = geom_mm.intersection(canvas)
+    if frame_clip_geom_mm is not None and not frame_clip_geom_mm.is_empty and not geom_mm.is_empty:
+        geom_mm = geom_mm.intersection(frame_clip_geom_mm)
+    if not geom_mm.is_valid:
+        geom_mm = geom_mm.buffer(0)
+    d_pt, _ = shapely_geom_to_cubic_d_pt(
+        geom_mm, max_err_pt=float(max_err_pt), corner_deg=float(corner_deg), window_mm=float(window_mm)
+    )
+    return build_plane_artifact(
+        name=name,
+        geom_mm=geom_mm,
+        fill_hex=fill_hex,
+        w_mm=float(w_mm),
+        h_mm=float(h_mm),
+        ppm=float(ppm),
+        d_pt=d_pt,
+        bonding=bonding,
+    )
+
+
 def build_plane_artifact(
     name: str,
     geom_mm: Any,
@@ -3043,10 +3112,25 @@ def condition_organic_silhouette_16ppm(
     fill_hex: str = "#1B432C",
     name: str = "Organic_Hero",
     crisp_hero_mask: Optional[np.ndarray] = None,
+    rings_mm_override: Optional[Sequence[Dict[str, Any]]] = None,
+    texture_op: Optional[str] = None,
+    paper_finish: Optional[str] = None,
+    max_holes: int = 48,
 ) -> Dict[str, Any]:
     """Upsample organic mask to 16 ppm SDF, condition in Shapely mm-space, fit cubic Beziers, and rasterize at src_ppm."""
-    m = np.asarray(mask_bool, dtype=bool)
     w, h = float(w_mm), float(h_mm)
+    if rings_mm_override:
+        return build_plane_from_rings_mm(
+            name=name,
+            rings_mm=rings_mm_override,
+            fill_hex=fill_hex,
+            w_mm=w,
+            h_mm=h,
+            ppm=src_ppm,
+            bonding="FLAT_GLUE" if allow_applique_islands else "FOAM_TAPE",
+            frame_clip_geom_mm=frame_clip_geom_mm,
+        )
+    m = np.asarray(mask_bool, dtype=bool)
     eff_ppm = max(16.0, float(target_ppm))
     hi_w = max(8, int(round(w * eff_ppm)))
     hi_h = max(8, int(round(h * eff_ppm)))
@@ -3166,6 +3250,27 @@ def condition_organic_silhouette_16ppm(
             kept = [main_p, plinth]
 
     geom_final = unary_union(kept) if kept else Polygon()
+    if texture_op:
+        lat_res = synthesize_contour_lattice_overlay(
+            texture_op,
+            geom_final,
+            w_mm=w,
+            h_mm=h,
+            paper_finish=paper_finish or "matte",
+            max_holes=int(max_holes),
+        )
+        lat_geom = lat_res.get("geom_mm")
+        if lat_geom is not None and not getattr(lat_geom, "is_empty", True):
+            return build_plane_from_rings_mm(
+                name=name,
+                rings_mm=lat_res.get("rings_mm") or _geom_to_rings_mm(lat_geom),
+                fill_hex=fill_hex,
+                w_mm=w,
+                h_mm=h,
+                ppm=src_ppm,
+                bonding="FLAT_GLUE" if allow_applique_islands else "FOAM_TAPE",
+                frame_clip_geom_mm=frame_clip_geom_mm,
+            )
     geom_final = _heal_subkerf_and_ring_hazards_mm(
         geom_final, min_wall_mm=(1.22 if has_crisp_hero else 1.38), min_self_gap_mm=0.44
     )

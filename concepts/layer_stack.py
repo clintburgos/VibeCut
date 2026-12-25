@@ -16,13 +16,18 @@ from contracts import (
     CARDSTOCK_72_SWATCHES,
     CARDSTOCK_PACKS,
     CUTTABLE_TEXT_RE,
+    DEFAULT_ZONE_FOAM_MM,
+    GLITTER_MIN_PEEL_NECK_MM,
     JOY_XTRA_MAX_H_MM,
     PLACEMENT_GUIDE_HEX,
     PT_PER_MM,
+    VALID_FONT_STYLES,
+    VALID_LETTERING_MODES,
     clamp_diecut_bounds,
     normalize_custom_palette,
     normalize_hex_color,
     normalize_layer_color_overrides,
+    normalize_paper_finish,
     swatch_name_for_hex,
     total_layer_overhead,
 )
@@ -45,13 +50,17 @@ from vendor.py.layered_text_welder_v2 import (
     _count_interior_holes,
     _count_real_interior_holes,
     _enforce_min_aperture_gaps,
+    _ensure_punctuation_dot_separation,
     _fill_subkerf_aa_holes,
     _load_font_safe,
     _min_inter_cc_gap_mm,
+    _render_clean_text_mask,
+    _thicken_hairline_glyph_strokes,
     _upsize_punctuation_dots,
     build_stencil_plaque_layer,
     extract_placement_guide_polylines,
     measure_raw_counter_holes,
+    normalize_font_style_name,
     reinforce_glyph_pinches,
     reinforce_stencil_sheet_webs,
     validate_cuttable_glyph_mask,
@@ -110,16 +119,38 @@ def _has_welded_banner_text_layer(masks: List[np.ndarray], pen_draw_paths: List[
     return int(n_cc) >= 3
 
 
+def _resolve_hex_finish(
+    hex_color: str,
+    palette_finishes: Optional[Dict[str, str]] = None,
+) -> str:
+    """Resolve canonical paper finish ('matte'|'glitter'|...) for a layer hex color."""
+    if not palette_finishes or not isinstance(palette_finishes, dict):
+        return "matte"
+    try:
+        hx = normalize_hex_color(hex_color)
+    except Exception:
+        hx = str(hex_color or "").strip().upper()
+    raw = palette_finishes.get(hx) or palette_finishes.get(hx.lower())
+    if not raw:
+        return "matte"
+    try:
+        return normalize_paper_finish(raw)
+    except Exception:
+        return "matte"
+
+
 def _ensure_welded_banner_cuttable(
     masks: List[np.ndarray],
     pen_draw_paths: List[Dict[str, Any]],
     ppm: float,
     *,
     force_check: bool = False,
+    min_neck_mm: Optional[float] = None,
 ) -> Tuple[List[np.ndarray], List[Dict[str, Any]]]:
     """Enforce exact-EDT Gate #10 peel safety on welded stencil or loose-letter text after bounds clamping."""
     if not masks or float(ppm) <= 0.0:
         return masks, pen_draw_paths
+    eff_stencil_neck = max(1.06, float(min_neck_mm)) if min_neck_mm is not None else 1.09
     if _is_stencil_banner_text_layer(masks):
         top_s = masks[-1] > 0
         clip_s = (masks[-2] > 0) if len(masks) >= 2 else None
@@ -127,7 +158,7 @@ def _ensure_welded_banner_cuttable(
             top_s,
             clip_s,
             float(ppm),
-            min_neck_mm=1.22,
+            min_neck_mm=eff_stencil_neck,
             min_comp_area_mm2=0.22,
             min_aperture_mm2=2.2,
         )
@@ -139,11 +170,13 @@ def _ensure_welded_banner_cuttable(
     if not force_check and not _has_welded_banner_text_layer(masks, pen_draw_paths):
         return masks, pen_draw_paths
     top_m = masks[-1]
-    if validate_cuttable_glyph_mask(top_m, float(ppm), min_neck_mm=1.25):
+    eff_glyph_neck = max(1.06, float(min_neck_mm)) if min_neck_mm is not None else 1.12
+    if validate_cuttable_glyph_mask(top_m, float(ppm), min_neck_mm=eff_glyph_neck):
         return masks, pen_draw_paths
     clip_m = masks[-2] if len(masks) >= 2 else None
-    reinf = reinforce_glyph_pinches(top_m, float(ppm), min_neck_mm=1.25, clip_mask=clip_m)
-    if not validate_cuttable_glyph_mask(reinf, float(ppm), min_neck_mm=1.02):
+    reinf = reinforce_glyph_pinches(top_m, float(ppm), min_neck_mm=eff_glyph_neck, clip_mask=clip_m)
+    min_post_glyph_neck = max(1.02, float(GLITTER_MIN_PEEL_NECK_MM) if (min_neck_mm is not None and float(min_neck_mm) >= float(GLITTER_MIN_PEEL_NECK_MM) - 1e-6) else 1.02)
+    if not validate_cuttable_glyph_mask(reinf, float(ppm), min_neck_mm=min_post_glyph_neck):
         raise ValueError(
             "Custom text contains delicate diacritics or strokes too thin to cut cleanly at this size; "
             "try a larger size or simpler characters."
@@ -189,6 +222,8 @@ def finish_diecut_halo(
     ppm: float,
     max_w_mm: Optional[float] = None,
     max_h_mm: Optional[float] = None,
+    palette_finishes: Optional[Dict[str, str]] = None,
+    min_neck_mm: Optional[float] = None,
 ) -> Tuple[List[np.ndarray], List[str], List[str], List[Dict[str, Any]], float, int, int]:
     """Run backend die-cut halo finishing, enforce requested/Joy Xtra bounds, and return stack, pens, ppm, and (dx, dy)."""
     out_m, out_c, out_b, out_p, new_ppm, dx, dy = get_converter(converter_id).finish_diecut_halo(
@@ -206,8 +241,13 @@ def finish_diecut_halo(
         new_ppm_f, out_p = clamp_diecut_bounds(
             nw, nh, new_ppm_f, out_p, max_w_mm=max_w_mm, max_h_mm=max_h_mm
         )
+        eff_neck_b = min_neck_mm
+        if eff_neck_b is None and out_c and _resolve_hex_finish(out_c[-1], palette_finishes) == "glitter":
+            eff_neck_b = float(GLITTER_MIN_PEEL_NECK_MM)
         if new_ppm_f > float(ppm) + 1e-6:
-            out_m, out_p = _ensure_welded_banner_cuttable(out_m, out_p, new_ppm_f, force_check=False)
+            out_m, out_p = _ensure_welded_banner_cuttable(
+                out_m, out_p, new_ppm_f, force_check=False, min_neck_mm=eff_neck_b
+            )
     return out_m, out_c, out_b, out_p, new_ppm_f, int(dx), int(dy)
 
 
@@ -314,6 +354,8 @@ def decompose(
     layer_color_overrides: Optional[Dict[int, str]] = None,
     prompt: str = "",
     peeler_result: Optional[Dict[str, Any]] = None,
+    style_profile: str = "classic",
+    zone_foam_mm: float = DEFAULT_ZONE_FOAM_MM,
 ) -> Dict[str, Any]:
     """Decompose an RGB image into pure interior cardstock masks and hex colors via pluggable ConverterBackend."""
     if mode in ("diecut_cake_topper", "diecut_ornament") and img_rgb is not None:
@@ -347,7 +389,9 @@ def decompose(
             layer_color_overrides=layer_color_overrides,
             prompt=prompt,
             peeler_result=peeler_result,
+            style_profile=str(style_profile or "classic"),
         )
+        res.setdefault("zone_foam_mm", float(zone_foam_mm))
         if mode != "led_lightbox" and img_rgb is not None and len(res.get("masks") or []) >= 3:
             mp_idxs_dec = [
                 int(m["layer_idx"])
@@ -1060,6 +1104,9 @@ def weld_eyelet(
     max_w_mm: Optional[float] = None,
     max_h_mm: Optional[float] = None,
     cumulative_aperture: Optional[bool] = None,
+    colors: Optional[Sequence[str]] = None,
+    palette_finishes: Optional[Dict[str, str]] = None,
+    min_neck_mm: Optional[float] = None,
 ) -> Tuple[Any, ...]:
     """Expand canvas margin and weld a compact, unobstructed 8.4mm outer / 3.2mm inner eyelet on L00 (plus coaxial L_top cap on cumulative leadwork stacks)."""
     out, shifted_pens, (raw_dx, raw_dy) = weld_single_backplate_eyelet(
@@ -1082,8 +1129,13 @@ def weld_eyelet(
     ppm_eff, shifted_pens = clamp_diecut_bounds(
         W, H, max(float(ppm), 1e-6), shifted_pens, max_w_mm=max_w_mm, max_h_mm=max_h_mm
     )
+    eff_neck_e = min_neck_mm
+    if eff_neck_e is None and colors and _resolve_hex_finish(colors[-1], palette_finishes) == "glitter":
+        eff_neck_e = float(GLITTER_MIN_PEEL_NECK_MM)
     if ppm_eff > float(ppm) + 1e-6:
-        out, shifted_pens = _ensure_welded_banner_cuttable(out, shifted_pens, ppm_eff, force_check=False)
+        out, shifted_pens = _ensure_welded_banner_cuttable(
+            out, shifted_pens, ppm_eff, force_check=False, min_neck_mm=eff_neck_e
+        )
     new_w_mm = round(float(W) / ppm_eff, 2)
     new_h_mm = round(float(H) / ppm_eff, 2)
     if return_shift:
@@ -1191,25 +1243,72 @@ def _render_tracked_cuttable_lines(
     font_px: int,
     ppm: float,
     *,
-    track_mm: float = 1.48,
+    track_mm: float = 1.35,
     gap_mm: float = 2.4,
     stencil_mode: bool = True,
+    font_style: str = "auto",
+    paper_finish: str = "matte",
+    prompt: str = "",
+    mode: str = "",
+    frame_shape: str = "",
 ) -> Optional[np.ndarray]:
-    """Render uniform rounded bold glyphs with stencil-safe >=1.25mm paper webs and >=2.20mm punctuation dot apertures."""
+    """Render tracked cut-out letters in the curated 6-family font catalog with stencil-safe webs."""
     ppm_f = max(float(ppm), 1e-6)
-    font = _load_font_safe("rounded", max(10, int(font_px)))
+    joined_txt = " ".join(str(ln) for ln in lines)
+    eff_font = normalize_font_style_name(
+        font_style, prompt=prompt, custom_text=joined_txt, mode=mode, frame_shape=frame_shape
+    )
+    font = _load_font_safe(
+        eff_font, max(10, int(font_px)), prompt=prompt, custom_text=joined_txt, mode=mode, frame_shape=frame_shape
+    )
+    is_glitter = str(paper_finish or "").strip().lower() == "glitter"
+    eff_floor = float(GLITTER_MIN_PEEL_NECK_MM) if is_glitter else 1.09
     tmp = Image.new("L", (2400, 500), 0)
     dt = ImageDraw.Draw(tmp)
     space_px = max(6, int(round(2.8 * ppm_f)))
     can_pad = max(18, int(math.ceil(3.2 * ppm_f)))
-    dot_diam_mm = 2.25 if stencil_mode else 1.85
-    dot_gap_mm = 1.30 if stencil_mode else 0.70
-    min_web_mm = 1.25 if stencil_mode else 0.70
+    dot_diam_mm = 2.15 if stencil_mode else 2.05
+    dot_gap_mm = max(eff_floor + 0.03, 1.38 if is_glitter else 1.12) if stencil_mode else 0.70
+    min_web_mm = max(eff_floor, 1.35 if is_glitter else 1.09) if stencil_mode else 0.70
 
     def _compose_lines(cur_track_mm: float) -> Optional[np.ndarray]:
-        track_px = max(2, int(math.ceil(float(cur_track_mm) * ppm_f)))
+        track_px = max(2, int(math.ceil(max(float(cur_track_mm), min_web_mm) * ppm_f)))
         line_imgs: List[np.ndarray] = []
         for txt in lines:
+            is_all_caps = txt == txt.upper()
+            if (not stencil_mode) and eff_font == "script_bold" and not is_all_caps:
+                # Render cursive script body cleanly while keeping trailing '!' / '?' dot crisply separated
+                body = txt.rstrip("!?")
+                tail = txt[len(body):]
+                lbb = dt.textbbox((0, 0), txt, font=font)
+                lw = max(8, lbb[2] - lbb[0] + 16)
+                lh = max(12, lbb[3] - lbb[1] + 16)
+                im_s = Image.new("L", (lw, lh), 0)
+                if body:
+                    ImageDraw.Draw(im_s).text((8 - lbb[0], 8 - lbb[1]), body, fill=255, font=font)
+                arr_s = np.array(im_s) > 127
+                if tail:
+                    bx_end = int(np.where(arr_s)[1].max()) + track_px if arr_s.any() else 8
+                    y_off_s = 8 - lbb[1]
+                    for tch in tail:
+                        cb = dt.textbbox((0, 0), tch, font=font)
+                        cw = max(2, cb[2] - cb[0] + 8)
+                        imt = Image.new("L", (cw, lh), 0)
+                        ImageDraw.Draw(imt).text((4 - cb[0], y_off_s), tch, fill=255, font=font)
+                        arr_t = _ensure_punctuation_dot_separation(np.array(imt) > 127, tch, ppm_f)
+                        _, xs_t = np.where(arr_t)
+                        if len(xs_t) > 0:
+                            sub_t = arr_t[:, int(xs_t.min()):int(xs_t.max()) + 1]
+                            if bx_end + sub_t.shape[1] + 8 > arr_s.shape[1]:
+                                pad_w = bx_end + sub_t.shape[1] + 8 - arr_s.shape[1]
+                                arr_s = np.pad(arr_s, ((0, 0), (0, pad_w)), mode="constant", constant_values=False)
+                            arr_s[:, bx_end:bx_end + sub_t.shape[1]] |= sub_t
+                            bx_end += sub_t.shape[1] + track_px
+                ys_s, xs_s = np.where(arr_s)
+                if len(ys_s) == 0:
+                    return None
+                line_imgs.append(arr_s[int(ys_s.min()):int(ys_s.max()) + 1, int(xs_s.min()):int(xs_s.max()) + 1])
+                continue
             lbb = dt.textbbox((0, 0), txt, font=font)
             lh = max(12, lbb[3] - lbb[1] + 12)
             y_off = 6 - lbb[1]
@@ -1223,22 +1322,36 @@ def _render_tracked_cuttable_lines(
                 im = Image.new("L", (cw, lh), 0)
                 ImageDraw.Draw(im).text((4 - cb[0], y_off), ch, fill=255, font=font)
                 arr = np.array(im) > 127
+                if ch in ("!", "?"):
+                    arr = _ensure_punctuation_dot_separation(
+                        arr,
+                        ch,
+                        ppm_f,
+                        min_gap_mm=((1.46 if is_glitter else 1.15) if stencil_mode else 0.72),
+                    )
+                elif ch not in ("i", "j", ":", ";", ".", ","):
+                    arr = _thicken_hairline_glyph_strokes(
+                        arr,
+                        ppm_f,
+                        min_stroke_mm=(1.14 if not stencil_mode else (0.85 if is_glitter else 0.55)),
+                    )
                 _, xs_c = np.where(arr)
                 if len(xs_c) > 0:
                     cimgs.append(arr[:, int(xs_c.min()):int(xs_c.max()) + 1])
             if not any(c is not None for c in cimgs):
                 return None
+            rc_h = max([lh] + [c.shape[0] for c in cimgs if c is not None])
             tw_row = (
                 sum((space_px if c is None else c.shape[1]) for c in cimgs)
                 + track_px * max(0, len(cimgs) - 1)
             )
-            rc = np.zeros((lh, tw_row + 16), dtype=bool)
+            rc = np.zeros((rc_h, tw_row + 16), dtype=bool)
             x = 8
             for c in cimgs:
                 if c is None:
                     x += space_px + track_px
                 else:
-                    rc[:, x:x + c.shape[1]] |= c
+                    rc[:c.shape[0], x:x + c.shape[1]] |= c
                     x += c.shape[1] + track_px
             ys_r, xs_r = np.where(rc)
             if len(ys_r) == 0:
@@ -1313,17 +1426,27 @@ def _render_tracked_cuttable_lines(
     if stencil_mode:
         can = _enforce_min_aperture_gaps(can, ppm_f, min_gap_mm=dot_gap_mm)
         _, raw_c_area0, _ = measure_raw_counter_holes(can, ppm_f)
-        reinf = reinforce_glyph_pinches(can, ppm_f, min_neck_mm=0.88)
+        if not validate_cuttable_glyph_mask(
+            can, ppm_f, min_neck_mm=0.78, min_max_w_mm=1.30, min_area_mm2=7.0, min_comp_area_mm2=1.05
+        ):
+            reinf = reinforce_glyph_pinches(can, ppm_f, min_neck_mm=0.84)
+            n_rh, raw_c_area1, _ = measure_raw_counter_holes(reinf, ppm_f)
+            if (
+                _count_real_interior_holes(reinf, ppm_f, min_hole_mm2=1.0) == h0
+                and _min_inter_cc_gap_mm(reinf, ppm_f) >= min_web_mm
+                and (raw_c_area0 <= 0.0 or (n_rh > 0 and raw_c_area1 >= 0.85 * raw_c_area0))
+            ):
+                can = reinf
+    else:
+        _, raw_c_area0, _ = measure_raw_counter_holes(can, ppm_f)
+        reinf_min = max(1.14, eff_floor)
+        reinf = reinforce_glyph_pinches(can, ppm_f, min_neck_mm=reinf_min)
         n_rh, raw_c_area1, _ = measure_raw_counter_holes(reinf, ppm_f)
         if (
             _count_real_interior_holes(reinf, ppm_f, min_hole_mm2=1.0) == h0
-            and _min_inter_cc_gap_mm(reinf, ppm_f) >= min_web_mm
-            and (raw_c_area0 <= 0.0 or (n_rh > 0 and raw_c_area1 >= 0.85 * raw_c_area0))
+            and (raw_c_area0 <= 0.0 or (n_rh > 0 and raw_c_area1 >= max(1.15, 0.72 * raw_c_area0)))
         ):
             can = reinf
-    else:
-        reinf = reinforce_glyph_pinches(can, ppm_f, min_neck_mm=1.15)
-        can = reinf
     can = _upsize_punctuation_dots(
         can, ppm_f, target_diam_mm=dot_diam_mm, min_gap_mm=dot_gap_mm, min_non_dot_area_mm2=(3.55 if stencil_mode else 0.0)
     )
@@ -1460,26 +1583,62 @@ def _ring_to_safe_cubic_d_pt(
             pts.pop(ib)
     if len(pts) < 3:
         return ""
-    # Relief-chamfer any razor-acute V-crotch (interior angle < 36 deg, e.g. 'W'/'M'/'N'/'V' apex)
-    # before tangent fitting so drag-blade hardener preserves smooth cubics verbatim with zero tight loops!
+    # Apply strictly local corner relief ONLY at genuine <36 deg acute V-crotches so serifs/terminals stay crisp
     chamfered: List[Tuple[float, float]] = []
     m_c = len(pts)
+    skip_next = False
     for i in range(m_c):
+        if skip_next:
+            skip_next = False
+            continue
         p_pr, p_cu, p_nx = pts[(i - 1) % m_c], pts[i], pts[(i + 1) % m_c]
         v1 = (p_pr[0] - p_cu[0], p_pr[1] - p_cu[1])
         v2 = (p_nx[0] - p_cu[0], p_nx[1] - p_cu[1])
         l1, l2 = math.hypot(*v1), math.hypot(*v2)
-        if l1 >= 0.80 and l2 >= 0.80:
+        if l1 >= 0.30 and l2 >= 0.30:
             cos_in = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)))
             int_deg = math.degrees(math.acos(cos_in))
-            if int_deg < 36.0:
-                c_step = min(0.45, 0.35 * l1, 0.35 * l2)
-                if c_step >= 0.25:
+            # Also catch narrow 0.35-0.75 mm rounded tips whose 2-hop chord forms an acute <36 deg spike (prevents hardener snipping)
+            if int_deg >= 38.0 and m_c >= 5 and max(l1, l2) < 0.85:
+                p_pr2, p_nx2 = pts[(i - 2) % m_c], pts[(i + 2) % m_c]
+                wv1 = (p_pr2[0] - p_cu[0], p_pr2[1] - p_cu[1])
+                wv2 = (p_nx2[0] - p_cu[0], p_nx2[1] - p_cu[1])
+                wl1, wl2 = math.hypot(*wv1), math.hypot(*wv2)
+                if wl1 >= 0.60 and wl2 >= 0.60:
+                    w_deg = math.degrees(math.acos(max(-1.0, min(1.0, (wv1[0] * wv2[0] + wv1[1] * wv2[1]) / (wl1 * wl2)))))
+                    if w_deg < 36.0 and math.hypot(p_nx[0] - p_pr[0], p_nx[1] - p_pr[1]) >= 0.30:
+                        continue
+            if int_deg < 38.0:
+                sin_half = max(0.08, math.sin(0.5 * math.radians(max(int_deg, 10.0))))
+                req_step = 0.31 / (2.0 * sin_half)
+                c_step = min(max(0.20, req_step), 0.78, 0.65 * l1, 0.65 * l2)
+                if c_step >= 0.14:
                     q1 = (p_cu[0] + c_step * (v1[0] / l1), p_cu[1] + c_step * (v1[1] / l1))
                     q2 = (p_cu[0] + c_step * (v2[0] / l2), p_cu[1] + c_step * (v2[1] / l2))
-                    if math.hypot(q2[0] - q1[0], q2[1] - q1[1]) >= eff_min_seg:
+                    rem1 = l1 - c_step
+                    rem2 = l2 - c_step
+                    if math.hypot(q2[0] - q1[0], q2[1] - q1[1]) >= 0.30 and (rem1 >= 0.28 or rem1 < 1e-4) and (rem2 >= 0.28 or rem2 < 1e-4):
                         chamfered.append(q1)
                         chamfered.append(q2)
+                        continue
+                # Asymmetric or near-apex V-crotch: pull back along longer leg directly to short-leg end
+                if l1 >= 0.50 and l2 < 0.85 and (i + 1) < m_c:
+                    s1 = min(0.85, max(0.38, l2 * 1.25), 0.78 * l1)
+                    q1 = (p_cu[0] + s1 * (v1[0] / l1), p_cu[1] + s1 * (v1[1] / l1))
+                    if math.hypot(p_nx[0] - q1[0], p_nx[1] - q1[1]) >= 0.30 and (l1 - s1) >= 0.28:
+                        chamfered.append(q1)
+                        continue
+                if l2 >= 0.50 and l1 < 0.85 and chamfered:
+                    s2 = min(0.85, max(0.38, l1 * 1.25), 0.78 * l2)
+                    q2 = (p_cu[0] + s2 * (v2[0] / l2), p_cu[1] + s2 * (v2[1] / l2))
+                    if math.hypot(q2[0] - chamfered[-1][0], q2[1] - chamfered[-1][1]) >= 0.30 and (l2 - s2) >= 0.28:
+                        chamfered.append(q2)
+                        continue
+                # Fallback for tight <38 deg acute V-needle on short legs: drop needle tip p_cu when chord >= 0.30 mm
+                ch_len = math.hypot(p_nx[0] - p_pr[0], p_nx[1] - p_pr[1])
+                if ch_len >= 0.30:
+                    perp_d = abs((p_cu[0] - p_pr[0]) * (p_nx[1] - p_pr[1]) - (p_cu[1] - p_pr[1]) * (p_nx[0] - p_pr[0])) / ch_len
+                    if perp_d <= 0.45 or max(l1, l2) < 0.90:
                         continue
         chamfered.append(p_cu)
     pts = chamfered
@@ -1510,7 +1669,7 @@ def _ring_to_safe_cubic_d_pt(
         ang = math.degrees(math.acos(max(-1.0, min(1.0, u1[0] * u2[0] + u1[1] * u2[1]))))
         # Mark true corners so long stems (>=1.6mm) never bow laterally AND short tight bends never form R<0.35mm drag-blade loops
         tight_bend_r = min(l1, l2) < 0.85 * math.sin(0.5 * math.radians(ang)) if ang > 28.0 else False
-        if ang > float(corner_deg) or (max(l1, l2) >= 1.6 and ang >= 28.0) or tight_bend_r:
+        if ang > float(corner_deg) or (max(l1, l2) >= 1.6 and ang >= 28.0) or tight_bend_r or (min(l1, l2) < 0.85 and ang >= 26.0):
             orig_corner.append(True)
         else:
             orig_corner.append(False)
@@ -1738,11 +1897,101 @@ def _count_cubic_outer_and_holes(d_str: str) -> Tuple[int, int]:
     return n_outer, n_holes
 
 
+def _apply_local_acute_crotch_relief(
+    poly: Polygon,
+    *,
+    max_angle_deg: float = 34.0,
+    relief_mm: float = 0.16,
+) -> Polygon:
+    """Apply strictly local (<0.18 mm) corner relief ONLY at genuine <34 deg V-crotches, leaving serifs/bowls crisp."""
+    if poly is None or poly.is_empty or poly.geom_type != "Polygon":
+        return poly
+    coords = list(poly.exterior.coords)
+    if len(coords) < 4:
+        return poly
+    pts = [(float(x), float(y)) for x, y in coords[:-1]]
+    n = len(pts)
+    out: List[Tuple[float, float]] = []
+    changed = False
+    eff_rel = min(0.17, max(0.05, float(relief_mm)))
+    for i in range(n):
+        p0, p1, p2 = pts[(i - 1) % n], pts[i], pts[(i + 1) % n]
+        v1 = (p0[0] - p1[0], p0[1] - p1[1])
+        v2 = (p2[0] - p1[0], p2[1] - p1[1])
+        l1, l2 = math.hypot(*v1), math.hypot(*v2)
+        if l1 >= 0.45 and l2 >= 0.45:
+            cos_in = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)))
+            ang = math.degrees(math.acos(cos_in))
+            if ang < float(max_angle_deg):
+                step = min(eff_rel, 0.35 * l1, 0.35 * l2)
+                if step >= 0.08:
+                    q1 = (p1[0] + step * (v1[0] / l1), p1[1] + step * (v1[1] / l1))
+                    q2 = (p1[0] + step * (v2[0] / l2), p1[1] + step * (v2[1] / l2))
+                    out.extend([q1, q2])
+                    changed = True
+                    continue
+        out.append(p1)
+    if changed and len(out) >= 3:
+        try:
+            fixed = Polygon(out).buffer(0)
+            if not fixed.is_empty and fixed.geom_type == "Polygon" and fixed.area >= 0.80 * poly.area:
+                poly = fixed
+        except Exception:
+            pass
+
+    # Also relieve narrow macro V-crotches where 1..3 short (<0.45 mm) bevel edges bridge
+    # two long (>=0.70 mm) edges intersecting at <max_angle_deg (e.g. Georgia Bold 'M' crotch).
+    try:
+        m_coords = list(poly.exterior.coords)[:-1]
+        mn = len(m_coords)
+        if mn >= 6:
+            edge_lens = [
+                math.hypot(m_coords[(k + 1) % mn][0] - m_coords[k][0], m_coords[(k + 1) % mn][1] - m_coords[k][1])
+                for k in range(mn)
+            ]
+            new_pts = list(m_coords)
+            m_changed = False
+            for i in range(mn):
+                if edge_lens[(i - 1) % mn] < 0.70:
+                    continue
+                for span in (1, 2, 3):
+                    if all(edge_lens[(i + k) % mn] < 0.45 for k in range(span)) and edge_lens[(i + span) % mn] >= 0.70:
+                        a0, a1 = m_coords[(i - 1) % mn], m_coords[i]
+                        b0, b1 = m_coords[(i + span) % mn], m_coords[(i + span + 1) % mn]
+                        va = (a0[0] - a1[0], a0[1] - a1[1])
+                        vb = (b1[0] - b0[0], b1[1] - b0[1])
+                        la, lb = math.hypot(*va), math.hypot(*vb)
+                        if la > 1e-6 and lb > 1e-6:
+                            ca = max(-1.0, min(1.0, (va[0] * vb[0] + va[1] * vb[1]) / (la * lb)))
+                            ang_m = math.degrees(math.acos(ca))
+                            if ang_m < float(max_angle_deg):
+                                ux = 0.5 * (va[0] / la + vb[0] / lb)
+                                uy = 0.5 * (va[1] / la + vb[1] / lb)
+                                un = math.hypot(ux, uy)
+                                if un > 1e-6:
+                                    dx, dy = 0.25 * ux / un, 0.25 * uy / un
+                                    for k in range(span + 1):
+                                        idx_k = (i + k) % mn
+                                        w_k = 0.55 if (k == 0 or k == span) else 1.0
+                                        px, py = m_coords[idx_k]
+                                        new_pts[idx_k] = (px + w_k * dx, py + w_k * dy)
+                                    m_changed = True
+                        break
+            if m_changed:
+                fixed_m = Polygon(new_pts).buffer(0)
+                if not fixed_m.is_empty and fixed_m.geom_type == "Polygon" and fixed_m.area >= 0.80 * poly.area:
+                    return fixed_m
+    except Exception:
+        pass
+    return poly
+
+
 def _vectorize_cut_letters_16ppm(
     mask_bool: np.ndarray,
     w_mm: float,
     h_mm: float,
     ppm: float,
+    min_neck_mm: float = 1.06,
 ) -> Tuple[str, List[Any], np.ndarray]:
     """Convert a multi-piece cut-letter mask to zero-overshoot 16-ppm cubic Beziers preserving all dots & counter holes."""
     m = np.asarray(mask_bool, dtype=bool)
@@ -1751,24 +2000,27 @@ def _vectorize_cut_letters_16ppm(
     ppm_f = max(float(ppm), 1e-6)
     p2 = ppm_f * ppm_f
     n_cc_src, _, st_src, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
+    min_h_mm2 = 0.90 if (n_cc_src - 1) > 1 else 1.15
     expected_outer = sum(
         1 for lbl in range(1, n_cc_src) if (float(st_src[lbl, cv2.CC_STAT_AREA]) / p2) >= 1.15
     )
-    expected_holes = _count_real_interior_holes(m, ppm_f, min_hole_mm2=1.15)
+    expected_holes = _count_real_interior_holes(m, ppm_f, min_hole_mm2=min_h_mm2)
 
     eff_ppm = 16.0
     hi_w = max(8, int(round(float(w_mm) * eff_ppm)))
     hi_h = max(8, int(round(float(h_mm) * eff_ppm)))
 
     best_d = ""
+    best_rings_mm: List[Dict[str, Any]] = []
     best_score = (-1, -1)
-    for interp, sigma_mm in ((cv2.INTER_CUBIC, 0.14), (cv2.INTER_LINEAR, 0.08), (cv2.INTER_NEAREST, 0.05)):
+    for interp, sigma_mm in ((cv2.INTER_CUBIC, 0.10), (cv2.INTER_LINEAR, 0.07), (cv2.INTER_NEAREST, 0.05)):
         m_hi = cv2.resize(m.astype(np.float32), (hi_w, hi_h), interpolation=interp) >= 0.5
         rings = _sdf_subpixel_rings_mm(m_hi, target_ppm=eff_ppm, smooth_sigma_mm=sigma_mm)
         hole_ds: List[str] = []
         outer_ds: List[str] = []
+        cand_rings_mm: List[Dict[str, Any]] = []
         for ext, holes in rings:
-            p_raw = Polygon(ext).buffer(0).simplify(0.06, preserve_topology=True)
+            p_raw = Polygon(ext).buffer(0).simplify(0.05, preserve_topology=True)
             if p_raw.is_empty:
                 continue
             ext_polys = (
@@ -1779,6 +2031,7 @@ def _vectorize_cut_letters_16ppm(
             ext_polys = [ep for ep in ext_polys if not ep.is_empty and ep.area >= 1.15]
             if not ext_polys:
                 continue
+            ext_polys = [_apply_local_acute_crotch_relief(ep, max_angle_deg=34.0, relief_mm=0.16) for ep in ext_polys]
             primary_ext = max(ext_polys, key=lambda g: g.area)
             raw_h_polys: List[Polygon] = []
             for hr in holes:
@@ -1793,50 +2046,290 @@ def _vectorize_cut_letters_16ppm(
                 for hp in h_polys:
                     if (
                         not hp.is_empty
-                        and hp.area >= 1.15
-                        and hp.exterior.distance(primary_ext.exterior) >= 0.80
+                        and hp.area >= min_h_mm2
+                        and hp.exterior.distance(primary_ext.exterior) >= 0.72
                     ):
                         raw_h_polys.append(hp)
-            # Round sharp inward V-crotches (e.g. 'M'/'N'/'W'/'A') to drag-blade-safe R >= 0.42 mm
-            # while guarding sibling aperture clearance (>= 0.65 mm) and outer rim margin (>= 0.80 mm).
+            # Apply strictly local (<0.18 mm) relief ONLY at genuine <34 deg acute V-crotches
+            # (never global R=0.42 mm melting, keeping serifs, terminals, and bowl curves razor-crisp!).
+            # Also surgically reinforce ONLY sub-0.60 mm thin hairlines/serif tips via mitered top-hat dilation
+            # so serif strokes avoid <0.45 mm drag-blade slit warnings while thick stems & webs remain untouched.
             safe_h_polys: List[Polygon] = []
+            is_loose_vec = (n_cc_src - 1) > 1
             for h_idx, hp in enumerate(raw_h_polys):
                 cur_hp = hp
-                c_close = cur_hp.buffer(0.42, quad_segs=6).buffer(-0.42, quad_segs=6).simplify(
-                    0.05, preserve_topology=True
+                try:
+                    core_hp = cur_hp.buffer(-0.30, join_style=3).buffer(0.30, join_style=3)
+                    thin_parts = (
+                        None
+                        if (is_loose_vec or float(min_neck_mm) >= 1.25)
+                        else cur_hp.difference(core_hp)
+                    )
+                except Exception:
+                    thin_parts = None
+                if thin_parts is not None and not thin_parts.is_empty and thin_parts.area > 0.02:
+                    try:
+                        # Grow ONLY thin (<0.60 mm) serif/hairline parts within safe clearance zone (>=1.18mm rim, >=1.14mm sibling webs).
+                        # Try whole-letter widening first; if pinched bay serifs fail, selectively widen interior strokes (area >= 0.45 mm²).
+                        grow_env = primary_ext.buffer(-1.18)
+                        for o_idx, other in enumerate(raw_h_polys):
+                            if o_idx != h_idx:
+                                grow_env = grow_env.difference(other.buffer(1.14))
+                        def _neg_metrics(hole_g: Polygon) -> Tuple[int, float]:
+                            neg_g = primary_ext.difference(hole_g)
+                            er_n = neg_g.buffer(-0.53)
+                            n_cc = 0 if er_n.is_empty else (len(list(er_n.geoms)) if er_n.geom_type == "MultiPolygon" else 1)
+                            er23 = neg_g.buffer(-0.23, join_style=1)
+                            n23 = 0 if er23.is_empty else (len(list(er23.geoms)) if er23.geom_type == "MultiPolygon" else 1)
+                            return n_cc, float(n23)
+                        base_neg_cc, base_n23 = _neg_metrics(cur_hp)
+                        grown_thin = thin_parts.buffer(0.16, join_style=2, mitre_limit=2.5).intersection(grow_env)
+                        w_hp = cur_hp.union(grown_thin).buffer(0).simplify(0.04, preserve_topology=True)
+                        whole_ok = (
+                            not w_hp.is_empty
+                            and w_hp.geom_type == "Polygon"
+                            and w_hp.area >= min_h_mm2
+                            and w_hp.exterior.distance(primary_ext.exterior) >= 1.12
+                            and all(
+                                w_hp.distance(other) >= 1.12
+                                for o_idx, other in enumerate(raw_h_polys)
+                                if o_idx != h_idx
+                            )
+                            and _neg_metrics(w_hp)[0] <= base_neg_cc
+                        )
+                        if whole_ok:
+                            cur_hp = w_hp
+                        else:
+                            tp_geoms = (
+                                list(thin_parts.geoms)
+                                if hasattr(thin_parts, "geoms")
+                                else [thin_parts]
+                            )
+                            tp_geoms = sorted(
+                                [g for g in tp_geoms if not g.is_empty and g.area >= 0.45],
+                                key=lambda g: g.area,
+                                reverse=True,
+                            )
+                            for part in tp_geoms:
+                                accepted_part = False
+                                for buf_step in (0.16, 0.09):
+                                    grown_part = part.buffer(buf_step, join_style=2, mitre_limit=2.5).intersection(grow_env)
+                                    if grown_part.is_empty:
+                                        continue
+                                    c_hp = cur_hp.union(grown_part).buffer(0).simplify(0.04, preserve_topology=True)
+                                    if (
+                                        not c_hp.is_empty
+                                        and c_hp.geom_type == "Polygon"
+                                        and c_hp.area >= min_h_mm2
+                                        and c_hp.exterior.distance(primary_ext.exterior) >= 1.12
+                                        and all(
+                                            c_hp.distance(other) >= 1.12
+                                            for o_idx, other in enumerate(raw_h_polys)
+                                            if o_idx != h_idx
+                                        )
+                                    ):
+                                        cand_cc, cand_n23 = _neg_metrics(c_hp)
+                                        if cand_cc <= base_neg_cc and cand_n23 <= base_n23:
+                                            cur_hp = c_hp
+                                            base_neg_cc, base_n23 = cand_cc, cand_n23
+                                            accepted_part = True
+                                            break
+                                if not accepted_part and float(part.area) >= 0.45:
+                                    # Still widen ultra-thin (<0.50 mm) horizontal serif bars by +0.09 mm if interior bay stays >= 0.42 mm
+                                    grown_min = part.buffer(0.09, join_style=2, mitre_limit=2.5).intersection(grow_env)
+                                    if not grown_min.is_empty:
+                                        c_min = cur_hp.union(grown_min).buffer(0).simplify(0.04, preserve_topology=True)
+                                        if (
+                                            not c_min.is_empty
+                                            and c_min.geom_type == "Polygon"
+                                            and len(c_min.interiors) == len(cur_hp.interiors)
+                                            and c_min.exterior.distance(primary_ext.exterior) >= 1.12
+                                            and all(c_min.distance(other) >= 1.12 for o_idx, other in enumerate(raw_h_polys) if o_idx != h_idx)
+                                            and _neg_metrics(c_min)[0] <= base_neg_cc
+                                            and not primary_ext.difference(c_min).buffer(-0.21, join_style=1).is_empty
+                                        ):
+                                            er21 = primary_ext.difference(c_min).buffer(-0.21, join_style=1)
+                                            er21_b = primary_ext.difference(cur_hp).buffer(-0.21, join_style=1)
+                                            n21 = 0 if er21.is_empty else (len(list(er21.geoms)) if er21.geom_type == "MultiPolygon" else 1)
+                                            n21_b = 0 if er21_b.is_empty else (len(list(er21_b.geoms)) if er21_b.geom_type == "MultiPolygon" else 1)
+                                            if n21 <= n21_b:
+                                                cur_hp = c_min
+                                                base_neg_cc, base_n23 = _neg_metrics(cur_hp)
+                            # If any <0.66 mm serif arm/neck still splits under -0.33 mm drag-blade opening (e.g. storybook_display 'M'/'E'),
+                            # gently thicken those thin parts (+0.10 / +0.07 mm) within matte >=1.07 mm peel clearance so drag-blade hardening
+                            # cannot pinch off sub-1.0 mm² serif confetti or <0.45 mm narrow slits.
+                            try:
+                                def _split_stats(poly_g: Polygon) -> Tuple[int, int]:
+                                    er33 = poly_g.buffer(-0.33, join_style=1)
+                                    if er33.is_empty:
+                                        return (0, 0)
+                                    geoms33 = list(er33.geoms) if er33.geom_type == "MultiPolygon" else [er33]
+                                    small33 = sum(1 for gg in geoms33 if float(gg.area) < 1.25)
+                                    return (len(geoms33), small33)
+                                er26_chk = cur_hp.buffer(-0.26, join_style=1)
+                                n26_chk = 0 if er26_chk.is_empty else (len(list(er26_chk.geoms)) if er26_chk.geom_type == "MultiPolygon" else 1)
+                                n33_b, sm33_b = _split_stats(cur_hp)
+                                if n26_chk != 1 or sm33_b > 0:
+                                    cur_ext_d = float(cur_hp.exterior.distance(primary_ext.exterior))
+                                    cur_oth_d = min(
+                                        (float(cur_hp.distance(other)) for o_idx, other in enumerate(raw_h_polys) if o_idx != h_idx),
+                                        default=99.0,
+                                    )
+                                    req_ext_m = max(1.06, min(1.08, cur_ext_d - 0.005))
+                                    req_oth_m = min(1.07, max(0.95, cur_oth_d - 0.005))
+                                    grow_env_m = primary_ext.buffer(-(req_ext_m + 0.01))
+                                    for o_idx, other in enumerate(raw_h_polys):
+                                        if o_idx != h_idx:
+                                            grow_env_m = grow_env_m.difference(other.buffer(req_oth_m + 0.01))
+                                    tp_all = sorted(
+                                        [g for g in (list(thin_parts.geoms) if hasattr(thin_parts, "geoms") else [thin_parts]) if not g.is_empty and g.area >= 0.14],
+                                        key=lambda g: g.area,
+                                        reverse=True,
+                                    )
+                                    for part in tp_all:
+                                        for step_s in (0.10, 0.07):
+                                            grown_s = part.buffer(step_s, join_style=2, mitre_limit=2.5).intersection(grow_env_m)
+                                            if grown_s.is_empty:
+                                                continue
+                                            c_s = cur_hp.union(grown_s).buffer(0).simplify(0.04, preserve_topology=True)
+                                            if (
+                                                not c_s.is_empty
+                                                and c_s.geom_type == "Polygon"
+                                                and len(c_s.interiors) == len(cur_hp.interiors)
+                                                and c_s.exterior.distance(primary_ext.exterior) >= req_ext_m
+                                                and all(c_s.distance(other) >= req_oth_m for o_idx, other in enumerate(raw_h_polys) if o_idx != h_idx)
+                                                and _neg_metrics(c_s)[0] <= base_neg_cc
+                                            ):
+                                                n33_s, sm33_s = _split_stats(c_s)
+                                                if (n33_s == 1 and sm33_s == 0) or (sm33_s < sm33_b) or (sm33_s == sm33_b and n33_s < n33_b):
+                                                    er21_s = primary_ext.difference(c_s).buffer(-0.21, join_style=1)
+                                                    er21_b = primary_ext.difference(cur_hp).buffer(-0.21, join_style=1)
+                                                    n21_s = 0 if er21_s.is_empty else (len(list(er21_s.geoms)) if er21_s.geom_type == "MultiPolygon" else 1)
+                                                    n21_b = 0 if er21_b.is_empty else (len(list(er21_b.geoms)) if er21_b.geom_type == "MultiPolygon" else 1)
+                                                    if n21_s <= n21_b:
+                                                        cur_hp = c_s
+                                                        n33_b, sm33_b = n33_s, sm33_s
+                                                        base_neg_cc, base_n23 = _neg_metrics(cur_hp)
+                                                        break
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+                if not is_loose_vec and float(min_neck_mm) < 1.25:
+                    try:
+                        # Smoothly fillet <0.56 mm concave letter V-pockets (e.g. Georgia Bold 'M'/'A' stem-diagonal pockets)
+                        # via round morphological closing while preserving existing >=1.35 mm glitter or >=1.12 mm matte clearances.
+                        cur_ext_cl = float(cur_hp.exterior.distance(primary_ext.exterior))
+                        cur_oth_cl = min(
+                            (float(cur_hp.distance(other)) for o_idx, other in enumerate(raw_h_polys) if o_idx != h_idx),
+                            default=99.0,
+                        )
+                        req_ext_cl = max(1.12, min(1.42, cur_ext_cl - 0.02))
+                        req_oth_cl = max(1.12, min(1.42, cur_oth_cl - 0.02))
+                        er_r = 0.68 if cur_oth_cl >= 1.32 else 0.53
+                        grow_env_p = primary_ext.buffer(-(req_ext_cl + 0.02))
+                        for o_idx, other in enumerate(raw_h_polys):
+                            if o_idx != h_idx:
+                                grow_env_p = grow_env_p.difference(other.buffer(req_oth_cl + 0.02))
+                        closed_hp = cur_hp.buffer(0.28, resolution=6, join_style=1).buffer(-0.28, resolution=6, join_style=1)
+                        pockets = closed_hp.difference(cur_hp).intersection(grow_env_p)
+                        if not pockets.is_empty and 0.005 < pockets.area <= 1.40:
+                            p_hp = cur_hp.union(pockets).buffer(0).simplify(0.03, preserve_topology=True)
+                            neg_p = primary_ext.difference(p_hp)
+                            neg_b = primary_ext.difference(cur_hp)
+                            er_p = neg_p.buffer(-er_r)
+                            er_b = neg_b.buffer(-er_r)
+                            n_p = 0 if er_p.is_empty else (len(list(er_p.geoms)) if er_p.geom_type == "MultiPolygon" else 1)
+                            n_b = 0 if er_b.is_empty else (len(list(er_b.geoms)) if er_b.geom_type == "MultiPolygon" else 1)
+                            # Never shrink any cardstock island/lobe below 1.25 mm² (or smaller than cur_hp's min island)
+                            def _min_neg_a(ng: Any) -> float:
+                                gs = list(ng.geoms) if hasattr(ng, "geoms") else [ng]
+                                return min((float(g.area) for g in gs if g.area > 0.01), default=99.0)
+                            if (
+                                not p_hp.is_empty
+                                and p_hp.geom_type == "Polygon"
+                                and len(p_hp.interiors) == len(cur_hp.interiors)
+                                and p_hp.area >= min_h_mm2
+                                and p_hp.exterior.distance(primary_ext.exterior) >= req_ext_cl
+                                and all(
+                                    p_hp.distance(other) >= req_oth_cl
+                                    for o_idx, other in enumerate(raw_h_polys)
+                                    if o_idx != h_idx
+                                )
+                                and n_p <= n_b
+                                and _min_neg_a(neg_p) >= min(1.25, _min_neg_a(neg_b))
+                            ):
+                                cur_hp = p_hp
+                    except Exception:
+                        pass
+                is_tight_loop = is_loose_vec and cur_hp.area < 4.5 and cur_hp.buffer(-0.37).is_empty
+                is_med_small_loop = (not is_tight_loop) and is_loose_vec and 1.65 <= cur_hp.area < 2.2 and cur_hp.buffer(-0.51).is_empty
+                needs_loop_relief = is_tight_loop or is_med_small_loop
+                if needs_loop_relief:
+                    # Widen/smooth small loose-letter counter holes (<0.37 mm or <0.51 mm & 1.65..2.2 mm², e.g. SignPainter 'A')
+                    # using coarse resolution=4 + simplify(0.08) so drag-blade hardening keeps area >=1.0 mm² and r >=0.35 mm.
+                    try:
+                        cur_ext_d = float(cur_hp.exterior.distance(primary_ext.exterior))
+                        if is_tight_loop:
+                            smooth_hp = cur_hp.buffer(0.38, resolution=4).buffer(-0.35, resolution=4).simplify(0.08, preserve_topology=True)
+                            min_r_check = 0.36
+                            min_ext_d = max(0.76, min(0.85, 0.88 * cur_ext_d))
+                            min_other_d = 0.75
+                        else:
+                            smooth_hp = cur_hp.buffer(0.38, resolution=4).buffer(-0.31, resolution=4).simplify(0.08, preserve_topology=True)
+                            min_r_check = 0.48
+                            min_ext_d = max(0.74, min(0.85, 0.85 * cur_ext_d))
+                            min_other_d = 0.75
+                        if (
+                            not smooth_hp.is_empty
+                            and smooth_hp.geom_type == "Polygon"
+                            and smooth_hp.area >= max(min_h_mm2, cur_hp.area)
+                            and not smooth_hp.buffer(-min_r_check).is_empty
+                            and smooth_hp.exterior.distance(primary_ext.exterior) >= min_ext_d
+                            and all(
+                                smooth_hp.distance(other) >= min_other_d
+                                for o_idx, other in enumerate(raw_h_polys)
+                                if o_idx != h_idx
+                            )
+                        ):
+                            cur_hp = smooth_hp
+                    except Exception:
+                        pass
+                rel_hp = (
+                    cur_hp
+                    if (needs_loop_relief or (is_loose_vec and cur_hp.area < 4.5))
+                    else _apply_local_acute_crotch_relief(cur_hp, max_angle_deg=34.0, relief_mm=0.16)
                 )
                 if (
-                    not c_close.is_empty
-                    and c_close.geom_type == "Polygon"
-                    and c_close.area >= 1.15
-                    and abs(c_close.area - cur_hp.area) / max(cur_hp.area, 1e-3) < 0.25
-                    and c_close.exterior.distance(primary_ext.exterior) >= 0.80
+                    not rel_hp.is_empty
+                    and rel_hp.geom_type == "Polygon"
+                    and rel_hp.area >= min_h_mm2
+                    and rel_hp.exterior.distance(primary_ext.exterior) >= 0.72
                     and all(
-                        c_close.distance(other) >= 0.65
+                        rel_hp.distance(other) >= 0.65
                         for o_idx, other in enumerate(raw_h_polys)
                         if o_idx != h_idx
                     )
                 ):
-                    cur_hp = c_close
-                c_open = cur_hp.buffer(-0.36, quad_segs=6).buffer(0.36, quad_segs=6).simplify(
-                    0.05, preserve_topology=True
-                )
-                if (
-                    not c_open.is_empty
-                    and c_open.geom_type == "Polygon"
-                    and c_open.area >= 1.15
-                    and c_open.area >= 0.85 * cur_hp.area
-                ):
-                    cur_hp = c_open
-                safe_h_polys.append(cur_hp)
+                    safe_h_polys.append(rel_hp)
+                else:
+                    safe_h_polys.append(cur_hp)
+            hole_coords_mm: List[List[Tuple[float, float]]] = []
             for hp in safe_h_polys:
-                d_h = _ring_to_safe_cubic_d_pt(list(hp.exterior.coords), is_hole=True)
+                h_pts = list(hp.exterior.coords)
+                d_h = _ring_to_safe_cubic_d_pt(h_pts, is_hole=True)
                 if d_h:
                     hole_ds.append(d_h)
+                    hole_coords_mm.append([(float(x), float(y)) for x, y in h_pts])
             for ep in ext_polys:
-                d_o = _ring_to_safe_cubic_d_pt(list(ep.exterior.coords), is_hole=False)
+                e_pts = list(ep.exterior.coords)
+                d_o = _ring_to_safe_cubic_d_pt(e_pts, is_hole=False)
                 if d_o:
                     outer_ds.append(d_o)
+                    cand_rings_mm.append({
+                        "exterior": [(float(x), float(y)) for x, y in e_pts],
+                        "holes": hole_coords_mm if ep is primary_ext else [],
+                    })
         if not outer_ds:
             continue
         cand_d = " ".join(hole_ds + outer_ds)
@@ -1847,9 +2340,10 @@ def _vectorize_cut_letters_16ppm(
         if sc > best_score:
             best_score = sc
             best_d = cand_d
+            best_rings_mm = cand_rings_mm
         if len(outer_ds) == expected_outer and len(hole_ds) >= expected_holes:
-            return cand_d, [], m.copy()
-    return best_d, [], m.copy()
+            return cand_d, cand_rings_mm, m.copy()
+    return best_d, best_rings_mm, m.copy()
 
 
 def _hex_cie_lab(hex_color: str) -> Tuple[float, float, float]:
@@ -1974,8 +2468,13 @@ def _weld_shadowbox_banner(
     enable_pen_accents: bool = False,
     custom_palette: Optional[Sequence[str]] = None,
     palette_locked: bool = False,
+    font_style: str = "auto",
+    lettering_mode: str = "stencil_cutout",
+    allow_multipiece_applique: bool = False,
+    palette_finishes: Optional[Dict[str, str]] = None,
+    prompt: str = "",
 ) -> Dict[str, Any]:
-    """Weld a cut-only Warm Ivory / contrasting greeting plaque + cut letters cleanly inside a shadowbox lower aperture."""
+    """Weld a cut-only contrasting greeting plaque + cut letters cleanly inside a shadowbox lower aperture."""
     clean_text = " ".join((custom_text or "").strip().split())
     if not clean_text or not CUTTABLE_TEXT_RE.fullmatch(clean_text):
         raise ValueError(
@@ -1989,6 +2488,31 @@ def _weld_shadowbox_banner(
     H, W = masks[0].shape[:2]
     w_mm = float(target_w_mm) if float(target_w_mm) > 0.0 else (float(W) / ppm_f)
     h_mm = float(target_h_mm) if float(target_h_mm) > 0.0 else (float(H) / ppm_f)
+
+    eff_font = normalize_font_style_name(
+        font_style,
+        prompt=prompt,
+        custom_text=clean_text,
+        mode="shadowbox_framed",
+        frame_shape=frame_shape or "",
+    )
+    raw_let_mode = str(lettering_mode or "stencil_cutout").strip().lower() or "stencil_cutout"
+    if raw_let_mode not in VALID_LETTERING_MODES:
+        raw_let_mode = "stencil_cutout"
+    use_applique = (raw_let_mode == "applique_letters") and bool(allow_multipiece_applique)
+    eff_lettering_mode = "applique_letters" if use_applique else "stencil_cutout"
+
+    back_hex, top_hex = _choose_shadowbox_plaque_colors(
+        masks,
+        colors,
+        np.ones((1, 1), dtype=bool),
+        custom_palette=custom_palette,
+        palette_locked=bool(palette_locked),
+    )
+    top_finish = _resolve_hex_finish(top_hex, palette_finishes)
+    is_glitter_text = top_finish == "glitter"
+    eff_bridge_mm = max(float(GLITTER_MIN_PEEL_NECK_MM) + 0.19, 1.54) if is_glitter_text else 1.09
+    eff_web_mm = max(float(GLITTER_MIN_PEEL_NECK_MM) + 0.17, 1.52) if is_glitter_text else 1.09
 
     ap_win = _shadowbox_aperture_window(H, W, int(pad_px), ppm_f, frame_shape)
     edt_ap_mm = distance_transform_edt(ap_win) / ppm_f
@@ -2016,19 +2540,57 @@ def _weld_shadowbox_banner(
     is_curved_frame = frame_sh_l not in ("", "none", "square", "rectangle")
     has_counter_glyphs = any(ch in "ABDOPQRabdegopq04689@#%&$" for ch in clean_text)
 
-    # Search descending font sizes to select the largest peel-safe 1-piece stencil greeting fitting inside the aperture
-    max_fpx = max(24, min(72, int(round(14.0 * ppm_f))))
-    min_fpx = max(18, int(round(6.6 * ppm_f)))
+    # Search descending font sizes to select the largest peel-safe greeting fitting inside the aperture
+    has_lower_punct = any(c.islower() for c in clean_text)
+    max_cap_mm = 17.5 if len(clean_text) <= 6 else 14.0
+    max_fpx = max(24, min(88 if len(clean_text) <= 6 else 72, int(round(max_cap_mm * ppm_f))))
+    min_fpx = max(18, int(round((8.8 if has_lower_punct else 6.4) * ppm_f)))
     font_steps = list(range(max_fpx, min_fpx - 1, -2))
 
-    # Tuple: (rank_key, plq_loc, stencil_loc, n_apertures, y0, x0, pad_loc)
-    best_choice: Optional[Tuple[Tuple[int, int, float, int, float, float], np.ndarray, np.ndarray, int, int, int, int]] = None
+    # Tuple: (rank_key, plq_loc, top_loc, n_apertures_or_holes, n_outer_cc, y0, x0, pad_loc)
+    best_choice: Optional[Tuple[Tuple[int, int, float, int, float, float], np.ndarray, np.ndarray, int, int, int, int, int]] = None
 
-    for min_web_check, min_ap_mm2, min_c_area, min_c_diam in ((1.10, 3.2, 2.20, 1.15), (1.02, 2.5, 1.75, 0.98)):
+    has_secondary_loop = any(ch in "&$" for ch in clean_text)
+    if use_applique:
+        web_passes = (
+            ((1.35, 3.2, 1.80, 0.95, False),)
+            if is_glitter_text
+            else ((1.06, 3.05, 1.35, 0.82, False), (1.02, 3.05, 1.18, 0.76, False))
+        )
+    elif is_glitter_text:
+        web_passes = (
+            ((1.48, 3.2, 2.20, 1.15, False), (1.45, 3.2, 1.25, 0.88, False), (1.45, 3.2, 1.25, 0.88, True))
+            if has_secondary_loop
+            else ((1.48, 3.2, 2.20, 1.15, False), (1.45, 3.2, 1.40, 0.90, True))
+        )
+    else:
+        web_passes = (
+            (
+                (1.06, 3.05, 1.85, 1.02, False),
+                (1.06, 3.05, 1.50, 0.90, False),
+                (1.06, 3.05, 1.05, 0.70, False),
+                (1.02, 3.05, 1.50, 0.90, False),
+                (1.02, 3.05, 0.90, 0.65, False),
+            )
+            if has_secondary_loop
+            else (
+                (1.06, 3.05, 1.85, 1.02, False),
+                (1.06, 3.05, 1.50, 0.90, False),
+                (1.02, 3.05, 1.50, 0.90, False),
+                (1.06, 3.05, 1.30, 0.80, True),
+            )
+        )
+    for min_web_check, min_ap_mm2, min_c_area, min_c_diam, allow_dust in web_passes:
         for lines in line_splits:
             longest_line_chars = max((len(ln) for ln in lines), default=len(clean_text))
             use_compact_budget = is_compact_shadowbox and (len(lines) >= 2 or longest_line_chars >= 8)
-            cur_track_mm = 1.18 if use_compact_budget else 1.44
+            cur_track_mm = (
+                ((1.20 if eff_font == "storybook_display" else 1.12) if use_compact_budget else 1.32)
+                if not is_glitter_text
+                else (1.52 if use_compact_budget else 1.56)
+            )
+            if use_applique:
+                cur_track_mm = max(cur_track_mm, 1.15)
             cur_gap_mm = 1.60 if use_compact_budget else 2.50
             halo_mm = 2.20 if use_compact_budget else 2.80
             min_border_mm = 2.15 if use_compact_budget else 2.55
@@ -2038,7 +2600,17 @@ def _weld_shadowbox_banner(
 
             for fpx in font_steps:
                 crop = _render_tracked_cuttable_lines(
-                    lines, fpx, ppm_f, track_mm=cur_track_mm, gap_mm=cur_gap_mm, stencil_mode=True
+                    lines,
+                    fpx,
+                    ppm_f,
+                    track_mm=cur_track_mm,
+                    gap_mm=cur_gap_mm,
+                    stencil_mode=(not use_applique),
+                    font_style=eff_font,
+                    paper_finish=top_finish,
+                    prompt=prompt,
+                    mode="shadowbox_framed",
+                    frame_shape=frame_shape or "",
                 )
                 if crop is None:
                     continue
@@ -2047,7 +2619,7 @@ def _weld_shadowbox_banner(
                     if n_raw_h < 1 or min_raw_a < min_c_area or min_raw_d < min_c_diam:
                         continue
                 th, tw = crop.shape[:2]
-                # Guarantee >= 2.2-2.8 mm solid border around all stencil cutouts & >= 13.5 mm plaque height
+                # Guarantee >= 2.2-2.8 mm solid border around all cutouts & >= 13.5 mm plaque height
                 eff_halo_mm = max(halo_mm, 0.5 * max(0.0, 13.5 - float(th) / ppm_f))
                 eff_halo_px = max(halo_px, int(round(eff_halo_mm * ppm_f)))
                 cur_pad = eff_halo_px + 4
@@ -2056,7 +2628,7 @@ def _weld_shadowbox_banner(
                     continue
                 if float(crop.sum()) / (ppm_f * ppm_f) < 25.0:
                     continue
-                # Build symmetrical rounded pill/banner plaque + bridged 1-piece stencil front ONCE on local crop
+                # Build symmetrical rounded pill/banner plaque
                 rect_loc = np.zeros((ph, pw), dtype=bool)
                 rect_loc[cur_pad:cur_pad + th, cur_pad:cur_pad + tw] = True
                 plq_loc = _keep_largest_cc(binary_fill_holes(_smooth_dilate(rect_loc, eff_halo_mm * ppm_f)))
@@ -2086,24 +2658,69 @@ def _weld_shadowbox_banner(
                 plq_area_px = int(plq_loc.sum())
                 if plq_area_px <= 0:
                     continue
-                try:
-                    st_loc = build_stencil_plaque_layer(
-                        plq_loc, let_loc, ppm_f, bridge_w_mm=1.22, min_border_mm=min_border_mm, min_web_mm=1.18
-                    )
-                except AssertionError:
-                    continue
-                plq_bg_loc = st_loc["plaque_bg_mask"]
-                st_fg_loc = st_loc["stencil_fg_mask"]
-                n_ap_loc = int(st_loc["expected_text_apertures"])
-                if not validate_stencil_plaque_mask(
-                    st_fg_loc,
-                    ppm_f,
-                    min_web_mm=min_web_check,
-                    min_aperture_mm2=min_ap_mm2,
-                    min_sliver_mm=0.82,
-                    min_expected_apertures=n_ap_loc,
-                ):
-                    continue
+
+                if use_applique:
+                    eff_app_neck = max(float(GLITTER_MIN_PEEL_NECK_MM), 1.35) if is_glitter_text else 1.12
+                    let_clean = _fill_subkerf_aa_holes(let_loc, ppm_f, max_speck_mm2=0.45)
+                    # Prune tiny stray sub-1.05 mm^2 specks before cuttable validation
+                    n_lc, cc_lc, st_lc, _ = cv2.connectedComponentsWithStats(let_clean.astype(np.uint8), connectivity=8)
+                    for l_i in range(1, n_lc):
+                        if (float(st_lc[l_i, cv2.CC_STAT_AREA]) / (ppm_f * ppm_f)) < 1.05:
+                            let_clean[cc_lc == l_i] = False
+                    if not let_clean.any():
+                        continue
+                    if not validate_cuttable_glyph_mask(
+                        let_clean,
+                        ppm_f,
+                        min_neck_mm=eff_app_neck,
+                        min_max_w_mm=1.65,
+                        min_area_mm2=8.0,
+                        min_comp_area_mm2=1.05,
+                    ):
+                        reinf_loc = reinforce_glyph_pinches(let_clean, ppm_f, min_neck_mm=eff_app_neck, clip_mask=plq_loc)
+                        reinf_loc = _fill_subkerf_aa_holes(reinf_loc, ppm_f, max_speck_mm2=0.45)
+                        if not validate_cuttable_glyph_mask(
+                            reinf_loc,
+                            ppm_f,
+                            min_neck_mm=max(1.02, eff_app_neck - 0.06),
+                            min_max_w_mm=1.65,
+                            min_area_mm2=8.0,
+                            min_comp_area_mm2=1.05,
+                        ):
+                            continue
+                        let_clean = reinf_loc
+                    plq_bg_loc = plq_loc
+                    top_fg_loc = let_clean
+                    n_outer_loc = int(cv2.connectedComponents(top_fg_loc.astype(np.uint8), connectivity=8)[0] - 1)
+                    n_ap_loc = _count_real_interior_holes(top_fg_loc, ppm_f, min_hole_mm2=0.90)
+                else:
+                    try:
+                        st_loc = build_stencil_plaque_layer(
+                            plq_loc,
+                            let_loc,
+                            ppm_f,
+                            bridge_w_mm=eff_bridge_mm,
+                            min_border_mm=min_border_mm,
+                            min_web_mm=eff_web_mm,
+                            paper_finish=top_finish,
+                            font_style=eff_font,
+                        )
+                    except AssertionError:
+                        continue
+                    plq_bg_loc = st_loc["plaque_bg_mask"]
+                    top_fg_loc = st_loc["stencil_fg_mask"]
+                    n_ap_loc = int(st_loc["expected_text_apertures"])
+                    n_outer_loc = 1
+                    if not validate_stencil_plaque_mask(
+                        top_fg_loc,
+                        ppm_f,
+                        min_web_mm=min_web_check,
+                        min_aperture_mm2=min_ap_mm2,
+                        min_sliver_mm=0.80,
+                        min_expected_apertures=n_ap_loc,
+                        allow_raster_dust=bool(allow_dust),
+                    ):
+                        continue
                 plq_area_px = int(plq_bg_loc.sum())
 
                 x0 = (W - tw) // 2
@@ -2155,36 +2772,44 @@ def _weld_shadowbox_banner(
                         round(min_clr, 2),
                     )
                     if best_choice is None or rank_key > best_choice[0]:
-                        best_choice = (rank_key, plq_bg_loc, st_fg_loc, n_ap_loc, int(y0), int(x0), int(cur_pad))
+                        best_choice = (
+                            rank_key,
+                            plq_bg_loc,
+                            top_fg_loc,
+                            n_ap_loc,
+                            n_outer_loc,
+                            int(y0),
+                            int(x0),
+                            int(cur_pad),
+                        )
             if best_choice is not None and best_choice[0][0] >= 1 and best_choice[0][1] >= 1:
                 break
         if best_choice is not None:
             break
 
     if best_choice is None:
+        if use_applique:
+            raise ValueError(
+                "Custom applique greeting text is too long or delicate to cut cleanly inside this shadowbox frame aperture "
+                "(strokes must stay >= 1.02 mm and fit cleanly inside the mat opening). "
+                "Shorten the text or choose a larger size preset."
+            )
         raise ValueError(
             "Custom greeting text is too long or fine to cut cleanly inside this shadowbox frame aperture "
-            "(stencil webs/bridges must stay >= 1.25 mm and fit cleanly inside the mat opening). "
+            "(stencil webs/bridges must stay >= 1.06 mm and fit cleanly inside the mat opening). "
             "Shorten the text or choose a larger size preset."
         )
 
-    _, plq_loc_win, st_fg_loc_win, expected_apertures, y0_win, x0_win, pad_loc_win = best_choice
+    _, plq_loc_win, top_fg_loc_win, expected_apertures, expected_outer_cc, y0_win, x0_win, pad_loc_win = best_choice
     ph_w, pw_w = plq_loc_win.shape[:2]
     back_plaque = np.zeros((H, W), dtype=bool)
-    front_stencil = np.zeros((H, W), dtype=bool)
+    front_text_mask = np.zeros((H, W), dtype=bool)
     py0_w, px0_w = y0_win - pad_loc_win, x0_win - pad_loc_win
     back_plaque[py0_w:py0_w + ph_w, px0_w:px0_w + pw_w] = plq_loc_win
-    front_stencil[py0_w:py0_w + ph_w, px0_w:px0_w + pw_w] = st_fg_loc_win
-    back_hex, top_hex = _choose_shadowbox_plaque_colors(
-        masks,
-        colors,
-        back_plaque,
-        custom_palette=custom_palette,
-        palette_locked=bool(palette_locked),
-    )
+    front_text_mask[py0_w:py0_w + ph_w, px0_w:px0_w + pw_w] = top_fg_loc_win
 
     # Mount dark backing plaque with centered FOAM_TAPE (or FLAT_GLUE if over 3-hero budget);
-    # single-piece light stencil front glues flat edge-to-edge (FLAT_GLUE, ZERO loose bits!)
+    # single-piece stencil front or applique letters glue flat (FLAT_GLUE)
     is_framed_ap = str(frame_shape or "").strip().lower() not in ("", "none")
     centered_foam_cnt = sum(
         1
@@ -2193,14 +2818,15 @@ def _weld_shadowbox_banner(
     )
     plaque_bonding = "FOAM_TAPE" if ((not is_framed_ap) or centered_foam_cnt < 3) else "FLAT_GLUE"
 
-    out_m = [m.copy() for m in masks] + [back_plaque, front_stencil]
+    out_m = [m.copy() for m in masks] + [back_plaque, front_text_mask]
     out_c = list(colors) + [back_hex, top_hex]
     out_b = list(bondings) + [plaque_bonding, "FLAT_GLUE"]
 
     plaque_idx = len(out_m) - 2
     text_idx = len(out_m) - 1
-    stencil_cc = int(cv2.connectedComponents(front_stencil.astype(np.uint8), connectivity=8)[0] - 1)
-    assert stencil_cc == 1, f"Shadowbox stencil front must be 1 piece, got {stencil_cc}"
+    if not use_applique:
+        stencil_cc = int(cv2.connectedComponents(front_text_mask.astype(np.uint8), connectivity=8)[0] - 1)
+        assert stencil_cc == 1, f"Shadowbox stencil front must be 1 piece, got {stencil_cc}"
 
     plaque_art = condition_organic_silhouette_16ppm(
         back_plaque,
@@ -2214,12 +2840,22 @@ def _weld_shadowbox_banner(
         fill_hex=back_hex,
         name=f"L{plaque_idx:02d}_Greeting_Plaque",
     )
-    letters_d_pt, letters_rings_mm, _ = _vectorize_cut_letters_16ppm(front_stencil, w_mm, h_mm, ppm_f)
+    letters_d_pt, letters_rings_mm, _ = _vectorize_cut_letters_16ppm(
+        front_text_mask, w_mm, h_mm, ppm_f, min_neck_mm=eff_web_mm
+    )
 
-    # Zero pen glue guides needed on 1-piece-per-sheet stencil plaques (outer contours align edge-to-edge!)
-    del enable_pen_accents
-    pen_guides: List[Dict[str, Any]] = []
-    text_layer_name = f"L{text_idx:02d}_FlatGlue_Greeting_Stencil_Text"
+    # Zero pen glue guides on cut-only default or stencil_cutout; Mode-B guides only when opted in for applique_letters
+    pen_guides: List[Dict[str, Any]] = (
+        extract_placement_guide_polylines(front_text_mask, ppm_f, host_layer_idx=plaque_idx)
+        if (use_applique and bool(enable_pen_accents))
+        else []
+    )
+    text_style_val = "loose_letters" if use_applique else "stencil_cutout"
+    text_layer_name = (
+        f"L{text_idx:02d}_FlatGlue_Greeting_Text"
+        if use_applique
+        else f"L{text_idx:02d}_FlatGlue_Greeting_Stencil_Text"
+    )
     return {
         "masks": out_m,
         "colors": out_c,
@@ -2231,14 +2867,16 @@ def _weld_shadowbox_banner(
         "banner_layers_pinned": 2,
         "shift_dx_px": 0,
         "shift_dy_px": 0,
-        "text_style": "stencil_cutout",
+        "text_style": text_style_val,
+        "font_style": eff_font,
+        "lettering_mode": eff_lettering_mode,
         "plaque_layer_idx": plaque_idx,
         "text_layer_idx": text_idx,
         "text_layer_name": text_layer_name,
-        "text_piece_count": 1,
-        "expected_text_outer_cc": 1,
-        "expected_text_apertures": expected_apertures,
-        "expected_text_holes": expected_apertures,
+        "text_piece_count": int(expected_outer_cc),
+        "expected_text_outer_cc": int(expected_outer_cc),
+        "expected_text_apertures": int(expected_apertures),
+        "expected_text_holes": int(expected_apertures),
         "plaque_d_pt": str(plaque_art.get("d_pt") or ""),
         "plaque_rings_mm": list(plaque_art.get("rings_mm") or []),
         "letters_d_pt": letters_d_pt,
@@ -2262,8 +2900,15 @@ def weld_banner(
     pad_px: int = 25,
     custom_palette: Optional[Sequence[str]] = None,
     palette_locked: bool = False,
+    font_style: str = "auto",
+    lettering_mode: str = "stencil_cutout",
+    allow_multipiece_applique: bool = False,
+    palette_finishes: Optional[Dict[str, str]] = None,
+    prompt: str = "",
+    style_profile: str = "classic",
 ) -> Dict[str, Any]:
     """Weld a continuous multi-word custom text banner onto a die-cut stack or shadowbox lower aperture."""
+    del style_profile
     if str(mode or "").strip().lower() == "shadowbox_framed":
         return _weld_shadowbox_banner(
             masks,
@@ -2278,7 +2923,25 @@ def weld_banner(
             enable_pen_accents=bool(enable_pen_accents),
             custom_palette=custom_palette,
             palette_locked=bool(palette_locked),
+            font_style=font_style,
+            lettering_mode=lettering_mode,
+            allow_multipiece_applique=bool(allow_multipiece_applique),
+            palette_finishes=palette_finishes,
+            prompt=prompt,
         )
+    eff_font = normalize_font_style_name(
+        font_style,
+        prompt=prompt,
+        custom_text=custom_text,
+        mode=mode,
+        frame_shape=frame_shape or "",
+    )
+    raw_let_mode = str(lettering_mode or "stencil_cutout").strip().lower() or "stencil_cutout"
+    if raw_let_mode not in VALID_LETTERING_MODES:
+        raw_let_mode = "stencil_cutout"
+    use_applique = (raw_let_mode == "applique_letters") and bool(allow_multipiece_applique)
+    eff_lettering_mode = "applique_letters" if use_applique else "stencil_cutout"
+
     res = weld_unified_banner_onto_craft(
         {
             "masks": masks,
@@ -2315,33 +2978,18 @@ def weld_banner(
             res["target_h_mm"] = round(float(H_b) / ppm_clamped, 2)
         out_m, out_p = _ensure_welded_banner_cuttable(out_m, out_p, ppm_b, force_check=True)
 
-    # Upgrade die-cut banner tail [L_plaque_bg, L_plaque_fg] to 1-Piece-Per-Sheet Inverted Stencil-Window Plaque:
-    # Dark solid continuous backing (L_plaque_bg, pieces==1) + Light single-piece bridged stencil cutout (L_plaque_fg, pieces==1)!
+    # Upgrade die-cut banner tail [L_plaque_bg, L_plaque_fg] using curated font_style & lettering_mode:
+    # - stencil_cutout (default): 1-piece-per-sheet inverted stencil window with delicate 1.06-1.12 mm hair-bridges
+    # - applique_letters (when allow_multipiece_applique=True): loose cut-out letters + optional Mode-B placement guides
     expected_apertures = 0
+    expected_outer_cc = 1 if out_m else 0
     letters_d_pt = ""
+    letters_rings_mm: List[Dict[str, Any]] = []
+    top_finish = "matte"
+    min_peel_neck_mm_out = 1.09
     if pinned >= 2 and len(out_m) >= 2 and ppm_b > 0.0:
         plq_idx_raw = len(out_m) - 2
         txt_idx_raw = len(out_m) - 1
-        # Compact die-cut ornaments shrink slightly when halo + top eyelet clamp to max_h_mm (~101.6mm):
-        # pre-size stencil webs/bridges so post-eyelet scaling stays comfortably >=1.15mm.
-        is_compact_orn = (
-            str(mode or "").strip().lower() == "diecut_ornament"
-            and max_h_mm is not None
-            and float(max_h_mm) <= 130.0
-        )
-        scale_h = 1.18 if is_compact_orn else 1.0
-        st_res = build_stencil_plaque_layer(
-            out_m[plq_idx_raw],
-            out_m[txt_idx_raw],
-            ppm_b,
-            bridge_w_mm=round(1.22 * scale_h, 2),
-            min_border_mm=round(2.55 * scale_h, 2),
-            min_web_mm=round(1.25 * scale_h, 2),
-            clip_mask=out_m[0],
-        )
-        out_m[plq_idx_raw] = st_res["plaque_bg_mask"]
-        out_m[txt_idx_raw] = st_res["stencil_fg_mask"]
-        expected_apertures = int(st_res["expected_text_apertures"])
         dark_bg_raw, light_fg_raw = _choose_stencil_plaque_colors(
             out_c[:plq_idx_raw],
             custom_palette=custom_palette,
@@ -2356,14 +3004,235 @@ def weld_banner(
             sw_pair = match_real_cardstock_72([dark_bg_raw, light_fg_raw])
             out_c[plq_idx_raw] = sw_pair[0]["swatch_hex"]
             out_c[txt_idx_raw] = sw_pair[1]["swatch_hex"]
-        out_b[txt_idx_raw] = "FLAT_GLUE"
-        # Single-piece stencil plaque aligns edge-to-edge without loose-letter glue guides
-        guide_hex = PLACEMENT_GUIDE_HEX.upper()
-        out_p = [
-            p
-            for p in out_p
-            if not (int(p.get("host_layer_idx", -1)) == plq_idx_raw and str(p.get("color", "")).upper() == guide_hex)
-        ]
+
+        top_finish = _resolve_hex_finish(out_c[txt_idx_raw], palette_finishes)
+        is_glitter_text = top_finish == "glitter"
+
+        is_compact_orn = (
+            str(mode or "").strip().lower() == "diecut_ornament"
+            and max_h_mm is not None
+            and float(max_h_mm) <= 130.0
+        )
+        scale_h = 1.12 if is_compact_orn else 1.0
+        base_bridge = max(float(GLITTER_MIN_PEEL_NECK_MM) + 0.19, 1.54) if is_glitter_text else 1.09
+        base_web = max(float(GLITTER_MIN_PEEL_NECK_MM) + 0.17, 1.52) if is_glitter_text else 1.09
+        eff_bridge_mm = round(base_bridge * scale_h, 2)
+        eff_border_mm = round(2.25 * scale_h, 2)
+        eff_web_mm = round(base_web * scale_h, 2)
+
+        # Render curated font_style cleanly centered inside out_m[plq_idx_raw]
+        plq_mask_cur = out_m[plq_idx_raw] > 0
+        has_m1_sup = bool(plq_idx_raw >= 2 and not (plq_mask_cur & ~(out_m[1] > 0)).any())
+        plq_sup = (out_m[1] > 0) if has_m1_sup else (out_m[0] > 0)
+        chosen_letters_mask: Optional[np.ndarray] = None
+        chosen_st_res: Optional[Dict[str, Any]] = None
+        chosen_font_style: str = eff_font
+        if plq_mask_cur.any():
+            H_p, W_p = plq_mask_cur.shape[:2]
+            ys_plq_all = np.where(plq_mask_cur)[0]
+            plq_y0_edge = int(ys_plq_all.min()) if len(ys_plq_all) else 0
+            extra_bot_px = (
+                max(0, min(int(round(12.0 * ppm_b)), int(math.floor(float(max_h_mm) * ppm_b)) - H_p))
+                if (max_h_mm is not None and ppm_b > 0.0)
+                else 0
+            )
+            edt_plq_mm = distance_transform_edt(plq_mask_cur) / ppm_b
+            safe_zone = edt_plq_mm >= max(1.85, eff_border_mm - 0.35)
+            ys_sz, xs_sz = np.where(safe_zone)
+            if len(ys_sz) == 0:
+                ys_sz, xs_sz = np.where(plq_mask_cur)
+            if len(ys_sz) > 0:
+                sz_y0, sz_y1 = int(ys_sz.min()), int(ys_sz.max())
+                sz_x0, sz_x1 = int(xs_sz.min()), int(xs_sz.max())
+                avail_w_mm = max(20.0, float(sz_x1 - sz_x0 + 1) / ppm_b)
+                avail_h_px = max(12, sz_y1 - sz_y0 + 1)
+                cy_plq = 0.5 * float(sz_y0 + sz_y1)
+                cx_plq = 0.5 * float(sz_x0 + sz_x1)
+                clean_txt_b = " ".join((custom_text or "").strip().split())
+                line_cands_b = [clean_txt_b.splitlines()] if "\n" in (custom_text or "") else [[clean_txt_b]]
+                if " " in clean_txt_b and len(clean_txt_b) > 10:
+                    line_cands_b.extend(_split_greeting_lines(clean_txt_b))
+                max_bf = max(22, min(72, int(round(13.5 * ppm_b))))
+                std_min_bf = max(16, int(round(6.8 * ppm_b)))
+                compact_min_bf = max(14, int(round(5.6 * ppm_b)))
+                has_counters_b = any(ch in "ABDOPQRabdegopq04689@#%&$" for ch in clean_txt_b)
+                is_auto_font = str(font_style or "auto").strip().lower() in ("", "auto")
+                font_cands_b = [eff_font] + (["clean_sans"] if (is_auto_font and eff_font != "clean_sans") else [])
+                for allow_expand_b, req_border_b, cur_min_bf, min_line_h_mm in (
+                    (False, eff_border_mm, std_min_bf, 6.2),
+                    (True, eff_border_mm, std_min_bf, 6.2),
+                    (False, min(eff_border_mm, 1.68), compact_min_bf, 0.0),
+                    (True, eff_border_mm, compact_min_bf, 0.0),
+                ):
+                    for f_cand in font_cands_b:
+                        for req_c_area, req_c_diam in ((1.45, 0.90), (0.0, 0.0)):
+                            if not has_counters_b and req_c_area > 0.0:
+                                continue
+                            for cand_lines in line_cands_b:
+                                for bf_px in range(max_bf, cur_min_bf - 1, -2):
+                                    c_arr = _render_tracked_cuttable_lines(
+                                        cand_lines,
+                                        bf_px,
+                                        ppm_b,
+                                        track_mm=(1.32 if not is_glitter_text else 1.54) * scale_h,
+                                        gap_mm=1.80,
+                                        stencil_mode=(not use_applique),
+                                        font_style=f_cand,
+                                        paper_finish=top_finish,
+                                        prompt=prompt,
+                                        mode=mode,
+                                        frame_shape=frame_shape or "",
+                                    )
+                                    if c_arr is None:
+                                        continue
+                                    ch, cw = c_arr.shape[:2]
+                                    if min_line_h_mm > 0.0 and (float(ch) / ppm_b) < min_line_h_mm * float(len(cand_lines)):
+                                        continue
+                                    if has_counters_b and req_c_area > 0.0:
+                                        n_rh_b, min_ra_b, min_rd_b = measure_raw_counter_holes(c_arr, ppm_b)
+                                        if n_rh_b < 1 or min_ra_b < req_c_area or min_rd_b < req_c_diam:
+                                            continue
+                                    pad_lim_mm = 2.5 if allow_expand_b else 0.35
+                                    bot_extra_h = extra_bot_px if (allow_expand_b and len(cand_lines) >= 2) else 0
+                                    if (cw / ppm_b) > avail_w_mm + pad_lim_mm or ch > avail_h_px + max(2 if not allow_expand_b else 4, int(round(pad_lim_mm * ppm_b))) + bot_extra_h:
+                                        continue
+                                    r_exp = max(2, int(math.ceil((eff_border_mm + 0.35) * ppm_b)))
+                                    halo_ext_px = max(2, int(math.ceil(2.1 * ppm_b)))
+                                    if allow_expand_b and ch > avail_h_px and extra_bot_px > 0 and has_m1_sup:
+                                        # Anchor top of expanded plaque at or below existing plaque top edge so upper art is never occluded
+                                        y_st = max(2, plq_y0_edge + r_exp)
+                                    else:
+                                        y_st = max(2, min(H_p - ch - 2, int(round(cy_plq - 0.5 * ch))))
+                                    x_st = max(2, min(W_p - cw - 2, int(round(cx_plq - 0.5 * cw))))
+                                    need_bot = max(0, (y_st + ch + r_exp + halo_ext_px + 2) - H_p)
+                                    if need_bot > 0:
+                                        if not (allow_expand_b and need_bot <= extra_bot_px and has_m1_sup):
+                                            continue
+                                    H_cur = H_p + need_bot
+                                    cand_full = np.zeros((H_cur, W_p), dtype=bool)
+                                    cand_full[y_st:y_st + ch, x_st:x_st + cw] = c_arr
+                                    if need_bot > 0:
+                                        plq_cur_p = np.pad(plq_mask_cur, ((0, need_bot), (0, 0)), mode="constant", constant_values=False)
+                                        m0_p = np.pad(out_m[0] > 0, ((0, need_bot), (0, 0)), mode="constant", constant_values=False)
+                                        m1_p = np.pad(out_m[1] > 0, ((0, need_bot), (0, 0)), mode="constant", constant_values=False)
+                                        k_exp = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_exp + 1, 2 * r_exp + 1))
+                                        exp_plq_check = plq_cur_p | (cv2.dilate(cand_full.astype(np.uint8), k_exp) > 0)
+                                        exp_plq_check[:2, :] = False; exp_plq_check[-2:, :] = False
+                                        exp_plq_check[:, :2] = False; exp_plq_check[:, -2:] = False
+                                        exp_plq_clean = _keep_largest_cc(binary_fill_holes(exp_plq_check))
+                                        clip_p = m0_p | _smooth_dilate(exp_plq_clean, 2.0 * ppm_b)
+                                        clip_p[-1:, :] = False
+                                        m1_ext = _keep_largest_cc(binary_fill_holes(m1_p | exp_plq_clean))
+                                        m0_ext = _keep_largest_cc(binary_fill_holes(clip_p | m1_ext))
+                                    else:
+                                        exp_plq_check = plq_mask_cur
+                                        if not exp_plq_check[cand_full].all() or float(edt_plq_mm[cand_full].min()) < req_border_b:
+                                            if not allow_expand_b:
+                                                continue
+                                            k_exp = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_exp + 1, 2 * r_exp + 1))
+                                            exp_plq_check = (plq_mask_cur | (cv2.dilate(cand_full.astype(np.uint8), k_exp) > 0)) & plq_sup
+                                            if not exp_plq_check[cand_full].all():
+                                                continue
+                                            if float((distance_transform_edt(exp_plq_check) / ppm_b)[cand_full].min()) < eff_border_mm - 0.10:
+                                                continue
+                                        exp_plq_clean = _keep_largest_cc(binary_fill_holes(exp_plq_check))
+                                        clip_p = plq_sup
+                                        m0_ext = None
+                                        m1_ext = None
+                                    if not use_applique:
+                                        st_cand = build_stencil_plaque_layer(
+                                            exp_plq_clean,
+                                            cand_full,
+                                            ppm_b,
+                                            bridge_w_mm=eff_bridge_mm,
+                                            min_border_mm=req_border_b,
+                                            min_web_mm=eff_web_mm,
+                                            clip_mask=clip_p,
+                                            paper_finish=top_finish,
+                                            font_style=f_cand,
+                                        )
+                                        if not validate_stencil_plaque_mask(
+                                            st_cand["stencil_fg_mask"],
+                                            ppm_b,
+                                            min_web_mm=max(1.45, float(GLITTER_MIN_PEEL_NECK_MM)) if is_glitter_text else 1.06,
+                                            min_aperture_mm2=3.05,
+                                            min_sliver_mm=0.80,
+                                            min_expected_apertures=int(st_cand["expected_text_apertures"]),
+                                        ):
+                                            continue
+                                        chosen_st_res = st_cand
+                                    if need_bot > 0:
+                                        out_m = [
+                                            np.pad(m_i, ((0, need_bot), (0, 0)), mode="constant", constant_values=False)
+                                            for m_i in out_m
+                                        ]
+                                        out_m[0] = m0_ext
+                                        out_m[1] = m1_ext
+                                        res["target_h_mm"] = round(float(H_cur) / ppm_b, 2)
+                                    chosen_letters_mask = cand_full
+                                    chosen_font_style = f_cand
+                                    out_m[plq_idx_raw] = exp_plq_clean
+                                    break
+                                if chosen_letters_mask is not None:
+                                    break
+                            if chosen_letters_mask is not None:
+                                break
+                        if chosen_letters_mask is not None:
+                            break
+                    if chosen_letters_mask is not None:
+                        break
+        eff_font = chosen_font_style
+        raw_letters_m = chosen_letters_mask if chosen_letters_mask is not None else out_m[txt_idx_raw]
+
+        if use_applique:
+            eff_app_neck = max(float(GLITTER_MIN_PEEL_NECK_MM), 1.35) * scale_h if is_glitter_text else round(1.16 * scale_h, 2)
+            min_peel_neck_mm_out = float(eff_app_neck)
+            app_letters = _fill_subkerf_aa_holes((raw_letters_m > 0) & (out_m[plq_idx_raw] > 0), ppm_b, max_speck_mm2=0.30)
+            if not validate_cuttable_glyph_mask(
+                app_letters, ppm_b, min_neck_mm=eff_app_neck, min_max_w_mm=1.80, min_area_mm2=10.0, min_comp_area_mm2=1.05
+            ):
+                reinf_app = reinforce_glyph_pinches(app_letters, ppm_b, min_neck_mm=eff_app_neck, clip_mask=out_m[plq_idx_raw])
+                n_h0_app, min_a0_app, _ = measure_raw_counter_holes(app_letters, ppm_b)
+                n_h1_app, min_a1_app, _ = measure_raw_counter_holes(reinf_app, ppm_b)
+                if n_h1_app >= n_h0_app and (min_a0_app <= 0.0 or min_a1_app >= max(1.35, 0.80 * min_a0_app)):
+                    app_letters = reinf_app
+            out_m[txt_idx_raw] = _fill_subkerf_aa_holes(app_letters, ppm_b, max_speck_mm2=0.30)
+            expected_outer_cc = int(cv2.connectedComponents(app_letters.astype(np.uint8), connectivity=8)[0] - 1)
+            expected_apertures = _count_real_interior_holes(app_letters, ppm_b, min_hole_mm2=1.0)
+            out_b[txt_idx_raw] = "FLAT_GLUE"
+            guide_hex = PLACEMENT_GUIDE_HEX.upper()
+            out_p = [
+                p
+                for p in out_p
+                if not (int(p.get("host_layer_idx", -1)) == plq_idx_raw and str(p.get("color", "")).upper() == guide_hex)
+            ]
+            if enable_pen_accents:
+                out_p.extend(extract_placement_guide_polylines(app_letters, ppm_b, host_layer_idx=plq_idx_raw))
+        else:
+            min_peel_neck_mm_out = float(eff_web_mm)
+            st_res = chosen_st_res if chosen_st_res is not None else build_stencil_plaque_layer(
+                out_m[plq_idx_raw],
+                raw_letters_m,
+                ppm_b,
+                bridge_w_mm=eff_bridge_mm,
+                min_border_mm=eff_border_mm,
+                min_web_mm=eff_web_mm,
+                clip_mask=out_m[0],
+                paper_finish=top_finish,
+                font_style=eff_font,
+            )
+            out_m[plq_idx_raw] = st_res["plaque_bg_mask"]
+            out_m[txt_idx_raw] = st_res["stencil_fg_mask"]
+            expected_apertures = int(st_res["expected_text_apertures"])
+            expected_outer_cc = 1
+            out_b[txt_idx_raw] = "FLAT_GLUE"
+            # Single-piece stencil plaque aligns edge-to-edge without loose-letter glue guides
+            guide_hex = PLACEMENT_GUIDE_HEX.upper()
+            out_p = [
+                p
+                for p in out_p
+                if not (int(p.get("host_layer_idx", -1)) == plq_idx_raw and str(p.get("color", "")).upper() == guide_hex)
+            ]
 
     # Drop any small (< 140 mm^2) interior scrap layer that ends up >=75% buried behind the welded banner plaque
     if pinned >= 2 and len(out_m) > pinned + 2:
@@ -2397,9 +3266,15 @@ def weld_banner(
     text_idx = len(out_m) - 1 if out_m else -1
     if text_idx >= 0 and ppm_b > 0.0:
         H_f, W_f = out_m[text_idx].shape[:2]
-        letters_d_pt, _, _ = _vectorize_cut_letters_16ppm(
-            out_m[text_idx], float(W_f) / ppm_b, float(H_f) / ppm_b, ppm_b
+        letters_d_pt, letters_rings_mm, _ = _vectorize_cut_letters_16ppm(
+            out_m[text_idx], float(W_f) / ppm_b, float(H_f) / ppm_b, ppm_b, min_neck_mm=min_peel_neck_mm_out
         )
+    text_style_val = "loose_letters" if use_applique else "stencil_cutout"
+    text_layer_name = (
+        f"L{text_idx:02d}_FlatGlue_Banner_Text"
+        if use_applique
+        else f"L{text_idx:02d}_FlatGlue_Banner_Stencil_Text"
+    ) if text_idx >= 0 else ""
     res["masks"] = out_m
     res["colors"] = out_c
     res["bondings"] = out_b
@@ -2407,15 +3282,20 @@ def weld_banner(
     res["banner_layers_pinned"] = pinned
     res["shift_dx_px"] = int(shift_dx_px)
     res["shift_dy_px"] = int(shift_dy_px)
-    res["text_style"] = "stencil_cutout"
+    res["text_style"] = text_style_val
+    res["font_style"] = eff_font
+    res["lettering_mode"] = eff_lettering_mode
     res["plaque_layer_idx"] = text_idx - 1 if text_idx >= 1 else -1
     res["text_layer_idx"] = text_idx
-    res["text_layer_name"] = f"L{text_idx:02d}_FlatGlue_Banner_Stencil_Text" if text_idx >= 0 else ""
-    res["text_piece_count"] = 1 if text_idx >= 0 else 0
-    res["expected_text_outer_cc"] = 1 if text_idx >= 0 else 0
+    res["text_layer_name"] = text_layer_name
+    res["text_piece_count"] = int(expected_outer_cc) if text_idx >= 0 else 0
+    res["expected_text_outer_cc"] = int(expected_outer_cc) if text_idx >= 0 else 0
     res["expected_text_apertures"] = expected_apertures
     res["expected_text_holes"] = expected_apertures
     res["letters_d_pt"] = letters_d_pt
+    res["letters_rings_mm"] = letters_rings_mm
+    res["plaque_paper_finish"] = top_finish
+    res["min_peel_neck_mm"] = float(min_peel_neck_mm_out)
     return res
 
 
@@ -2428,8 +3308,14 @@ def synthesize_hybrid_planes(
     target_h_mm: float,
     ppm: float = 5.0,
     peeler_result: Optional[Dict[str, Any]] = None,
+    style_profile: Optional[str] = None,
+    zone_foam_mm: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Synthesize hybrid interior planes combining 16-ppm SDF silhouettes, multi-layer backed windows, and analytical mm CSG."""
+    if style_profile is not None and hasattr(spec, "style_profile"):
+        spec = replace(spec, style_profile=str(style_profile or "classic"))
+    if zone_foam_mm is not None and hasattr(spec, "zone_foam_mm"):
+        spec = replace(spec, zone_foam_mm=float(zone_foam_mm))
     mode = str(getattr(spec, "mode", "") or "")
     raw_custom_text = str(getattr(spec, "custom_text", None) or "").strip()
     wants_shadowbox_plaque = mode == "shadowbox_framed" and bool(raw_custom_text)
@@ -2517,6 +3403,11 @@ def synthesize_hybrid_planes(
             enable_pen_accents=bool(getattr(spec, "enable_pen_accents", False)),
             custom_palette=getattr(spec, "custom_palette", None),
             palette_locked=bool(getattr(spec, "palette_locked", False)),
+            font_style=str(getattr(spec, "font_style", "auto") or "auto"),
+            lettering_mode=str(getattr(spec, "lettering_mode", "stencil_cutout") or "stencil_cutout"),
+            allow_multipiece_applique=bool(getattr(spec, "allow_multipiece_applique", False)),
+            palette_finishes=getattr(spec, "palette_finishes", None),
+            prompt=str(getattr(spec, "prompt", "") or ""),
         )
         hyb["masks"] = b_res["masks"]
         hyb["colors"] = b_res["colors"]
@@ -2533,6 +3424,8 @@ def synthesize_hybrid_planes(
         text_cc = int(b_res["text_piece_count"])
         hyb["banner_layers_pinned"] = int(b_res.get("banner_layers_pinned", 2))
         hyb["text_style"] = str(b_res.get("text_style") or "stencil_cutout")
+        hyb["font_style"] = str(b_res.get("font_style") or "auto")
+        hyb["lettering_mode"] = str(b_res.get("lettering_mode") or "stencil_cutout")
         hyb["text_layer_idx"] = text_idx
         hyb["plaque_layer_idx"] = int(b_res.get("plaque_layer_idx", text_idx - 1))
         hyb["text_layer_name"] = str(b_res.get("text_layer_name") or f"L{text_idx:02d}_FlatGlue_Greeting_Stencil_Text")
@@ -2549,7 +3442,7 @@ def synthesize_hybrid_planes(
             if 0 <= text_idx < len(ln_list):
                 ln_list[text_idx] = hyb["text_layer_name"]
             hyb["layer_names"] = ln_list
-        if text_cc > 1:
+        if text_cc > 1 or hyb["text_style"] == "loose_letters":
             mp_idxs = sorted(set(list(hyb.get("multipiece_layer_indices") or []) + [text_idx]))
             hyb["multipiece_layer_indices"] = mp_idxs
             mp_layers = list(hyb.get("multipiece_layers") or [])

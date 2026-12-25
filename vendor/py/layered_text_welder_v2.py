@@ -1,37 +1,165 @@
 """Generate bar-free 3D cut-out layered typography with Mode-B Joy Pen faint glue-placement guides on the shadow backer."""
+from __future__ import annotations
+
 import math
 import os
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy.ndimage import binary_fill_holes, distance_transform_edt
 
-from contracts import CUTTABLE_TEXT_RE, PLACEMENT_GUIDE_HEX
+from contracts import (
+    CUTTABLE_TEXT_RE,
+    GLITTER_MIN_PEEL_NECK_MM,
+    PLACEMENT_GUIDE_HEX,
+    VALID_FONT_STYLES,
+    VALID_LETTERING_MODES,
+)
 
 FONT_ROUNDED = "/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf"
 FONT_SCRIPT = "/System/Library/Fonts/Supplemental/Brush Script.ttf"
-GLYPH_REINFORCE_FLOOR_MM = 1.25
+GLYPH_REINFORCE_FLOOR_MM = 1.12
+
+# Curated 6-family typography catalog: verified macOS system fonts + Linux DejaVu/Liberation fallbacks.
+# Each entry is (font_path, ttc_face_index) ordered bold-first so strokes survive Joy Xtra drag-blade cutting.
+CURATED_FONT_CATALOG: Dict[str, Tuple[Tuple[str, int], ...]] = {
+    "classic_serif": (
+        ("/System/Library/Fonts/Supplemental/Georgia Bold.ttf", 0),
+        ("/System/Library/Fonts/Supplemental/Baskerville.ttc", 1),
+        ("/System/Library/Fonts/Supplemental/PTSerif.ttc", 3),
+        ("/System/Library/Fonts/Times.ttc", 1),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf", 0),
+        ("/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf", 0),
+    ),
+    "storybook_display": (
+        ("/System/Library/Fonts/Supplemental/Cochin.ttc", 1),
+        ("/System/Library/Fonts/Palatino.ttc", 2),
+        ("/System/Library/Fonts/Supplemental/Palatino.ttc", 2),
+        ("/System/Library/Fonts/Supplemental/Didot.ttc", 2),
+        ("/System/Library/Fonts/Supplemental/Georgia Bold.ttf", 0),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf", 0),
+    ),
+    "retro_rounded": (
+        ("/System/Library/Fonts/Supplemental/AmericanTypewriter.ttc", 2),
+        ("/System/Library/Fonts/Supplemental/Rockwell.ttc", 2),
+        ("/Library/Fonts/CooperBlackStd.otf", 0),
+        (FONT_ROUNDED, 0),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0),
+    ),
+    "art_deco": (
+        ("/System/Library/Fonts/Supplemental/Futura.ttc", 2),
+        ("/System/Library/Fonts/Optima.ttc", 1),
+        ("/System/Library/Fonts/Supplemental/Optima.ttc", 1),
+        ("/System/Library/Fonts/Supplemental/Copperplate.ttc", 2),
+        ("/System/Library/Fonts/Avenir Next.ttc", 0),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0),
+    ),
+    "script_bold": (
+        ("/System/Library/Fonts/Supplemental/SignPainter.ttc", 1),
+        ("/System/Library/Fonts/Supplemental/SignPainter.ttc", 0),
+        (FONT_SCRIPT, 0),
+        ("/Library/Fonts/BrushScriptStd.otf", 0),
+        ("/System/Library/Fonts/Supplemental/Apple Chancery.ttf", 0),
+        ("/System/Library/Fonts/MarkerFelt.ttc", 1),
+        ("/System/Library/Fonts/Supplemental/SnellRoundhand.ttc", 2),
+        ("/System/Library/Fonts/Supplemental/Georgia Bold Italic.ttf", 0),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf", 0),
+    ),
+    "clean_sans": (
+        ("/System/Library/Fonts/Helvetica.ttc", 1),
+        ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", 0),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0),
+    ),
+}
+
+_FONT_STYLE_ALIASES: Dict[str, str] = {
+    "rounded": "retro_rounded",
+    "script": "script_bold",
+    "serif": "classic_serif",
+    "display": "storybook_display",
+    "deco": "art_deco",
+    "sans": "clean_sans",
+}
 
 
-def _load_font_safe(style: str, size: int):
-    """Load rounded or script TrueType font with cross-platform fallback."""
-    cands = (
-        [FONT_SCRIPT, "/System/Library/Fonts/Supplemental/SnellRoundhand.ttc", FONT_ROUNDED]
-        if style == "script"
-        else [FONT_ROUNDED]
-    ) + [
-        "/System/Library/Fonts/Helvetica.ttc",
-        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ]
-    for fp in cands:
+def resolve_auto_font_style(
+    prompt: str = "",
+    custom_text: str = "",
+    mode: str = "",
+    frame_shape: str = "",
+) -> str:
+    """Select an expressive curated font family when font_style is 'auto' from craft mood & framing."""
+    blob = f" {prompt or ''} {custom_text or ''} ".lower()
+    mode_l = str(mode or "").strip().lower()
+    frame_l = str(frame_shape or "").strip().lower()
+
+    if any(k in blob for k in ("space", "astronaut", "rocket", "tech", "minimal", "clean", "modern")):
+        if not any(k in blob for k in ("art deco", "gatsby", "jazz", "1920", "champagne")):
+            return "clean_sans"
+    if any(k in blob for k in ("art deco", "gatsby", "jazz", "1920", "champagne", "geometric", "gallery", "skyline", "aurora", "mandala")):
+        return "art_deco"
+    if any(k in blob for k in ("script", "cursive", "calligraphy", "handwritten", "brush script", "love ", "valentine")):
+        return "script_bold"
+    if any(k in blob for k in ("road trip", "retro", "camper", "surf", "coastal", "beach", "travel", "summer", "diner", "groovy")):
+        return "retro_rounded"
+    if any(k in blob for k in ("castle", "fairytale", "fairy tale", "storybook", "dragon", "unicorn", "princess", "birthday", "cake topper")) or mode_l == "diecut_cake_topper":
+        return "storybook_display"
+    if any(k in blob for k in ("christmas", "holiday", "merry", "noel", "wreath", "cardinal", "holly", "nutcracker", "fireplace", "victorian", "botanical", "wedding", "anniversary", "thank you")):
+        return "classic_serif"
+    if mode_l in ("shadowbox_framed", "photo_shadowbox") or frame_l in ("oval", "arch", "scalloped"):
+        return "classic_serif"
+    return "retro_rounded"
+
+
+def normalize_font_style_name(
+    style: Optional[str],
+    *,
+    prompt: str = "",
+    custom_text: str = "",
+    mode: str = "",
+    frame_shape: str = "",
+) -> str:
+    """Resolve explicit font_style, legacy alias, or 'auto' into one of the 6 curated font families."""
+    raw = str(style or "auto").strip().lower() or "auto"
+    if raw == "auto":
+        return resolve_auto_font_style(prompt=prompt, custom_text=custom_text, mode=mode, frame_shape=frame_shape)
+    mapped = _FONT_STYLE_ALIASES.get(raw, raw)
+    if mapped in CURATED_FONT_CATALOG:
+        return mapped
+    if mapped in VALID_FONT_STYLES:
+        return resolve_auto_font_style(prompt=prompt, custom_text=custom_text, mode=mode, frame_shape=frame_shape)
+    return "classic_serif"
+
+
+def _load_font_safe(
+    style: str,
+    size: int,
+    *,
+    prompt: str = "",
+    custom_text: str = "",
+    mode: str = "",
+    frame_shape: str = "",
+):
+    """Load curated 6-family or fallback TrueType/OpenType font deterministically."""
+    fam = normalize_font_style_name(
+        style, prompt=prompt, custom_text=custom_text, mode=mode, frame_shape=frame_shape
+    )
+    cands: List[Tuple[str, int]] = list(CURATED_FONT_CATALOG.get(fam, ()))
+    cands.extend(CURATED_FONT_CATALOG["clean_sans"])
+    sz = max(8, int(size))
+    for fp, face_idx in cands:
         if os.path.isfile(fp):
             try:
-                return ImageFont.truetype(fp, size=max(8, int(size)))
+                return ImageFont.truetype(fp, size=sz, index=int(face_idx))
             except Exception:
-                pass
+                if face_idx != 0:
+                    try:
+                        return ImageFont.truetype(fp, size=sz, index=0)
+                    except Exception:
+                        pass
     return ImageFont.load_default()
 
 
@@ -99,6 +227,139 @@ def _fill_subkerf_aa_holes(mask_b: np.ndarray, ppm: float, max_speck_mm2: float 
         if (float(st_h[lbl, cv2.CC_STAT_AREA]) / p2) < float(max_speck_mm2):
             m[cc_h == lbl] = True
     return m
+
+
+def _thicken_hairline_glyph_strokes(
+    glyph_b: np.ndarray,
+    ppm: float,
+    *,
+    min_stroke_mm: float = 0.55,
+) -> np.ndarray:
+    """Thicken only sub-min_stroke_mm hairline strokes/serifs on an isolated glyph while shielding bays and counter holes."""
+    arr = glyph_b > 0
+    ppm_f = float(ppm)
+    if not arr.any() or ppm_f <= 0.0:
+        return arr
+    pad = 3
+    p = np.pad(arr.astype(np.uint8), pad, mode="constant", constant_values=0)
+    k_3 = np.ones((3, 3), dtype=np.uint8)
+    k_cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+    k_bay_d = max(5, int(math.ceil(1.30 * ppm_f)) | 1)
+    k_bay = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_bay_d, k_bay_d))
+    k_open_d = max(3, int(round(max(0.55, float(min_stroke_mm)) * ppm_f)) | 1)
+    k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_open_d, k_open_d)) if k_open_d > 3 else k_3
+    n_cc0 = int(cv2.connectedComponents(p, connectivity=8)[0])
+    n_h0 = _count_real_interior_holes(p > 0, ppm_f, min_hole_mm2=0.80)
+    max_iters = 2 if float(min_stroke_mm) >= 0.80 else 1
+    cur = p
+    for _ in range(max_iters):
+        opened = cv2.morphologyEx(cur, cv2.MORPH_OPEN, k_open)
+        thin = (cur > 0) & (opened == 0)
+        if not thin.any():
+            break
+        holes = binary_fill_holes(cur > 0) & (cur == 0)
+        holes_guard = (cv2.dilate(holes.astype(np.uint8), k_3) > 0) if holes.any() else np.zeros_like(cur, dtype=bool)
+        inward_bays = (cv2.morphologyEx(cur, cv2.MORPH_CLOSE, k_bay) > 0) & (cur == 0)
+        if inward_bays.any():
+            holes_guard = holes_guard | (cv2.dilate(inward_bays.astype(np.uint8), k_3) > 0)
+        dil_thin = (cv2.dilate(thin.astype(np.uint8), k_cross) > 0) & (~holes_guard)
+        # If an ultra-thin (<=0.45 mm) diagonal hairline (e.g. 'M' in Georgia Bold) is completely shielded
+        # by 1.30 mm inward_bays, fall back to a 1.05 mm bay guard when doing so does not pinch background slits.
+        ultra_thin = (cur > 0) & (cv2.morphologyEx(cur, cv2.MORPH_OPEN, k_3) == 0)
+        if ultra_thin.any() and float(min_stroke_mm) < 0.72:
+            dil_u = cv2.dilate(ultra_thin.astype(np.uint8), k_cross) > 0
+            blocked = ultra_thin & (cv2.dilate((dil_u & (~holes_guard)).astype(np.uint8), k_3) == 0)
+            if blocked.any():
+                k_slit_2 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (max(3, int(round(1.05 * ppm_f)) | 1),) * 2)
+                strict_bay = (cv2.morphologyEx(cur, cv2.MORPH_CLOSE, k_slit_2) > 0) & (cur == 0)
+                strict_guard = ((cv2.dilate(holes.astype(np.uint8), k_3) > 0) if holes.any() else np.zeros_like(cur, dtype=bool)) | (cv2.dilate(strict_bay.astype(np.uint8), k_3) > 0)
+                extra_dil = (cv2.dilate(blocked.astype(np.uint8), k_cross) > 0) & (~strict_guard)
+                if extra_dil.any():
+                    bg_b = (cur == 0).astype(np.uint8)
+                    bg_a = (~((cur > 0) | dil_thin | extra_dil)).astype(np.uint8)
+                    bg_thin_b = int(np.count_nonzero(bg_b & (~cv2.morphologyEx(bg_b, cv2.MORPH_OPEN, k_3))))
+                    bg_thin_a = int(np.count_nonzero(bg_a & (~cv2.morphologyEx(bg_a, cv2.MORPH_OPEN, k_3))))
+                    if bg_thin_a <= bg_thin_b:
+                        dil_thin = dil_thin | extra_dil
+        cand = (cur > 0) | dil_thin
+        if int(cv2.connectedComponents(cand.astype(np.uint8), connectivity=8)[0]) != n_cc0:
+            break
+        if _count_real_interior_holes(cand, ppm_f, min_hole_mm2=0.80) != n_h0:
+            break
+        if not np.any(cand != (cur > 0)):
+            break
+        cur = cand.astype(np.uint8)
+    return (cur > 0)[pad:-pad, pad:-pad]
+
+
+def _ensure_punctuation_dot_separation(
+    glyph_b: np.ndarray,
+    ch: str,
+    ppm: float,
+    *,
+    min_gap_mm: float = 0.68,
+) -> np.ndarray:
+    """Guarantee '!'/'?' keep a clean >=min_gap_mm gap and bold >=1.85 mm stem-aligned dot on expressive script fonts."""
+    arr = (glyph_b > 0).copy()
+    ppm_f = float(ppm)
+    if ch not in ("!", "?") or not arr.any() or ppm_f <= 0.0:
+        return arr
+    n_cc, cc_lab, st, _ = cv2.connectedComponentsWithStats(arr.astype(np.uint8), connectivity=8)
+    ys, xs = np.where(arr)
+    y0, y1 = int(ys.min()), int(ys.max())
+    gh = y1 - y0 + 1
+    if gh < max(6, int(round(2.5 * ppm_f))):
+        return arr
+    gap_px = max(2, int(math.ceil(float(min_gap_mm) * ppm_f)))
+    min_dot_px = max(3, int(round(1.90 * ppm_f)))
+    if n_cc - 1 >= 2:
+        by_top = sorted(range(1, n_cc), key=lambda l: int(st[l, cv2.CC_STAT_TOP]))
+        stem_lbl, dot_lbl = by_top[0], by_top[-1]
+        stem_bot = int(st[stem_lbl, cv2.CC_STAT_TOP] + st[stem_lbl, cv2.CC_STAT_HEIGHT] - 1)
+        dot_top = int(st[dot_lbl, cv2.CC_STAT_TOP])
+        stem_x0 = int(st[stem_lbl, cv2.CC_STAT_LEFT])
+        stem_x1 = stem_x0 + int(st[stem_lbl, cv2.CC_STAT_WIDTH]) - 1
+        dot_cx = float(st[dot_lbl, cv2.CC_STAT_LEFT] + 0.5 * st[dot_lbl, cv2.CC_STAT_WIDTH])
+        stem_cx = 0.5 * float(stem_x0 + stem_x1)
+        dot_a_mm2 = float(st[dot_lbl, cv2.CC_STAT_AREA]) / (ppm_f * ppm_f)
+        dot_w_mm = float(st[dot_lbl, cv2.CC_STAT_WIDTH]) / ppm_f
+        dot_h_mm = float(st[dot_lbl, cv2.CC_STAT_HEIGHT]) / ppm_f
+        if (
+            (dot_top - stem_bot - 1) >= gap_px
+            and abs(dot_cx - stem_cx) <= 0.85 * ppm_f
+            and dot_a_mm2 >= 2.10
+            and min(dot_w_mm, dot_h_mm) >= 1.55
+        ):
+            return arr
+    sr_a = y0 + max(2, int(round(0.58 * gh)))
+    sr_b = y0 + min(gh - min_dot_px - 1, int(round(0.84 * gh)))
+    if sr_b <= sr_a:
+        sr_a = max(y0 + 2, y1 - min_dot_px - gap_px - 1)
+        sr_b = max(sr_a + 1, y1 - min_dot_px)
+    row_widths = [int(arr[r, :].sum()) for r in range(sr_a, sr_b + 1)]
+    mid_row = sr_a + int(np.argmin(row_widths)) if row_widths else (y1 - min_dot_px - gap_px // 2)
+    min_stem_px = max(int(round(0.58 * gh)), int(round(3.0 * ppm_f))) if ch == "!" else max(2, int(round(0.55 * gh)))
+    g0 = max(y0 + min_stem_px, mid_row - gap_px // 2)
+    g1 = g0 + gap_px
+    dot_r = max(1.0, 1.02 * ppm_f)
+    need_h = g1 + int(math.ceil(2.0 * dot_r)) + 2
+    if need_h > arr.shape[0]:
+        arr = np.pad(arr, ((0, need_h - arr.shape[0]), (0, 0)), mode="constant", constant_values=False)
+    arr[g0:, :] = False
+    stem_xs = np.where(arr[y0:g0, :])[1]
+    bot_stem_xs = np.where(arr[max(y0, g0 - max(2, int(round(1.0 * ppm_f)))):g0, :])[1]
+    if len(stem_xs) > 0:
+        s_cx = 0.5 * float(int(stem_xs.min()) + int(stem_xs.max()))
+        b_cx = float(bot_stem_xs.mean()) if len(bot_stem_xs) > 0 else s_cx
+        cx_dot = int(round(0.65 * s_cx + 0.35 * b_cx))
+    else:
+        cx_dot = int(round(float(xs.mean())))
+    cx_dot = max(int(math.ceil(dot_r)) + 1, min(arr.shape[1] - 2 - int(math.ceil(dot_r)), cx_dot))
+    cy_dot = g1 + int(math.ceil(dot_r))
+    yy_d, xx_d = np.ogrid[:arr.shape[0], :arr.shape[1]]
+    arr[(xx_d - cx_dot) ** 2 + (yy_d - cy_dot) ** 2 <= dot_r ** 2] = True
+    arr[g0:g1, :] = False
+    return arr
 
 
 def _upsize_punctuation_dots(
@@ -416,6 +677,7 @@ def validate_stencil_plaque_mask(
     min_aperture_mm2: float = 3.0,
     min_sliver_mm: float = 0.80,
     min_expected_apertures: int = 0,
+    allow_raster_dust: bool = False,
 ) -> bool:
     """Verify a single-piece stencil-cutout sheet has pieces==1, peel-safe >=min_web_mm webs/bridges, and clean apertures."""
     m = stencil_fg > 0
@@ -465,7 +727,13 @@ def validate_stencil_plaque_mask(
     dt = cv2.distanceTransform(np.pad(m_hi, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
     r_px = 0.50 * float(min_web_mm) * eff_ppm
     er = (dt >= r_px).astype(np.uint8)
-    if int(cv2.connectedComponents(er, connectivity=8)[0] - 1) != 1:
+    if allow_raster_dust:
+        n_er, _, st_er, _ = cv2.connectedComponentsWithStats(er, connectivity=8)
+        min_er_sig_px = max(4, int(round(0.04 * eff_ppm * eff_ppm)))
+        sig_er_cc = sum(1 for lbl_e in range(1, n_er) if int(st_er[lbl_e, cv2.CC_STAT_AREA]) >= min_er_sig_px)
+        if sig_er_cc != 1:
+            return False
+    elif int(cv2.connectedComponents(er, connectivity=8)[0] - 1) != 1:
         return False
     er_holes = binary_fill_holes(er > 0) & (er == 0)
     n_er_h = int(cv2.connectedComponents(er_holes.astype(np.uint8), connectivity=8)[0] - 1)
@@ -501,10 +769,11 @@ def reinforce_stencil_sheet_webs(
     plaque_mask: Optional[np.ndarray],
     ppm: float,
     *,
-    min_neck_mm: float = 1.22,
+    min_neck_mm: float = 1.09,
     min_comp_area_mm2: float = 0.22,
     min_aperture_mm2: float = 3.2,
     bridge_px: Optional[int] = None,
+    max_pairs_per_comp: int = 1,
 ) -> np.ndarray:
     """Reinforce narrow solid-paper webs/pinches (<min_neck_mm) in a 1-piece stencil sheet without closing letter apertures."""
     fg = (stencil_fg > 0).copy()
@@ -512,7 +781,9 @@ def reinforce_stencil_sheet_webs(
     ppm_f = max(float(ppm), 1e-6)
     p2 = ppm_f * ppm_f
     H, W = fg.shape
-    b_px = int(bridge_px) if bridge_px is not None else max(3, int(math.ceil(max(1.15, min_neck_mm) * ppm_f)))
+    floor_mm = 1.06
+    eff_neck = max(floor_mm, float(min_neck_mm))
+    b_px = int(bridge_px) if bridge_px is not None else max(3, int(math.ceil(eff_neck * ppm_f)))
     base_h = binary_fill_holes(fg) & (~fg)
     n_bh, cc_bh, st_bh, _ = cv2.connectedComponentsWithStats(base_h.astype(np.uint8), connectivity=8)
     n_ap_lock = n_bh - 1
@@ -522,28 +793,49 @@ def reinforce_stencil_sheet_webs(
         b_lbl: float(st_bh[b_lbl, cv2.CC_STAT_AREA]) / p2
         for b_lbl in range(1, n_bh)
     }
-    eff_min_ap = max(1.8, min(float(min_aperture_mm2), 0.85 * min(orig_ap_areas_mm2.values(), default=float(min_aperture_mm2))))
+    eff_min_ap = max(1.8, min(float(min_aperture_mm2), 0.78 * min(orig_ap_areas_mm2.values(), default=float(min_aperture_mm2))))
     reinf_thicks = sorted(
         {
             b_px,
-            max(3, int(math.ceil(min_neck_mm * ppm_f))),
-            max(3, int(round(1.10 * ppm_f))),
+            max(3, int(math.ceil(eff_neck * ppm_f))),
+            max(3, int(round(eff_neck * ppm_f))),
         },
         reverse=True,
     )
     max_pinch_gap_px = 4.2 * ppm_f
-    for _r_it in range(8):
+    k_slit_chk = np.ones((max(3, int(round(0.50 * ppm_f)) | 1),) * 2, dtype=np.uint8)
+    for _r_it in range(18):
         ok_st, pinch_pairs = _find_glyph_edt_issues(
             fg,
             ppm_f,
-            min_neck_mm=float(min_neck_mm),
+            min_neck_mm=float(eff_neck),
             min_max_w_mm=2.0,
             min_area_mm2=25.0,
             min_comp_area_mm2=float(min_comp_area_mm2),
+            max_pairs_per_comp=int(max_pairs_per_comp),
         )
+        # Also catch lobes whose own width is 1.02..eff_neck mm (e.g. 'Y' V-bowl) that vanish from sub_eo at eff_neck
+        if eff_neck > 1.03:
+            ok_low, pairs_low = _find_glyph_edt_issues(
+                fg,
+                ppm_f,
+                min_neck_mm=1.02,
+                min_max_w_mm=2.0,
+                min_area_mm2=25.0,
+                min_comp_area_mm2=float(min_comp_area_mm2),
+                max_pairs_per_comp=int(max_pairs_per_comp),
+            )
+            if not ok_low and pairs_low:
+                seen_p = set(pinch_pairs)
+                for pr in pairs_low:
+                    if pr not in seen_p:
+                        pinch_pairs.append(pr)
+                        seen_p.add(pr)
+                ok_st = False
         if ok_st or not pinch_pairs:
             break
         progressed = False
+        # Try shortest pinch first and iterate any remaining pairs if an unbridgeable bay blocks progress.
         for pt1, pt2 in pinch_pairs:
             if math.hypot(pt2[0] - pt1[0], pt2[1] - pt1[1]) > max_pinch_gap_px:
                 continue
@@ -569,7 +861,7 @@ def reinforce_stencil_sheet_webs(
                     src_ids = ov_bh[ov_bh > 0]
                     if src_ids.size > 0:
                         orig_a = max(orig_ap_areas_mm2.get(int(bid), new_a) for bid in np.unique(src_ids))
-                        if new_a < 0.85 * orig_a:
+                        if new_a < 0.78 * orig_a:
                             ap_ok = False
                             break
                     hm = (cc_ch == h_lbl).astype(np.uint8)
@@ -579,9 +871,76 @@ def reinforce_stencil_sheet_webs(
                         break
                 if not ap_ok:
                     continue
+                x0_l = max(0, min(pt1[0], pt2[0]) - t_px - 4)
+                x1_l = min(W, max(pt1[0], pt2[0]) + t_px + 5)
+                y0_l = max(0, min(pt1[1], pt2[1]) - t_px - 4)
+                y1_l = min(H, max(pt1[1], pt2[1]) + t_px + 5)
+                lb_l = (~fg[y0_l:y1_l, x0_l:x1_l]).astype(np.uint8)
+                la_l = (~cand_fg[y0_l:y1_l, x0_l:x1_l]).astype(np.uint8)
+                tb_l = int(np.count_nonzero(lb_l & (~cv2.morphologyEx(lb_l, cv2.MORPH_OPEN, k_slit_chk))))
+                ta_l = int(np.count_nonzero(la_l & (~cv2.morphologyEx(la_l, cv2.MORPH_OPEN, k_slit_chk))))
+                slit_reject = (
+                    (eff_neck >= 1.25 and ta_l > tb_l)
+                    or (ta_l - tb_l >= 5)
+                    or (
+                        (tb_l >= 4 and ta_l - tb_l >= 4)
+                        if int(max_pairs_per_comp) > 1
+                        else (ta_l >= 7 and ta_l - tb_l >= 2)
+                    )
+                )
+                if slit_reject:
+                    continue
                 fg = cand_fg
                 progressed = True
                 break
+            else:
+                # Pinch across a serif/concave bay mouth (e.g. 'M'/'E'/'S'/'Y') where direct pt1->pt2 crosses a glyph bar:
+                # slightly ease the pinched bay wall around the midpoint of (pt1, pt2) without splitting any glyph hole.
+                mx, my = (pt1[0] + pt2[0]) // 2, (pt1[1] + pt2[1]) // 2
+                r_ease = max(2, int(math.ceil(0.85 * eff_neck * ppm_f)))
+                y0_e, y1_e = max(0, my - r_ease), min(H, my + r_ease + 1)
+                x0_e, x1_e = max(0, mx - r_ease), min(W, mx + r_ease + 1)
+                sub_fg = fg[y0_e:y1_e, x0_e:x1_e]
+                if sub_fg.any() and (~sub_fg).any():
+                    k_c = max(5, int(math.ceil((eff_neck + 0.35) * ppm_f)) | 1)
+                    k_el = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_c, k_c))
+                    sub_closed = cv2.morphologyEx(sub_fg.astype(np.uint8), cv2.MORPH_CLOSE, k_el) > 0
+                    # Only flip the 1-px skin of the pinched bay wall so serif strokes never thin below 0.50 mm
+                    edge_flip = (cv2.dilate(sub_fg.astype(np.uint8), np.ones((3, 3), dtype=np.uint8)) > 0) & (~sub_fg) & sub_closed
+                    if edge_flip.any():
+                        cand_sub = (sub_fg | edge_flip) & plq[y0_e:y1_e, x0_e:x1_e]
+                        let_b = (~sub_fg).astype(np.uint8)
+                        let_a = (~cand_sub).astype(np.uint8)
+                        thin_b = int(np.count_nonzero(let_b & (~cv2.morphologyEx(let_b, cv2.MORPH_OPEN, k_slit_chk))))
+                        thin_a = int(np.count_nonzero(let_a & (~cv2.morphologyEx(let_a, cv2.MORPH_OPEN, k_slit_chk))))
+                        if thin_a <= thin_b:
+                            cand_fg = fg.copy()
+                            cand_fg[y0_e:y1_e, x0_e:x1_e] = cand_sub
+                            if int(cv2.connectedComponents(cand_fg.astype(np.uint8), connectivity=8)[0] - 1) == 1:
+                                cand_h = binary_fill_holes(cand_fg) & (~cand_fg)
+                                n_ch, cc_ch, st_ch, _ = cv2.connectedComponentsWithStats(cand_h.astype(np.uint8), connectivity=8)
+                                if (n_ch - 1) == n_ap_lock:
+                                    ap_ok2 = True
+                                    for h_lbl in range(1, n_ch):
+                                        new_a = float(st_ch[h_lbl, cv2.CC_STAT_AREA]) / p2
+                                        if new_a < eff_min_ap:
+                                            ap_ok2 = False
+                                            break
+                                        ov_bh = cc_bh[cc_ch == h_lbl]
+                                        src_ids = ov_bh[ov_bh > 0]
+                                        if src_ids.size > 0:
+                                            orig_a = max(orig_ap_areas_mm2.get(int(bid), new_a) for bid in np.unique(src_ids))
+                                            if new_a < 0.78 * orig_a:
+                                                ap_ok2 = False
+                                                break
+                                        hm = (cc_ch == h_lbl).astype(np.uint8)
+                                        dt_hm = cv2.distanceTransform(np.pad(hm, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
+                                        if (2.0 * float(dt_hm.max()) / ppm_f) < 0.82:
+                                            ap_ok2 = False
+                                            break
+                                    if ap_ok2 and np.any(cand_fg != fg):
+                                        fg = cand_fg
+                                        progressed = True
         if not progressed:
             break
     return fg
@@ -592,14 +951,23 @@ def build_stencil_plaque_layer(
     letters_mask: np.ndarray,
     ppm: float,
     *,
-    bridge_w_mm: float = 1.22,
-    min_border_mm: float = 2.55,
-    min_web_mm: float = 1.25,
+    bridge_w_mm: float = 1.09,
+    min_border_mm: float = 2.15,
+    min_web_mm: float = 1.09,
     clip_mask: Optional[np.ndarray] = None,
+    paper_finish: str = "matte",
+    font_style: str = "auto",
 ) -> Dict[str, Any]:
     """Build a 1-piece-per-sheet inverted stencil-window plaque (solid dark bg + single-piece bridged light fg)."""
+    del font_style
     ppm_f = max(float(ppm), 1e-6)
     p2 = ppm_f * ppm_f
+    is_glitter = str(paper_finish or "").strip().lower() == "glitter"
+    floor_mm = float(GLITTER_MIN_PEEL_NECK_MM) if is_glitter else 1.06
+    eff_bridge_mm = max(floor_mm, float(bridge_w_mm), 1.12 if not is_glitter else 1.40)
+    eff_min_web_mm = max(floor_mm, float(min_web_mm), 1.12 if not is_glitter else 1.40)
+    eff_gap_mm = max(eff_min_web_mm + 0.03, 1.38 if is_glitter else 1.14)
+
     plq = binary_fill_holes(plaque_mask > 0)
     n_p, cc_p, st_p, _ = cv2.connectedComponentsWithStats(plq.astype(np.uint8), connectivity=8)
     if n_p > 2:
@@ -607,10 +975,10 @@ def build_stencil_plaque_layer(
 
     cur_letters = _fill_subkerf_aa_holes(letters_mask > 0, ppm_f, max_speck_mm2=0.25)
     cur_letters = _upsize_punctuation_dots(
-        cur_letters, ppm_f, target_diam_mm=2.25, min_gap_mm=max(float(min_web_mm) + 0.05, 1.30), min_non_dot_area_mm2=3.55
+        cur_letters, ppm_f, target_diam_mm=2.15, min_gap_mm=eff_gap_mm, min_non_dot_area_mm2=3.55
     )
     cur_letters = _enforce_min_aperture_gaps(
-        cur_letters, ppm_f, min_gap_mm=max(float(min_web_mm) + 0.05, 1.30)
+        cur_letters, ppm_f, min_gap_mm=eff_gap_mm
     )
 
     # Guarantee solid >= min_border_mm outer plaque frame around every letter/punctuation cutout
@@ -631,13 +999,12 @@ def build_stencil_plaque_layer(
         cur_letters = cur_letters & plq
 
     # Iteratively connect every enclosed counter island (A, B, D, O, P, Q, R, 0, 4, 6, 8, 9, %) into the outer plaque
-    # using a crisp ~1.18-1.25 mm cardinal stencil bridge that preserves crossbars and vertical stems.
+    # at natural thin-stroke / stem-junction points with delicate 1.06-1.12 mm hair-bridges (>= 1.35 mm for glitter).
     H, W = plq.shape
-    eff_bridge_mm = max(1.15, float(bridge_w_mm) - 0.04)
     bridge_px = max(3, int(math.ceil(eff_bridge_mm * ppm_f)))
     lo_b = (bridge_px - 1) // 2
     hi_b = bridge_px - 1 - lo_b
-    k_sliv_d = max(3, int(round(0.55 * ppm_f)) | 1)
+    k_sliv_d = 3
     k_sliv = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_sliv_d, k_sliv_d))
     k_roi = np.ones((3, 3), dtype=np.uint8)
 
@@ -652,6 +1019,7 @@ def build_stencil_plaque_layer(
         orig_islands_mask = np.zeros_like(stencil_fg, dtype=bool)
 
     bridges_added = 0
+    bridge_records: List[Dict[str, Any]] = []
     cardinal_dirs = (("up", 0, -1), ("down", 0, 1), ("left", -1, 0), ("right", 1, 0))
 
     for _guard in range(64):
@@ -683,6 +1051,7 @@ def build_stencil_plaque_layer(
             other_orig_isl = orig_islands_mask & (~isl_mask)
 
             hys, hxs = np.where(host_ap_mask)
+            ocy = float(cy)
             if len(hys) > 0:
                 hx0, hx1 = int(hxs.min()), int(hxs.max())
                 hy0, hy1 = int(hys.min()), int(hys.max())
@@ -690,8 +1059,8 @@ def build_stencil_plaque_layer(
                 left_cov = float(host_ap_mask[hy0:hy1 + 1, hx0:hx0 + stem_w].any(axis=1).mean())
                 right_cov = float(host_ap_mask[hy0:hy1 + 1, max(0, hx1 - stem_w + 1):hx1 + 1].any(axis=1).mean())
                 tall_enough = (hy1 - hy0) >= int(round(4.0 * ppm_f))
-                has_left_stem = tall_enough and (left_cov >= 0.82)
-                has_right_stem = tall_enough and (not has_left_stem) and (right_cov >= 0.82)
+                has_left_stem = tall_enough and (left_cov >= 0.80)
+                has_right_stem = tall_enough and (not has_left_stem) and (right_cov >= 0.80)
                 other_in_host = other_orig_isl[hy0:hy1 + 1, hx0:hx1 + 1]
                 is_stacked_dual_8 = False
                 stacked_want_dir = "up"
@@ -727,153 +1096,236 @@ def build_stencil_plaque_layer(
                 stacked_want_dir = "up"
                 is_apex_arch_glyph = False
 
+            # Build multi-anchor thin-stroke / stem-junction candidate origins inside isl_mask
+            iys, ixs = np.where(isl_mask)
+            anchors: List[Tuple[str, int, int]] = [("center", cx, cy)]
+            if len(iys) > 0:
+                iy0, iy1 = int(iys.min()), int(iys.max())
+                ix0, ix1 = int(ixs.min()), int(ixs.max())
+                ih = iy1 - iy0 + 1
+                # Top-third thin-stroke apex (O/0/Q/D/B upper hairline)
+                top_slice = dt_isl.copy()
+                top_slice[iy0 + max(1, ih // 3):, :] = -1.0
+                if float(top_slice.max()) > 0.0:
+                    ty_a, tx_a = np.unravel_index(int(np.argmax(top_slice)), top_slice.shape)
+                    anchors.append(("top", int(tx_a), int(ty_a)))
+                # Bottom-third thin-stroke nadir / bowl-stem join (O/0/9/R/P/B/4/8 waist)
+                bot_slice = dt_isl.copy()
+                bot_slice[:max(0, iy1 - max(1, ih // 3) + 1), :] = -1.0
+                if float(bot_slice.max()) > 0.0:
+                    by_a, bx_a = np.unravel_index(int(np.argmax(bot_slice)), bot_slice.shape)
+                    anchors.append(("bot", int(bx_a), int(by_a)))
+                if has_left_stem or has_right_stem:
+                    # Bowl-to-stem junction anchor rows (upper ~22% and lower ~78% of counter height)
+                    for tag_s, y_frac in (("stem_top", 0.22), ("stem_bot", 0.78)):
+                        ry_s = max(iy0, min(iy1, iy0 + int(round(y_frac * (ih - 1)))))
+                        xs_row = np.where(isl_mask[ry_s, :])[0]
+                        if len(xs_row) > 0:
+                            sx_s = int(xs_row[len(xs_row) // 2])
+                            anchors.append((tag_s, sx_s, int(ry_s)))
+                if is_stacked_dual_8:
+                    # Waist anchor near crossover pinch for natural calligraphic '8' waist bridge
+                    wy_8 = max(iy0, min(iy1, iy1 - max(0, ih // 5) if float(cy) < ocy else iy0 + max(0, ih // 5)))
+                    xs_w8 = np.where(isl_mask[wy_8, :])[0]
+                    if len(xs_w8) > 0:
+                        anchors.append(("waist_8", int(xs_w8[len(xs_w8) // 2]), int(wy_8)))
+                if is_apex_arch_glyph:
+                    # Upper-half lateral leg anchor (preserves apex & horizontal crossbar on 'A')
+                    ay_a = max(iy0, min(iy1, iy0 + max(1, int(round(0.35 * (ih - 1))))))
+                    xs_aa = np.where(isl_mask[ay_a, :])[0]
+                    if len(xs_aa) > 0:
+                        anchors.append(("leg_upper", int(xs_aa[len(xs_aa) // 2]), int(ay_a)))
+
+            seen_anc: set = set()
+            uniq_anchors: List[Tuple[str, int, int]] = []
+            for a_tag, ax, ay in anchors:
+                if (ax, ay, a_tag) not in seen_anc:
+                    seen_anc.add((ax, ay, a_tag))
+                    uniq_anchors.append((a_tag, ax, ay))
+
             for allow_merged_target in (False, True):
                 found_in_pass = False
-                for dname, dx, dy in cardinal_dirs:
-                    x, y = cx, cy
-                    hit_target = False
-                    cut_steps = 0
-                    in_letter = False
-                    tx, ty = cx, cy
-                    while True:
-                        x += dx
-                        y += dy
-                        if not (0 <= x < W and 0 <= y < H):
-                            break
-                        if not plq[y, x]:
-                            break
-                        if (not allow_merged_target) and other_orig_isl[y, x]:
-                            # Never shoot across an interior crossbar into a sibling counter island (e.g. '8', 'B')
-                            break
-                        target_hit = main_mask[y, x] if allow_merged_target else orig_main_mask[y, x]
-                        if target_hit:
-                            hit_target = True
-                            tx = min(W - 1, max(0, x + dx)) if plq[min(H - 1, max(0, y + dy)), min(W - 1, max(0, x + dx))] else x
-                            ty = min(H - 1, max(0, y + dy)) if plq[min(H - 1, max(0, y + dy)), min(W - 1, max(0, x + dx))] else y
-                            break
-                        if cur_letters[y, x]:
-                            in_letter = True
-                            cut_steps += 1
-                        elif cc_lab[y, x] != isl_lbl:
-                            break
-                    if not hit_target or not in_letter or cut_steps <= 0:
-                        continue
+                for a_tag, ax, ay in uniq_anchors:
+                    for dname, dx, dy in cardinal_dirs:
+                        x, y = ax, ay
+                        hit_target = False
+                        cut_steps = 0
+                        in_letter = False
+                        tx, ty = ax, ay
+                        while True:
+                            x += dx
+                            y += dy
+                            if not (0 <= x < W and 0 <= y < H):
+                                break
+                            if not plq[y, x]:
+                                break
+                            if (not allow_merged_target) and other_orig_isl[y, x]:
+                                # Never shoot across an interior crossbar into a sibling counter island (e.g. '8', 'B')
+                                break
+                            target_hit = main_mask[y, x] if allow_merged_target else orig_main_mask[y, x]
+                            if target_hit:
+                                hit_target = True
+                                tx = min(W - 1, max(0, x + dx)) if plq[min(H - 1, max(0, y + dy)), min(W - 1, max(0, x + dx))] else x
+                                ty = min(H - 1, max(0, y + dy)) if plq[min(H - 1, max(0, y + dy)), min(W - 1, max(0, x + dx))] else y
+                                break
+                            if cur_letters[y, x]:
+                                in_letter = True
+                                cut_steps += 1
+                            elif cc_lab[y, x] != isl_lbl:
+                                break
+                        if not hit_target or not in_letter or cut_steps <= 0:
+                            continue
 
-                    exits_outer = (
-                        (dx < 0 and tx <= hx0)
-                        or (dx > 0 and tx >= hx1)
-                        or (dy < 0 and ty <= hy0)
-                        or (dy > 0 and ty >= hy1)
-                    )
-                    b_raw = np.zeros((H, W), dtype=bool)
-                    if dx != 0:
-                        x_a, x_b = min(cx, tx), max(cx, tx)
-                        b_raw[max(0, cy - lo_b):min(H, cy + hi_b + 1), x_a:x_b + 1] = True
-                    else:
-                        y_a, y_b = min(cy, ty), max(cy, ty)
-                        b_raw[y_a:y_b + 1, max(0, cx - lo_b):min(W, cx + hi_b + 1)] = True
-                    b_mask = b_raw & allowed_bridge_env
-                    cand_letters = cur_letters & (~b_mask)
-                    # Trim only razor-thin (<0.55mm) tips directly touching the bridge without eroding curved stroke ends
-                    roi_b = (cv2.dilate(b_mask.astype(np.uint8), k_roi) > 0) & host_ap_mask
-                    if roi_b.any():
-                        ys_r, xs_r = np.where(roi_b)
-                        ry0, ry1 = max(0, int(ys_r.min()) - k_sliv_d), min(H, int(ys_r.max()) + k_sliv_d + 1)
-                        rx0, rx1 = max(0, int(xs_r.min()) - k_sliv_d), min(W, int(xs_r.max()) + k_sliv_d + 1)
-                        sub_l = cand_letters[ry0:ry1, rx0:rx1].astype(np.uint8)
-                        op_sub = cv2.morphologyEx(sub_l, cv2.MORPH_OPEN, k_sliv) > 0
-                        spur = (sub_l > 0) & (~op_sub) & roi_b[ry0:ry1, rx0:rx1]
-                        if spur.any():
-                            cand_letters[ry0:ry1, rx0:rx1][spur] = False
-                    cand_stencil = plq & (~cand_letters)
-                    n_cc_after = int(cv2.connectedComponents(cand_stencil.astype(np.uint8), connectivity=8)[0] - 1)
-                    if n_cc_after >= (n_cc - 1):
-                        continue
-
-                    n_ap_after, _, st_ap_after, _ = cv2.connectedComponentsWithStats(cand_letters.astype(np.uint8), connectivity=8)
-                    n_ap_after -= 1
-                    splits = max(0, n_ap_after - n_ap_before)
-                    min_ap_a = min(
-                        (float(st_ap_after[k, cv2.CC_STAT_AREA]) / p2 for k in range(1, n_ap_after + 1)),
-                        default=0.0,
-                    )
-                    creates_confetti = 1 if min_ap_a < 3.2 else 0
-                    cut_mm = float(cut_steps) / ppm_f
-
-                    if has_left_stem:
-                        pref_dir = {"left": 0, "up": 1, "right": 2, "down": 3}[dname]
-                        rank = (
-                            1 if allow_merged_target else 0,
-                            creates_confetti,
-                            splits,
-                            0 if exits_outer else 1,
-                            pref_dir,
-                            int(round(cut_mm / 0.25)),
-                            cut_mm,
-                        )
-                    elif has_right_stem:
-                        pref_dir = {"right": 0, "up": 1, "left": 2, "down": 3}[dname]
-                        rank = (
-                            1 if allow_merged_target else 0,
-                            creates_confetti,
-                            splits,
-                            0 if exits_outer else 1,
-                            pref_dir,
-                            int(round(cut_mm / 0.25)),
-                            cut_mm,
-                        )
-                    elif is_stacked_dual_8:
-                        # Vertically stacked dual-counter glyph ('8'): bridge top arch 'up' and bottom arch 'down'
-                        # so figure-8 outer loops & central crossbar stay 100% symmetrical and legible.
-                        rank = (
-                            1 if allow_merged_target else 0,
-                            creates_confetti,
-                            0 if dname == stacked_want_dir else 1,
-                            0 if exits_outer else 1,
-                            splits,
-                            int(round(cut_mm / 0.25)),
-                            cut_mm,
-                        )
-                    elif is_apex_arch_glyph:
-                        exits_row_outer = (
-                            (dx < 0 and not host_ap_mask[ty, :max(0, tx)].any())
-                            or (dx > 0 and not host_ap_mask[ty, min(W, tx + 1):].any())
+                        exits_outer = (
+                            (dx < 0 and tx <= hx0)
+                            or (dx > 0 and tx >= hx1)
                             or (dy < 0 and ty <= hy0)
                             or (dy > 0 and ty >= hy1)
                         )
-                        # Preserve both pointed apex peak & horizontal crossbar on 'A' by bridging laterally across one leg
-                        pref_dir = {"left": 0, "right": 1, "up": 2, "down": 3}[dname]
-                        rank = (
-                            1 if allow_merged_target else 0,
-                            creates_confetti,
-                            splits,
-                            0 if exits_row_outer else 1,
-                            0 if dx != 0 else 1,
-                            pref_dir,
-                            int(round(cut_mm / 0.25)),
-                            cut_mm,
+                        b_raw = np.zeros((H, W), dtype=bool)
+                        if dx != 0:
+                            x_a, x_b = min(ax, tx), max(ax, tx)
+                            # Anchor cleanly into the wide core of isl_mask when a pointed counter corner tapers < bridge_px
+                            if (isl_mask[:, ax].sum()) < bridge_px and ((cx - ax) * dx) < 0:
+                                x_a, x_b = min(x_a, cx), max(x_b, cx)
+                            b_raw[max(0, ay - lo_b):min(H, ay + hi_b + 1), x_a:x_b + 1] = True
+                        else:
+                            y_a, y_b = min(ay, ty), max(ay, ty)
+                            # Anchor cleanly into the wide core of isl_mask (prevents 2px pointed apex tip pinches on 'A'/'4')
+                            if (isl_mask[ay, :].sum()) < bridge_px and ((cy - ay) * dy) < 0:
+                                y_a, y_b = min(y_a, cy), max(y_b, cy)
+                            b_raw[y_a:y_b + 1, max(0, ax - lo_b):min(W, ax + hi_b + 1)] = True
+                        b_mask = b_raw & allowed_bridge_env
+                        cand_letters = cur_letters & (~b_mask)
+                        # Trim only tiny isolated 1px spurs directly touching the bridge mouth without eroding bowls/serifs
+                        if eff_bridge_mm >= 1.20:
+                            roi_b = (cv2.dilate(b_mask.astype(np.uint8), k_roi) > 0) & host_ap_mask
+                            if roi_b.any():
+                                ys_r, xs_r = np.where(roi_b)
+                                ry0, ry1 = max(0, int(ys_r.min()) - k_sliv_d), min(H, int(ys_r.max()) + k_sliv_d + 1)
+                                rx0, rx1 = max(0, int(xs_r.min()) - k_sliv_d), min(W, int(xs_r.max()) + k_sliv_d + 1)
+                                sub_l = cand_letters[ry0:ry1, rx0:rx1].astype(np.uint8)
+                                op_sub = cv2.morphologyEx(sub_l, cv2.MORPH_OPEN, k_sliv) > 0
+                                spur = (sub_l > 0) & (~op_sub) & roi_b[ry0:ry1, rx0:rx1]
+                                if spur.any() and int(spur.sum()) <= max(3, int(round(0.25 * p2))):
+                                    cand_letters[ry0:ry1, rx0:rx1][spur] = False
+                        cand_stencil = plq & (~cand_letters)
+                        n_cc_after = int(cv2.connectedComponents(cand_stencil.astype(np.uint8), connectivity=8)[0] - 1)
+                        if n_cc_after >= (n_cc - 1):
+                            continue
+
+                        n_ap_after, _, st_ap_after, _ = cv2.connectedComponentsWithStats(cand_letters.astype(np.uint8), connectivity=8)
+                        n_ap_after -= 1
+                        splits = max(0, n_ap_after - n_ap_before)
+                        min_ap_a = min(
+                            (float(st_ap_after[k, cv2.CC_STAT_AREA]) / p2 for k in range(1, n_ap_after + 1)),
+                            default=0.0,
                         )
-                    else:
-                        lat_pen = 0 if exits_outer else (0 if dx != 0 else 1)
-                        cut_bucket = int(round(cut_mm / 0.25)) if exits_outer else 0
-                        pref_dir = (
-                            {"up": 0, "down": 1, "left": 2, "right": 3}[dname]
-                            if exits_outer
-                            else {"left": 0, "right": 1, "up": 2, "down": 3}[dname]
-                        )
-                        rank = (
-                            1 if allow_merged_target else 0,
-                            creates_confetti,
-                            splits,
-                            0 if exits_outer else 1,
-                            lat_pen,
-                            cut_bucket,
-                            pref_dir,
-                            cut_mm,
-                        )
-                    if best_choice is None or rank < best_choice[0]:
-                        best_choice = (rank, cand_letters, cand_stencil)
-                    found_in_pass = True
+                        creates_confetti = 1 if min_ap_a < 2.8 else 0
+                        cut_mm = float(cut_steps) / ppm_f
+
+                        if has_left_stem:
+                            # Prefer natural bowl-to-stem junction ('up'/'down' at top/bottom bowl join) so the solid
+                            # left vertical spine stays unbroken on 'P', 'R', 'D', and both loops of 'B' ('B' top='up', bottom='down').
+                            # For tall single-counter left-stem glyphs ('D'), prefer 'down' so the closed top bar stays intact.
+                            is_tall_d = (
+                                not other_in_host.any()
+                                and len(iys) > 0
+                                and (int(iys.max()) - int(iys.min()) + 1) >= 0.45 * max(1, hy1 - hy0 + 1)
+                            )
+                            anc_pen = 0 if a_tag in ("stem_top", "stem_bot", "top", "bot") else 1
+                            pref_dir = (
+                                {"down": 0, "up": 1, "left": 2, "right": 3}[dname]
+                                if is_tall_d
+                                else {"up": 0, "down": 1, "left": 2, "right": 3}[dname]
+                            )
+                            rank = (
+                                1 if allow_merged_target else 0,
+                                creates_confetti,
+                                splits,
+                                0 if exits_outer else 1,
+                                pref_dir,
+                                anc_pen,
+                                int(round(cut_mm / 0.25)),
+                                cut_mm,
+                            )
+                        elif has_right_stem:
+                            anc_pen = 0 if a_tag in ("stem_top", "stem_bot", "top", "bot") else 1
+                            pref_dir = {"up": 0, "down": 1, "right": 2, "left": 3}[dname]
+                            rank = (
+                                1 if allow_merged_target else 0,
+                                creates_confetti,
+                                splits,
+                                0 if exits_outer else 1,
+                                pref_dir,
+                                anc_pen,
+                                int(round(cut_mm / 0.25)),
+                                cut_mm,
+                            )
+                        elif is_stacked_dual_8:
+                            # '8' symmetrical apex/nadir bridges: top counter bridges 'up' (12 o'clock) and bottom counter
+                            # bridges 'down' (6 o'clock) so left/right figure-8 outer curves and middle crossbar stay 100% intact.
+                            is_sym_vert = (dname == stacked_want_dir and a_tag in ("top", "bot", "center"))
+                            is_waist_lat = (a_tag == "waist_8" and dx != 0)
+                            waist_pref = 0 if is_sym_vert else (1 if dname == stacked_want_dir else (2 if is_waist_lat else 3))
+                            rank = (
+                                1 if allow_merged_target else 0,
+                                creates_confetti,
+                                splits,
+                                0 if exits_outer else 1,
+                                waist_pref,
+                                int(round(cut_mm / 0.25)),
+                                cut_mm,
+                            )
+                        elif is_apex_arch_glyph:
+                            exits_row_outer = (
+                                (dx < 0 and not host_ap_mask[ty, :max(0, tx)].any())
+                                or (dx > 0 and not host_ap_mask[ty, min(W, tx + 1):].any())
+                                or (dy < 0 and ty <= hy0)
+                                or (dy > 0 and ty >= hy1)
+                            )
+                            # Preserve both pointed apex peak & horizontal crossbar on 'A' by bridging laterally at thin upper leg
+                            anc_pen = 0 if a_tag == "leg_upper" else 1
+                            pref_dir = {"left": 0, "right": 1, "up": 2, "down": 3}[dname]
+                            rank = (
+                                1 if allow_merged_target else 0,
+                                creates_confetti,
+                                splits,
+                                0 if exits_row_outer else 1,
+                                0 if dx != 0 else 1,
+                                anc_pen,
+                                pref_dir,
+                                int(round(cut_mm / 0.25)),
+                                cut_mm,
+                            )
+                        else:
+                            # Round/oval counters ('O', '0', 'Q', '6', '9'): prefer thin 12/6 o'clock hairline ('up'/'down')
+                            anc_pen = 0 if (dy != 0 and a_tag in ("top", "bot", "center")) else 1
+                            pref_dir = (
+                                {"up": 0, "down": 1, "left": 2, "right": 3}[dname]
+                                if exits_outer
+                                else {"left": 0, "right": 1, "up": 2, "down": 3}[dname]
+                            )
+                            rank = (
+                                1 if allow_merged_target else 0,
+                                creates_confetti,
+                                splits,
+                                0 if exits_outer else 1,
+                                int(round(cut_mm / 0.25)),
+                                0 if dy != 0 else 1,
+                                anc_pen,
+                                pref_dir,
+                                cut_mm,
+                            )
+                        if best_choice is None or rank < best_choice[0]:
+                            span_rec = {
+                                "dir": dname,
+                                "anchor_mm": (round(float(ax) / ppm_f, 3), round(float(ay) / ppm_f, 3)),
+                                "target_mm": (round(float(tx) / ppm_f, 3), round(float(ty) / ppm_f, 3)),
+                                "width_mm": round(eff_bridge_mm, 3),
+                            }
+                            best_choice = (rank, cand_letters, cand_stencil, span_rec)
+                        found_in_pass = True
                 if found_in_pass and not allow_merged_target:
                     break
 
@@ -893,7 +1345,8 @@ def build_stencil_plaque_layer(
             stencil_fg = plq & (~cur_letters)
             bridges_added += 1
         else:
-            _, cur_letters, stencil_fg = best_choice
+            _, cur_letters, stencil_fg, span_rec = best_choice
+            bridge_records.append(span_rec)
             bridges_added += 1
 
     # Prune any sub-1.5 mm^2 stray cutout specks inside stencil_fg (never real letters or >= 3.5 mm^2 dots)
@@ -904,17 +1357,44 @@ def build_stencil_plaque_layer(
             stencil_fg[cc_hf == lbl] = True
             cur_letters[cc_hf == lbl] = False
 
-    # Reinforce any narrow (<1.18 mm) solid-paper bay mouths (e.g. inside 'S', 'E', 'C', '3', '5', '2') or tight webs
+    # Reinforce any narrow (<eff_min_web_mm) solid-paper bay mouths (e.g. inside 'S', 'E', 'C', '3', '5', '2') or tight webs
     # in stencil_fg so mat-peel erosion stays strictly 1 CC without encroaching into adjacent letter bowls/counters.
     stencil_fg = reinforce_stencil_sheet_webs(
         stencil_fg,
         plq,
         ppm_f,
-        min_neck_mm=1.18,
+        min_neck_mm=eff_min_web_mm,
         min_comp_area_mm2=0.22,
         min_aperture_mm2=3.2,
         bridge_px=bridge_px,
+        max_pairs_per_comp=1,
     )
+    if not validate_stencil_plaque_mask(
+        stencil_fg,
+        ppm_f,
+        min_web_mm=max(1.06, eff_min_web_mm - 0.03),
+        min_aperture_mm2=3.05,
+        min_sliver_mm=0.80,
+    ):
+        cand_multi = reinforce_stencil_sheet_webs(
+            stencil_fg,
+            plq,
+            ppm_f,
+            min_neck_mm=eff_min_web_mm,
+            min_comp_area_mm2=0.22,
+            min_aperture_mm2=3.2,
+            bridge_px=bridge_px,
+            max_pairs_per_comp=16,
+        )
+        if validate_stencil_plaque_mask(
+            cand_multi,
+            ppm_f,
+            min_web_mm=max(1.06, eff_min_web_mm - 0.03),
+            min_aperture_mm2=3.05,
+            min_sliver_mm=0.80,
+            allow_raster_dust=True,
+        ):
+            stencil_fg = cand_multi
     cur_letters = plq & (~stencil_fg)
 
     n_final_cc = int(cv2.connectedComponents(stencil_fg.astype(np.uint8), connectivity=8)[0] - 1)
@@ -927,6 +1407,8 @@ def build_stencil_plaque_layer(
         "bridged_letters_mask": cur_letters,
         "expected_text_apertures": expected_apertures,
         "bridges_added": bridges_added,
+        "bridge_w_mm": round(eff_bridge_mm, 3),
+        "bridge_spans_mm": bridge_records,
     }
 
 
@@ -937,6 +1419,7 @@ def _find_glyph_edt_issues(
     min_max_w_mm: float = 2.05,
     min_area_mm2: float = 26.0,
     min_comp_area_mm2: float = 1.05,
+    max_pairs_per_comp: int = 1,
 ):
     """Audit glyphs via Gate #10 exact-EDT (20 px/mm) and return (ok, pinch_pairs_native_xy)."""
     m_full = mask_b > 0
@@ -995,13 +1478,13 @@ def _find_glyph_edt_issues(
     all_ok = True
     pinch_pairs = []
 
-    def _closest_pair_native(sub_cc, lobe_ids, ox, oy):
-        # Connect the largest lobe to its nearest sibling lobe across the pinch neck
+    def _all_pairs_native(sub_cc, lobe_ids, ox, oy):
+        # Connect each secondary lobe to the largest lobe (sorted shortest bridge first)
         areas = [int(np.count_nonzero(sub_cc == lid)) for lid in lobe_ids]
         main_id = lobe_ids[int(np.argmax(areas))]
         main_m = sub_cc == main_id
         d_map, (iy_m, ix_m) = distance_transform_edt(~main_m, return_indices=True)
-        best = None
+        out_pairs = []
         for lid in lobe_ids:
             if lid == main_id:
                 continue
@@ -1010,13 +1493,13 @@ def _find_glyph_edt_issues(
                 continue
             k = int(np.argmin(d_map[ly, lx]))
             dv = float(d_map[ly[k], lx[k]])
-            if best is None or dv < best[0]:
-                y2_h, x2_h = int(ly[k]), int(lx[k])
-                y1_h, x1_h = int(iy_m[y2_h, x2_h]), int(ix_m[y2_h, x2_h])
-                p1 = (x0 + int(round((ox + x1_h) * sx_to_native)), y0 + int(round((oy + y1_h) * sy_to_native)))
-                p2 = (x0 + int(round((ox + x2_h) * sx_to_native)), y0 + int(round((oy + y2_h) * sy_to_native)))
-                best = (dv, p1, p2)
-        return (best[1], best[2]) if best is not None else None
+            y2_h, x2_h = int(ly[k]), int(lx[k])
+            y1_h, x1_h = int(iy_m[y2_h, x2_h]), int(ix_m[y2_h, x2_h])
+            p1 = (x0 + int(round((ox + x1_h) * sx_to_native)), y0 + int(round((oy + y1_h) * sy_to_native)))
+            p2 = (x0 + int(round((ox + x2_h) * sx_to_native)), y0 + int(round((oy + y2_h) * sy_to_native)))
+            out_pairs.append((dv, p1, p2))
+        out_pairs.sort(key=lambda t: t[0])
+        return [(p1, p2) for _, p1, p2 in out_pairs[:max(1, int(max_pairs_per_comp))]]
 
     for lbl in range(1, n_b):
         if int(st_b[lbl, cv2.CC_STAT_AREA]) < min_comp_px:
@@ -1033,9 +1516,7 @@ def _find_glyph_edt_issues(
             return False, []
         if n_op - 1 > 1:
             all_ok = False
-            pair = _closest_pair_native(cc_op, list(range(1, n_op)), bx, by)
-            if pair is not None:
-                pinch_pairs.append(pair)
+            pinch_pairs.extend(_all_pairs_native(cc_op, list(range(1, n_op)), bx, by))
             continue
 
         sub_eo = (comp & (er_open[by:by + bh, bx:bx + bw] > 0)).astype(np.uint8)
@@ -1048,9 +1529,7 @@ def _find_glyph_edt_issues(
                 sig_ep = [el for el in range(1, n_ep) if int(counts[el]) >= min_pinch_seed_px]
                 if len(sig_ep) > 1:
                     all_ok = False
-                    pair = _closest_pair_native(cc_ep, sig_ep, bx, by)
-                    if pair is not None:
-                        pinch_pairs.append(pair)
+                    pinch_pairs.extend(_all_pairs_native(cc_ep, sig_ep, bx, by))
                     continue
 
         sub_ef = (comp & (er_fine[by:by + bh, bx:bx + bw] > 0)).astype(np.uint8)
@@ -1058,9 +1537,7 @@ def _find_glyph_edt_issues(
         sig_er = [el for el in range(1, n_er) if int(st_er[el, cv2.CC_STAT_AREA]) >= min_eroded_lobe_px]
         if len(sig_er) > 1:
             all_ok = False
-            pair = _closest_pair_native(cc_er, sig_er, bx, by)
-            if pair is not None:
-                pinch_pairs.append(pair)
+            pinch_pairs.extend(_all_pairs_native(cc_er, sig_er, bx, by))
 
     return all_ok, pinch_pairs
 
@@ -1114,15 +1591,17 @@ def reinforce_glyph_pinches(
         ok, pairs = _find_glyph_edt_issues(cur, ppm_f, min_neck_mm=eff_neck_mm)
         if ok:
             break
+        holes_cur = binary_fill_holes(cur) & (~cur)
+        holes_guard = (cv2.dilate(holes_cur.astype(np.uint8), np.ones((3, 3), dtype=np.uint8)) > 0) if holes_cur.any() else np.zeros_like(cur, dtype=bool)
         progressed = False
         if pairs:
             for p1, p2 in pairs:
                 if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > max_gap_px:
                     continue
                 for thick_px in thick_cands:
-                    cand = cur.astype(np.uint8).copy()
-                    cv2.line(cand, p1, p2, 1, thickness=thick_px)
-                    cand_b = cand > 0
+                    line_u8 = np.zeros_like(cur, dtype=np.uint8)
+                    cv2.line(line_u8, p1, p2, 1, thickness=thick_px)
+                    cand_b = cur | ((line_u8 > 0) & (~holes_guard))
                     if clip_mask is not None:
                         cand_b &= (clip_mask > 0)
                     n_cc1 = int(cv2.connectedComponents(cand_b.astype(np.uint8), connectivity=8)[0] - 1)
@@ -1136,7 +1615,7 @@ def reinforce_glyph_pinches(
                         break
         else:
             # Uniformly slender glyph components (e.g. '!' dot or narrow 'I'/'7' stem with max_w < eff_neck_mm):
-            # gently thicken ONLY those thin components by 1px while strictly preserving letter separation and holes.
+            # gently thicken ONLY those thin components by 1px strictly outward while preserving holes and letter separation.
             n_g, cc_g = cv2.connectedComponents(cur.astype(np.uint8), connectivity=8)
             for lbl in range(1, n_g):
                 comp = cc_g == lbl
@@ -1146,7 +1625,7 @@ def reinforce_glyph_pinches(
                 max_w_c = 2.0 * float(dt_c.max()) / ppm_f
                 if max_w_c >= eff_neck_mm + 0.10:
                     continue
-                dil_c = cv2.dilate(comp.astype(np.uint8), k_stem) > 0
+                dil_c = (cv2.dilate(comp.astype(np.uint8), k_stem) > 0) & (~holes_guard)
                 cand_b = cur | dil_c
                 if clip_mask is not None:
                     cand_b &= (clip_mask > 0)
@@ -1164,7 +1643,8 @@ def reinforce_glyph_pinches(
 
 def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
                             halo_step_mm=2.4, n_halos=2, styles=None,
-                            *, track_mm=1.45, stencil_mode=True):
+                            *, track_mm=1.35, stencil_mode=True,
+                            paper_finish="matte", prompt="", mode="", frame_shape=""):
     """Render pristine tracked cut-out letters guaranteed to fit strictly inside target_w_mm with stencil-safe webs."""
     for raw_ln in lines:
         cleaned = (raw_ln or "").strip()
@@ -1174,9 +1654,11 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
                 "(emoji and non-Latin glyphs cannot be cut cleanly on cardstock)."
             )
     if styles is None:
-        styles = ["rounded"] * len(lines)
+        styles = ["auto"] * len(lines)
     lines, styles = _wrap_long_lines(lines, styles, max_chars=18)
     ppm_f = float(ppm)
+    is_glitter = str(paper_finish or "").strip().lower() == "glitter"
+    eff_floor = float(GLITTER_MIN_PEEL_NECK_MM) if is_glitter else 1.09
     margin_mm = n_halos * halo_step_mm + (2.0 if stencil_mode else 5.0)
     in_w_px = max(32, int(round((target_w_mm - 2.0 * margin_mm) * ppm_f)))
     pad_px = max(18, int(round((margin_mm + 2.0) * ppm_f)))
@@ -1185,27 +1667,38 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
 
     tmp = Image.new("L", (max(2400, W * 2), 600), 0)
     dt = ImageDraw.Draw(tmp)
-    dot_diam_mm = 2.25 if stencil_mode else 1.85
-    dot_gap_mm = 1.30 if stencil_mode else 0.70
-    min_web_req_mm = 1.25 if stencil_mode else 0.0
-    eff_track_px = max(2, int(math.ceil(max(float(track_mm), 1.35) * ppm_f))) if stencil_mode else 0
+    dot_diam_mm = 2.15 if stencil_mode else 1.85
+    dot_gap_mm = max(eff_floor + 0.03, 1.38 if is_glitter else 1.12) if stencil_mode else 0.70
+    min_web_req_mm = max(eff_floor, 1.35 if is_glitter else 1.09) if stencil_mode else 0.0
+    eff_track_px = max(2, int(math.ceil(max(float(track_mm), min_web_req_mm + 0.05) * ppm_f))) if stencil_mode else 0
     space_px = max(6, int(round(2.8 * ppm_f)))
 
     def _all_glyphs_cuttable(mask_b: np.ndarray) -> bool:
-        if stencil_mode and _min_inter_cc_gap_mm(mask_b, ppm_f) < 1.18:
-            return False
+        if stencil_mode:
+            if _min_inter_cc_gap_mm(mask_b, ppm_f) < min_web_req_mm - 0.02:
+                return False
+            return validate_cuttable_glyph_mask(
+                mask_b,
+                ppm_f,
+                min_neck_mm=0.80,
+                min_max_w_mm=1.35,
+                min_area_mm2=8.0,
+                min_comp_area_mm2=1.05,
+            )
         return validate_cuttable_glyph_mask(
             mask_b,
             ppm_f,
-            min_neck_mm=1.02,
-            min_max_w_mm=2.15,
-            min_area_mm2=28.0,
+            min_neck_mm=max(1.02, eff_floor - 0.04),
+            min_max_w_mm=2.05,
+            min_area_mm2=26.0,
             min_comp_area_mm2=1.05,
         )
 
     def _render_single_line_tracked(txt: str, st: str, f_sz: int) -> np.ndarray:
-        font = _load_font_safe(st, f_sz)
-        if st == "script" or not stencil_mode:
+        fam = normalize_font_style_name(st, prompt=prompt, custom_text=txt, mode=mode, frame_shape=frame_shape)
+        font = _load_font_safe(fam, f_sz, prompt=prompt, custom_text=txt, mode=mode, frame_shape=frame_shape)
+        is_all_caps = txt == txt.upper()
+        if (fam == "script_bold" and not stencil_mode and not is_all_caps) or (not stencil_mode and fam == "script_bold" and not is_all_caps):
             bb2 = dt.textbbox((0, 0), txt, font=font)
             lw = max(8, bb2[2] - bb2[0] + 16)
             lh = max(12, bb2[3] - bb2[1] + 16)
@@ -1225,6 +1718,12 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
             im = Image.new("L", (cw, lh), 0)
             ImageDraw.Draw(im).text((4 - cb[0], y_off), ch, fill=255, font=font)
             arr_c = np.array(im) > 127
+            if ch in ("!", "?"):
+                arr_c = _ensure_punctuation_dot_separation(
+                    arr_c, ch, ppm_f, min_gap_mm=(1.15 if stencil_mode else 0.72)
+                )
+            elif ch not in ("i", "j", ":", ";", ".", ","):
+                arr_c = _thicken_hairline_glyph_strokes(arr_c, ppm_f)
             _, xs_c = np.where(arr_c)
             if len(xs_c) > 0:
                 cimgs.append(arr_c[:, int(xs_c.min()):int(xs_c.max()) + 1])
@@ -1252,8 +1751,9 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
         raw_sizes = []
         max_f_sz = max(48, int(round(16.0 * ppm_f))) if stencil_mode else 120
         for txt, st in zip(cur_lines, cur_styles):
-            f_ref = _load_font_safe(st, 120)
-            if st == "script" or not stencil_mode:
+            fam = normalize_font_style_name(st, prompt=prompt, custom_text=txt, mode=mode, frame_shape=frame_shape)
+            f_ref = _load_font_safe(fam, 120, prompt=prompt, custom_text=txt, mode=mode, frame_shape=frame_shape)
+            if (fam == "script_bold" and not stencil_mode) or not stencil_mode:
                 bb = dt.textbbox((0, 0), txt, font=f_ref)
                 tw = max(1, bb[2] - bb[0])
                 scale = min(1.0, (in_w_px * 0.92) / float(tw))
@@ -1268,8 +1768,8 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
                     cb = dt.textbbox((0, 0), ch, font=f_ref)
                     ink_120 += max(1, cb[2] - cb[0])
                 scale = min(1.0, ink_budget / float(max(1, ink_120)))
-            if len(cur_lines) > 1 and st == "script":
-                scale *= 0.80
+            if len(cur_lines) > 1 and fam == "script_bold":
+                scale *= 0.85
             raw_sizes.append(min(max_f_sz, max(10, int(round(120 * scale)))))
         if uniform_font and len(raw_sizes) > 1:
             uni_sz = min(raw_sizes)
@@ -1315,29 +1815,17 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
 
         canvas = _polish_dots_and_gaps(raw_canvas)
 
-        if (
-            (not stencil_mode or _min_inter_cc_gap_mm(canvas, ppm_f) >= min_web_req_mm)
-            and validate_cuttable_glyph_mask(
-                canvas,
-                ppm_f,
-                min_neck_mm=GLYPH_REINFORCE_FLOOR_MM,
-                min_max_w_mm=2.15,
-                min_area_mm2=28.0,
-                min_comp_area_mm2=1.05,
-            )
-        ):
+        if _all_glyphs_cuttable(canvas):
             return canvas
 
-        reinf = _polish_dots_and_gaps(reinforce_glyph_pinches(canvas, ppm_f, min_neck_mm=GLYPH_REINFORCE_FLOOR_MM))
+        reinf_floor = (0.85 if stencil_mode else GLYPH_REINFORCE_FLOOR_MM)
+        reinf = _polish_dots_and_gaps(reinforce_glyph_pinches(canvas, ppm_f, min_neck_mm=reinf_floor))
         if (
             int(cv2.connectedComponents(reinf.astype(np.uint8), connectivity=8)[0] - 1) == n_raw
             and _count_real_interior_holes(reinf, ppm_f, min_hole_mm2=1.0) == h_raw
             and _all_glyphs_cuttable(reinf)
         ):
             return reinf
-
-        if _all_glyphs_cuttable(canvas):
-            return canvas
 
         # Allow subtle 1px boldening only if it NEVER merges CCs, seals real counter holes (>=1.0mm^2), or breaks stencil webs
         k_b3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))

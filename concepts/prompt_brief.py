@@ -31,7 +31,10 @@ from contracts import (
     SIZE_PRESETS_MM,
     SampleNotFoundError,
     UpstreamProviderError,
+    VALID_FONT_STYLES,
+    VALID_LETTERING_MODES,
     VALID_MODES,
+    VALID_STYLE_PROFILES,
     normalize_custom_palette,
     normalize_palette_finishes,
     normalize_typographic_punctuation,
@@ -521,6 +524,46 @@ def _extract_quoted_text(text: str) -> Optional[str]:
     return extracted
 
 
+_STYLE_PROFILE_CONTOUR_RE = re.compile(
+    r"\b(?:contour[\s_-]?relief|stepped[\s_-]?contour|layered[\s_-]?contour|mandala[\s_-]?landscape|tonal[\s_-]?ramp)\b",
+    re.IGNORECASE,
+)
+_FONT_STYLE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("classic_serif", re.compile(r"\b(?:classic[\s_-]?serif|victorian[\s_-]?serif|serif(?:\s+font)?)\b", re.IGNORECASE)),
+    ("storybook_display", re.compile(r"\b(?:storybook[\s_-]?display|storybook(?:\s+font)?|fairytale[\s_-]?font)\b", re.IGNORECASE)),
+    ("retro_rounded", re.compile(r"\b(?:retro[\s_-]?rounded|retro(?:\s+font)?|typewriter(?:\s+font)?)\b", re.IGNORECASE)),
+    ("art_deco", re.compile(r"\b(?:art[\s_-]?deco(?:\s+font)?|geometric[\s_-]?deco)\b", re.IGNORECASE)),
+    ("script_bold", re.compile(r"\b(?:script[\s_-]?bold|bold[\s_-]?script|brush[\s_-]?script|calligraph\w*|cursive)\b", re.IGNORECASE)),
+    ("clean_sans", re.compile(r"\b(?:clean[\s_-]?sans|sans[\s_-]?serif|modern[\s_-]?sans)\b", re.IGNORECASE)),
+)
+_LETTERING_MODE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("applique_letters", re.compile(r"\b(?:applique[\s_-]?letters|loose[\s_-]?letters|separate[\s_-]?letters|individual[\s_-]?letters)\b", re.IGNORECASE)),
+    ("stencil_cutout", re.compile(r"\b(?:stencil[\s_-]?cutout|single[\s_-]?piece[\s_-]?stencil|stencil[\s_-]?plaque)\b", re.IGNORECASE)),
+)
+
+
+def _match_style_profile_in_text(pl: str) -> Optional[str]:
+    if _STYLE_PROFILE_CONTOUR_RE.search(pl):
+        return "contour_relief"
+    if re.search(r"\bclassic[\s_-]?profile\b", pl):
+        return "classic"
+    return None
+
+
+def _match_font_style_in_text(pl: str) -> Optional[str]:
+    for key, pat in _FONT_STYLE_PATTERNS:
+        if pat.search(pl):
+            return key
+    return None
+
+
+def _match_lettering_mode_in_text(pl: str) -> Optional[str]:
+    for key, pat in _LETTERING_MODE_PATTERNS:
+        if pat.search(pl):
+            return key
+    return None
+
+
 def parse_user_prompt(
     prompt_text: str,
     has_uploaded_photo: bool = False,
@@ -579,10 +622,14 @@ def parse_user_prompt(
         else:
             w_mm, h_mm = 203.2, 203.2
 
+    style_profile = _match_style_profile_in_text(pl) or "classic"
+    font_style = _match_font_style_in_text(pl) or "auto"
+    lettering_mode = _match_lettering_mode_in_text(pl) or "stencil_cutout"
+
     if _TIER_EXPRESS_RE.search(pl):
         tier, target_layers = "Express", 6
     elif _TIER_DELUXE_RE.search(pl):
-        tier, target_layers = "Deluxe", 14
+        tier, target_layers = "Deluxe", (16 if style_profile == "contour_relief" else 14)
     else:
         tier, target_layers = "Standard", 10
 
@@ -649,6 +696,9 @@ def parse_user_prompt(
         "custom_palette": custom_palette,
         "palette_locked": palette_locked,
         "palette_finishes": palette_finishes,
+        "style_profile": style_profile,
+        "font_style": font_style,
+        "lettering_mode": lettering_mode,
         "ambiguities": ambiguities,
         "parse_ms": round((time.time() - t0) * 1000.0, 3),
     }
@@ -724,6 +774,7 @@ def optimize_cardstock_prompt(
     h_mm: Optional[float] = None,
     palette_locked: bool = False,
     palette_finishes: Optional[Dict[str, str]] = None,
+    style_profile: str = "classic",
 ) -> str:
     """Build a flat-vector gouache, bold-silhouette, zero-gradient cardstock-native prompt."""
     base = (user_prompt or "").strip()
@@ -800,6 +851,12 @@ def optimize_cardstock_prompt(
     )
     if pal_line:
         parts.append(pal_line)
+    if str(style_profile or "").strip().lower() == "contour_relief" and not is_diecut and mode != "led_lightbox":
+        parts.append(
+            "Contour-relief style: compose 3-4 clean tonal depth zones with smooth stepped contour bands "
+            "(aurora ribbons, layered wave geometry, clean geometric architectural lines), bold single-piece "
+            "bridgeable silhouettes, and zero noisy micro-texture."
+        )
     # Omit raster lettering even when custom_text is present so typography is synthesized as a clean vector plaque.
     _ = custom_text
     return " ".join(parts)
@@ -816,6 +873,9 @@ def optimize(
     h_mm: Optional[float] = None,
     palette_locked: Optional[bool] = None,
     palette_finishes: Optional[Dict[str, str]] = None,
+    style_profile: Optional[str] = None,
+    font_style: Optional[str] = None,
+    lettering_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Validate inputs and produce a cardstock-native prompt and parsed natural-language CraftSpec."""
     raw_prompt = prompt if isinstance(prompt, str) else ""
@@ -858,6 +918,21 @@ def optimize(
     eff_w_mm = parsed["w_mm"] if w_mm is None else float(w_mm)
     eff_h_mm = parsed["h_mm"] if h_mm is None else float(h_mm)
     eff_frame_shape = parsed["frame_shape"] if frame_shape is None else frame_shape
+    eff_style_profile = (
+        str(style_profile).strip().lower()
+        if style_profile is not None and str(style_profile).strip()
+        else str(parsed.get("style_profile") or "classic")
+    )
+    eff_font_style = (
+        str(font_style).strip().lower()
+        if font_style is not None and str(font_style).strip()
+        else str(parsed.get("font_style") or "auto")
+    )
+    eff_lettering_mode = (
+        str(lettering_mode).strip().lower()
+        if lettering_mode is not None and str(lettering_mode).strip()
+        else str(parsed.get("lettering_mode") or "stencil_cutout")
+    )
     norm_spec = validate_and_normalize_spec(
         CraftSpec(
             prompt=clean_prompt,
@@ -869,9 +944,13 @@ def optimize(
             pack_theme=parsed["pack_theme"],
             max_layers=parsed["target_layers"],
             custom_text=clean_text,
+            allow_multipiece_applique=(eff_lettering_mode == "applique_letters"),
             custom_palette=norm_palette,
             palette_locked=eff_locked,
             palette_finishes=norm_finishes,
+            style_profile=eff_style_profile,
+            font_style=eff_font_style,
+            lettering_mode=eff_lettering_mode,
         )
     )
     parsed["mode"] = norm_spec.mode
@@ -885,6 +964,9 @@ def optimize(
         parsed["custom_palette"] = norm_spec.custom_palette
     parsed["palette_locked"] = bool(norm_spec.palette_locked)
     parsed["palette_finishes"] = norm_spec.palette_finishes
+    parsed["style_profile"] = norm_spec.style_profile
+    parsed["font_style"] = norm_spec.font_style
+    parsed["lettering_mode"] = norm_spec.lettering_mode
     return {
         "optimized_prompt": optimize_cardstock_prompt(
             clean_prompt,
@@ -896,6 +978,7 @@ def optimize(
             h_mm=norm_spec.h_mm,
             palette_locked=bool(norm_spec.palette_locked),
             palette_finishes=norm_spec.palette_finishes,
+            style_profile=norm_spec.style_profile,
         ),
         "parsed_spec": parsed,
     }
@@ -988,6 +1071,7 @@ def parse_edit(edit_prompt: str) -> Dict[str, Any]:
 
     pack_theme = _match_edit_pack_theme(pl)
 
+    deluxe_requested = False
     max_layers_budget: Optional[int] = None
     layers_delta: Optional[int] = None
     m_lay = re.search(r'(?:simplify\s+to|under|max(?:imum)?|reduce\s+to|increase\s+to|bump\s+to|expand\s+to|set(?:\s+layers?)?\s+to|use|make(?:\s+it)?|change\s+to|switch\s+to|to)\s+(?<!\d)(\d+)\s*[-\s]?layers?\b', pl)
@@ -1004,7 +1088,8 @@ def parse_edit(edit_prompt: str) -> Dict[str, Any]:
         if re.search(r"\bexpress\b", pl):
             max_layers_budget = MIN_LAYERS
         elif re.search(r"\bdeluxe\b", pl):
-            max_layers_budget = MAX_LAYERS
+            deluxe_requested = True
+            max_layers_budget = 16 if _match_style_profile_in_text(pl) == "contour_relief" else 14
         elif _EDIT_FEWER_LAYERS_RE.search(pl):
             layers_delta = -2
         elif _EDIT_MORE_LAYERS_RE.search(pl):
@@ -1014,6 +1099,9 @@ def parse_edit(edit_prompt: str) -> Dict[str, Any]:
 
     size_preset, w_mm, h_mm = _parse_edit_size(pl)
     converter_id, vivid_palette = _match_edit_converter(pl)
+    edit_style_profile = _match_style_profile_in_text(pl)
+    edit_font_style = _match_font_style_in_text(pl)
+    edit_lettering_mode = _match_lettering_mode_in_text(pl)
     pal_info = parse_limited_palette_and_finishes(cmd_text)
     edit_colors = list(pal_info.get("colors") or [])
     edit_palette: Optional[List[str]] = edit_colors if len(edit_colors) >= 2 else None
@@ -1031,6 +1119,7 @@ def parse_edit(edit_prompt: str) -> Dict[str, Any]:
         "filigree_style": filigree_style,
         "pack_theme": pack_theme,
         "max_layers_budget": max_layers_budget,
+        "deluxe_requested": deluxe_requested,
         "layers_delta": layers_delta,
         "replace_text": replace_text,
         "clear_text": clear_text,
@@ -1044,6 +1133,9 @@ def parse_edit(edit_prompt: str) -> Dict[str, Any]:
         "custom_palette": edit_palette,
         "palette_locked": edit_palette_locked,
         "palette_finishes": edit_palette_finishes,
+        "style_profile": edit_style_profile,
+        "font_style": edit_font_style,
+        "lettering_mode": edit_lettering_mode,
     }
 
 
@@ -1070,6 +1162,9 @@ def apply_edit_to_spec(
         muts.get("w_mm") is not None,
         muts.get("converter_id") is not None,
         muts.get("custom_palette") is not None,
+        muts.get("style_profile") is not None,
+        muts.get("font_style") is not None,
+        muts.get("lettering_mode") is not None,
     ])
 
     # 1. Mode switch (apply first so downstream mode-specific guards check the target mode)
@@ -1139,8 +1234,16 @@ def apply_edit_to_spec(
     elif muts.get("vivid_palette") and not is_led and sp.pack_theme != "Custom_72_Swatch":
         sp.pack_theme = "Custom_72_Swatch"
 
-    # 7. Layer budget
-    if muts.get("max_layers_budget") is not None:
+    # 7. Layer budget & style profile
+    if muts.get("style_profile") is not None:
+        req_sp = str(muts["style_profile"]).strip().lower()
+        if req_sp not in VALID_STYLE_PROFILES:
+            raise ValueError(f"Unsupported style_profile: {req_sp!r}")
+        sp.style_profile = req_sp
+
+    if muts.get("deluxe_requested"):
+        sp.max_layers = 16 if sp.style_profile == "contour_relief" else 14
+    elif muts.get("max_layers_budget") is not None:
         val = int(muts["max_layers_budget"])
         if not (MIN_LAYERS <= val <= MAX_LAYERS):
             raise ValueError(f"max_layers must be between {MIN_LAYERS} and {MAX_LAYERS} (got {val}).")
@@ -1153,20 +1256,39 @@ def apply_edit_to_spec(
             ignored_notes.append(f"layer budget is already at the {bound_word} ({sp.max_layers} layers)")
         sp.max_layers = new_layers
 
-    # 8. Custom banner text
+    # 8. Custom banner / plaque text, font_style & lettering_mode
+    supports_text_plaque = bool(is_diecut or sp.mode == "shadowbox_framed")
     if muts.get("clear_text"):
         if old_sp.custom_text:
             sp.custom_text = None
         else:
             ignored_notes.append("there is no custom banner text to remove")
     elif muts.get("replace_text") is not None:
-        if is_diecut:
+        if supports_text_plaque:
             sp.custom_text = muts["replace_text"]
         else:
             ignored_notes.append(
-                "welded banner text is only supported on Die-Cut Cake Topper or Ornament modes "
-                "(try 'switch to cake topper with text \"...\"')"
+                "welded banner/plaque text is supported on Die-Cut or Shadowbox Framed modes "
+                "(try 'switch to cake topper or shadowbox with text \"...\"')"
             )
+    if muts.get("font_style") is not None:
+        req_font = str(muts["font_style"]).strip().lower()
+        if req_font not in VALID_FONT_STYLES:
+            raise ValueError(f"Unsupported font_style: {req_font!r}")
+        if supports_text_plaque:
+            sp.font_style = req_font
+        else:
+            ignored_notes.append(f"font_style does not apply to {sp.mode.replace('_', ' ')} mode")
+    if muts.get("lettering_mode") is not None:
+        req_let = str(muts["lettering_mode"]).strip().lower()
+        if req_let not in VALID_LETTERING_MODES:
+            raise ValueError(f"Unsupported lettering_mode: {req_let!r}")
+        if supports_text_plaque:
+            sp.lettering_mode = req_let
+            if req_let == "applique_letters":
+                sp.allow_multipiece_applique = True
+        else:
+            ignored_notes.append(f"lettering_mode does not apply to {sp.mode.replace('_', ' ')} mode")
 
     new_sp = validate_and_normalize_spec(sp)
 
@@ -1195,12 +1317,19 @@ def apply_edit_to_spec(
         changes.append(f"layers: {old_sp.max_layers} → {new_sp.max_layers}")
     if (new_sp.custom_text or None) != (old_sp.custom_text or None):
         changes.append(f"text: {old_sp.custom_text or 'none'} → {new_sp.custom_text or 'none'}")
+    if new_sp.style_profile != old_sp.style_profile:
+        changes.append(f"style_profile: {old_sp.style_profile} → {new_sp.style_profile}")
+    if new_sp.font_style != old_sp.font_style:
+        changes.append(f"font_style: {old_sp.font_style} → {new_sp.font_style}")
+    if new_sp.lettering_mode != old_sp.lettering_mode:
+        changes.append(f"lettering_mode: {old_sp.lettering_mode} → {new_sp.lettering_mode}")
 
     is_fast_eyelet_upgrade = (
         old_sp.mode == "diecut_cake_topper" and new_sp.mode == "diecut_ornament"
     )
     needs_redecompose = bool(
         new_sp.converter_id != old_sp.converter_id
+        or new_sp.style_profile != old_sp.style_profile
         or abs(new_sp.w_mm - old_sp.w_mm) > 0.1
         or abs(new_sp.h_mm - old_sp.h_mm) > 0.1
         or (new_sp.mode != old_sp.mode and not is_fast_eyelet_upgrade)

@@ -27,6 +27,15 @@ AESTHETIC_AXIS_WEIGHTS: Dict[str, float] = {
     "gallery_appeal": 0.14,
 }
 
+CONTOUR_RELIEF_AXIS_WEIGHTS: Dict[str, float] = {
+    "silhouette_craftsmanship": 0.21,
+    "composition_and_framing": 0.17,
+    "color_harmony_and_figure_ground": 0.16,
+    "communicative_cardstock_fidelity": 0.12,
+    "gallery_appeal": 0.12,
+    "contour_stepping_and_lattice_craft": 0.22,
+}
+
 AESTHETIC_JUDGE_MODELS: Tuple[str, ...] = (
     "gemini-4-neon",
     "gemini-4-carbon",
@@ -68,7 +77,18 @@ _AXIS_FALLBACK_FIXES: Dict[str, str] = {
     "gallery_appeal": (
         "Elevate overall finish, proportion balance, and graphic poise to museum/gift-worthy paper-craft quality."
     ),
+    "contour_stepping_and_lattice_craft": (
+        "Build smooth, densely stepped 14-16L contour relief bands with crisp braided/lattice overlays, clean flush "
+        "sub-stacks, and well-spaced Z-zones free of jagged stair-steps or broken geometric motifs."
+    ),
 }
+
+
+def _resolve_axis_weights(style_profile: Optional[str] = "classic") -> Dict[str, float]:
+    """Return canonical classic 5-axis weights or scoped contour_relief 6-axis weights."""
+    if str(style_profile or "classic").strip().lower() == "contour_relief":
+        return CONTOUR_RELIEF_AXIS_WEIGHTS
+    return AESTHETIC_AXIS_WEIGHTS
 
 
 def _validate_api_key(api_key: str) -> str:
@@ -117,29 +137,32 @@ def _clean_string_list(items: Any, limit: int) -> List[str]:
     return out
 
 
-def _normalize_axes(raw_payload: Dict[str, Any]) -> Dict[str, float]:
+def _normalize_axes(raw_payload: Dict[str, Any], style_profile: str = "classic") -> Dict[str, float]:
+    weights = _resolve_axis_weights(style_profile)
     raw_axes = raw_payload.get("axes")
     source = raw_axes if isinstance(raw_axes, dict) else {}
     normalized: Dict[str, float] = {}
-    for axis_name in AESTHETIC_AXIS_WEIGHTS:
+    for axis_name in weights:
         raw_val = source.get(axis_name, raw_payload.get(axis_name))
         normalized[axis_name] = round(_coerce_axis_score(raw_val), 2)
     return normalized
 
 
-def _has_axis_payload(raw_payload: Dict[str, Any]) -> bool:
+def _has_axis_payload(raw_payload: Dict[str, Any], style_profile: str = "classic") -> bool:
+    weights = _resolve_axis_weights(style_profile)
     raw_axes = raw_payload.get("axes")
-    if isinstance(raw_axes, dict) and any(k in raw_axes for k in AESTHETIC_AXIS_WEIGHTS):
+    if isinstance(raw_axes, dict) and any(k in raw_axes for k in weights):
         return True
-    return any(k in raw_payload for k in AESTHETIC_AXIS_WEIGHTS)
+    return any(k in raw_payload for k in weights)
 
 
-def compute_weighted_aesthetic_score(axes: Dict[str, Any]) -> float:
-    """Compute the clamped weighted aesthetic score (0.0..10.0) across the five canonical craft axes."""
+def compute_weighted_aesthetic_score(axes: Dict[str, Any], style_profile: str = "classic") -> float:
+    """Compute the clamped weighted aesthetic score (0.0..10.0) across the calibrated craft axes."""
     if not isinstance(axes, dict) or not axes:
         return 0.0
+    weights = _resolve_axis_weights(style_profile)
     weighted_sum = 0.0
-    for axis_name, weight in AESTHETIC_AXIS_WEIGHTS.items():
+    for axis_name, weight in weights.items():
         weighted_sum += weight * _coerce_axis_score(axes.get(axis_name))
     return round(max(0.0, min(10.0, weighted_sum)), 2)
 
@@ -272,8 +295,11 @@ def _build_aesthetic_prompt(
     custom_text: Optional[str] = None,
     allow_multipiece_applique: Optional[bool] = None,
     text_style: Optional[str] = None,
+    style_profile: str = "classic",
 ) -> str:
     craft_label, mode_rubric = _build_mode_rubric(mode)
+    norm_style_prof = str(style_profile or "classic").strip().lower() or "classic"
+    is_contour_relief = norm_style_prof == "contour_relief"
     clean_prompt = " ".join(str(prompt or "").split()).strip()[:500]
     clean_text = " ".join(str(custom_text or "").split()).strip()
     is_stencil_cutout = _resolve_stencil_cutout_text(
@@ -315,6 +341,61 @@ def _build_aesthetic_prompt(
         if has_contact_sheet
         else "Image 1 is the final rendered 2.5D cardstock preview.\n"
     )
+    symmetry_rule = (
+        "4. Broken geometric/ornamental motif symmetry (missing petals, spokes, or lobes on intentionally symmetric "
+        "flowers, snowflakes, starbursts, mandalas, wreaths, or medallions — NEVER penalize intentionally asymmetric "
+        "organic animals, pine trees, landscapes, or castles): MUST score silhouette_craftsmanship <= 4.0 and set "
+        'fatal_aesthetic_flaw=true (severe_defect_category="symmetry").\n'
+    )
+    if is_contour_relief:
+        axes_block = (
+            "STYLE CALIBRATION — 14-16L CONTOUR-RELIEF SHADOWBOX:\n"
+            "- This piece intentionally uses tightly stepped 14-16L tonal iso-contour planes, clean wave/lattice cut "
+            "overlays, and flush sub-stacks separated into 3-4 foam depth zones for sculptural gradient relief.\n"
+            "- Do NOT penalize subtle tonal contour stepping across neighboring elevation bands; DO penalize jagged "
+            "stair-stepping, collapsed flat slabs, broken lattices, or muddy Z-zones.\n"
+            "SCORE THESE SIX AXES INDEPENDENTLY ON A STRICT 0.0 TO 10.0 SCALE:\n"
+            "1. silhouette_craftsmanship (weight 0.21): Razor-clean, graceful paper-cut contours without melty blobs, "
+            "broken lattices, or missing symmetric petals/spokes.\n"
+            "2. composition_and_framing (weight 0.17): Balanced focal hierarchy, breathing negative space, mat framing, "
+            "and coherent cast-shadow depth across Z-zones.\n"
+            "3. color_harmony_and_figure_ground (weight 0.16): Harmonious intra-ramp tonal progression and crisp "
+            "figure-ground separation so primary subjects pop cleanly.\n"
+            "4. communicative_cardstock_fidelity (weight 0.12): Clear, recognizable layered subject storytelling without "
+            "cryptic Rorschach holes or featureless slabs.\n"
+            "5. gallery_appeal (weight 0.12): Museum/Etsy wall-worthy craft finish and sculptural poise.\n"
+            "6. contour_stepping_and_lattice_craft (weight 0.22): Smooth concentric contour stepping, balanced relief "
+            "terraces, and clean braided/slotted water or surface lattice craftsmanship.\n"
+        )
+        schema_axes_block = (
+            '    "silhouette_craftsmanship": 8.5,\n'
+            '    "composition_and_framing": 8.5,\n'
+            '    "color_harmony_and_figure_ground": 8.5,\n'
+            '    "communicative_cardstock_fidelity": 8.5,\n'
+            '    "gallery_appeal": 8.5,\n'
+            '    "contour_stepping_and_lattice_craft": 8.5\n'
+        )
+    else:
+        axes_block = (
+            "SCORE THESE FIVE AXES INDEPENDENTLY ON A STRICT 0.0 TO 10.0 SCALE:\n"
+            "1. silhouette_craftsmanship (weight 0.26): Razor-clean, graceful, intentional paper-cut contours vs. blobby, "
+            "melted, jittery, or sausage-thickened shapes, chunky masts/limbs, or awkward structural bridges.\n"
+            "2. composition_and_framing (weight 0.22): Balanced focal hierarchy, breathing negative space, strong framing "
+            "or standalone silhouette poise, and authentic cast-shadow depth drama between stacked planes.\n"
+            "3. color_harmony_and_figure_ground (weight 0.20): Crisp swatch harmony, bold unmistakable hero pop, clean value "
+            "separation across adjacent layers, and zero muddy tone-on-tone collisions (calibrated per mode above).\n"
+            "4. communicative_cardstock_fidelity (weight 0.18): Stands unmistakably on its own as crafted layered paper art "
+            "with balanced cuttable details — zero cryptic Rorschach holes, ragged blotches, or blank featureless slabs.\n"
+            "5. gallery_appeal (weight 0.14): Museum/Etsy wall-worthy finish — would a discerning human proudly frame, "
+            "gift, or hang this physical piece?\n"
+        )
+        schema_axes_block = (
+            '    "silhouette_craftsmanship": 8.5,\n'
+            '    "composition_and_framing": 8.5,\n'
+            '    "color_harmony_and_figure_ground": 8.5,\n'
+            '    "communicative_cardstock_fidelity": 8.5,\n'
+            '    "gallery_appeal": 8.5\n'
+        )
     return (
         f"You are a ruthless, world-class Master Paper-Craft Art Director and museum-shop curator judging a {craft_label}.\n"
         f"{brief_line}"
@@ -322,17 +403,7 @@ def _build_aesthetic_prompt(
         f"{img_desc}"
         f"{mode_rubric}"
         f"{stencil_rule}"
-        "SCORE THESE FIVE AXES INDEPENDENTLY ON A STRICT 0.0 TO 10.0 SCALE:\n"
-        "1. silhouette_craftsmanship (weight 0.26): Razor-clean, graceful, intentional paper-cut contours vs. blobby, "
-        "melted, jittery, or sausage-thickened shapes, chunky masts/limbs, or awkward structural bridges.\n"
-        "2. composition_and_framing (weight 0.22): Balanced focal hierarchy, breathing negative space, strong framing "
-        "or standalone silhouette poise, and authentic cast-shadow depth drama between stacked planes.\n"
-        "3. color_harmony_and_figure_ground (weight 0.20): Crisp swatch harmony, bold unmistakable hero pop, clean value "
-        "separation across adjacent layers, and zero muddy tone-on-tone collisions (calibrated per mode above).\n"
-        "4. communicative_cardstock_fidelity (weight 0.18): Stands unmistakably on its own as crafted layered paper art "
-        "with balanced cuttable details — zero cryptic Rorschach holes, ragged blotches, or blank featureless slabs.\n"
-        "5. gallery_appeal (weight 0.14): Museum/Etsy wall-worthy finish — would a discerning human proudly frame, "
-        "gift, or hang this physical piece?\n"
+        f"{axes_block}"
         "MANDATORY HARD PENALTIES (DO NOT GRADE ON A GENEROUS CURVE):\n"
         "- Bloated or sausage-thickened masts, rigging, stems, antlers, or limbs -> silhouette_craftsmanship <= 5.0.\n"
         "- Awkward downward or sideways frame tethers/struts slicing across open sky, snow, or water -> "
@@ -348,21 +419,18 @@ def _build_aesthetic_prompt(
         "2. Disappearing / camouflaged hero objects (any named focal hero blending into the background or reduced to "
         "floating scraps): MUST score color_harmony_and_figure_ground <= 4.0 and set fatal_aesthetic_flaw=true.\n"
         f"{typo_penalty_rule}"
+        f"{symmetry_rule}"
         "- Set fatal_aesthetic_flaw=true if any severe craft eyesore makes the piece un-giftable regardless of other strengths.\n"
         "CALIBRATION ANCHORS: 9.0-10.0 = flagship gallery bestseller; 8.0-8.9 = proud to gift/frame; "
         "6.0-7.9 = visibly flawed draft needing upstream art-direction restaging; <= 5.5 = unacceptable craft defect.\n"
         "Return ONLY valid JSON with this exact schema:\n"
         "{\n"
         '  "axes": {\n'
-        '    "silhouette_craftsmanship": 8.5,\n'
-        '    "composition_and_framing": 8.5,\n'
-        '    "color_harmony_and_figure_ground": 8.5,\n'
-        '    "communicative_cardstock_fidelity": 8.5,\n'
-        '    "gallery_appeal": 8.5\n'
+        f"{schema_axes_block}"
         "  },\n"
         '  "fatal_aesthetic_flaw": false,\n'
         '  "severe_reason": "",\n'
-        '  "severe_defect_category": "none",\n'
+        '  "severe_defect_category": "none|typography|gloopy_shape|low_contrast|missing|symmetry",\n'
         '  "strengths": ["up to 3 concise craft strengths"],\n'
         '  "art_direction_fixes": ["up to 4 concrete, actionable upstream restage fixes if score < 8.5 or flawed"],\n'
         '  "verdict_summary": "concise 1-2 sentence curator verdict"\n'
@@ -378,6 +446,7 @@ def _call_gemini_aesthetic_json(
     transport: Optional[Any] = None,
     timeout: float = 45.0,
     models_override: Optional[Sequence[str]] = None,
+    style_profile: str = "classic",
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """Invoke Gemini 4 vision models for structured JSON aesthetic critique with model memoization."""
     clean_key = (api_key or "").strip()
@@ -437,7 +506,7 @@ def _call_gemini_aesthetic_json(
                                     txt += str(part["text"])
                         if txt.strip():
                             parsed = _extract_json_object(txt)
-                            if _has_axis_payload(parsed):
+                            if _has_axis_payload(parsed, style_profile=style_profile):
                                 if transport is None:
                                     _AESTHETIC_MODEL_CACHE[cache_key] = model_name
                                 return parsed, model_name
@@ -463,6 +532,19 @@ def _classify_fatal_aesthetic_defect(
     cat_hint = str(obs.get("severe_defect_category") or "").strip().lower()
     low_reason = reason_txt.lower()
     clean_text = " ".join(str(custom_text or "").split()).strip()
+    if (
+        "symmetr" in cat_hint
+        or "asymmetr" in cat_hint
+        or any(tok in low_reason for tok in ("broken symmetry", "missing petal", "missing spoke", "asymmetric motif", "lopsided petal"))
+    ):
+        return SevereDefect(
+            code="SEVERE_BROKEN_MOTIF_SYMMETRY",
+            category="symmetry",
+            target="motif_symmetry",
+            measured=float(axes.get("silhouette_craftsmanship", 0.0)),
+            threshold=4.0,
+            message=f"Master Aesthetic Judge fatal motif symmetry flaw: {reason_txt}",
+        )
     if (
         "typo" in cat_hint
         or "punct" in cat_hint
@@ -532,6 +614,7 @@ def evaluate_aesthetic_quality(
     custom_text: Optional[str] = None,
     allow_multipiece_applique: Optional[bool] = None,
     text_style: Optional[str] = None,
+    style_profile: str = "classic",
     api_key: Optional[str] = None,
     transport: Optional[Any] = None,
     timeout: float = 45.0,
@@ -619,6 +702,7 @@ def evaluate_aesthetic_quality(
         custom_text=custom_text,
         allow_multipiece_applique=allow_multipiece_applique,
         text_style=text_style,
+        style_profile=style_profile,
     )
 
     obs, model_used = _call_gemini_aesthetic_json(
@@ -627,6 +711,7 @@ def evaluate_aesthetic_quality(
         images_b64,
         transport=transport,
         timeout=timeout,
+        style_profile=style_profile,
     )
     if not isinstance(obs, dict):
         time.sleep(AESTHETIC_RETRY_BACKOFF_S)
@@ -637,6 +722,7 @@ def evaluate_aesthetic_quality(
             transport=transport,
             timeout=timeout,
             models_override=AESTHETIC_FALLBACK_MODELS,
+            style_profile=style_profile,
         )
 
     if not isinstance(obs, dict):
@@ -658,8 +744,8 @@ def evaluate_aesthetic_quality(
             ),
         }
 
-    axes = _normalize_axes(obs)
-    weighted_score = compute_weighted_aesthetic_score(axes)
+    axes = _normalize_axes(obs, style_profile=style_profile)
+    weighted_score = compute_weighted_aesthetic_score(axes, style_profile=style_profile)
     min_axis = round(min(axes.values()), 2)
     fatal_flaw = _coerce_bool(obs.get("fatal_aesthetic_flaw", False))
     passed = bool(
@@ -708,6 +794,7 @@ def evaluate_aesthetic_quality(
         "strengths": strengths,
         "art_direction_fixes": fixes,
         "verdict_summary": verdict,
+        "style_profile": str(style_profile or "classic").strip().lower() or "classic",
     }
 
 
@@ -735,10 +822,11 @@ def format_aesthetic_restage_guidance(judge_result: Dict[str, Any]) -> str:
     else:
         score_txt = "unscored"
     axes = judge_result.get("axes") if isinstance(judge_result.get("axes"), dict) else {}
+    weights = _resolve_axis_weights(judge_result.get("style_profile") or ("contour_relief" if "contour_stepping_and_lattice_craft" in axes else "classic"))
     weak_parts: List[str] = []
     if axes:
         ordered = sorted(
-            ((k, _coerce_axis_score(v)) for k, v in axes.items() if k in AESTHETIC_AXIS_WEIGHTS),
+            ((k, _coerce_axis_score(v)) for k, v in axes.items() if k in weights),
             key=lambda kv: kv[1],
         )
         for ax_name, ax_val in ordered[:2]:
@@ -755,7 +843,7 @@ def format_aesthetic_restage_guidance(judge_result: Dict[str, Any]) -> str:
     fixes = _clean_string_list(judge_result.get("art_direction_fixes"), limit=4)
     if not fixes and axes:
         lowest_axis = min(
-            (k for k in AESTHETIC_AXIS_WEIGHTS if k in axes),
+            (k for k in weights if k in axes),
             key=lambda k: _coerce_axis_score(axes[k]),
             default="gallery_appeal",
         )

@@ -3029,6 +3029,12 @@ button.finish-badge:hover {
   box-shadow: var(--shadow-paper);
 }
 
+.segmented-btn:disabled,
+.segmented-btn[aria-disabled="true"] {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
 .samples-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

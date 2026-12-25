@@ -81,8 +81,11 @@ def test_static_and_node_ui_contracts(client: TestClient) -> None:
         'id="chat-input"',
         'id="studio-controls-drawer"',
         'id="preview-3d-iframe"',
-        'styles.css?v=20261224d',
-        'app.js?v=20261224d',
+        'styles.css?v=20261225a',
+        'app.js?v=20261225a',
+        'id="style-profile-field"',
+        'id="font-style-select"',
+        'id="lettering-mode-field"',
         'atelier-main--minimal',
         'id="sidebar-apply-bar"',
         'id="toggle-show-all-controls-btn"',
@@ -215,7 +218,7 @@ ideaCardinal.dataset = {
 };
 const chatTurnCalls = [];
 
-const controlCards = ["size","mode","frame_shape","filigree_style","layer_count","palette","custom_text","enable_pen_accents","allow_multipiece_applique","adaptation_fidelity"].map((k) => {
+const controlCards = ["size","mode","style_profile","frame_shape","filigree_style","layer_count","palette","custom_text","font_style","lettering_mode","enable_pen_accents","allow_multipiece_applique","adaptation_fidelity"].map((k) => {
   const c = makeEl("ctrl-" + k, "section");
   c.dataset = { controlKey: k };
   c.classList.add("hidden");
@@ -228,7 +231,7 @@ const sandbox = {
   AbortController: class { constructor() { this.signal = {}; } abort() {} },
   ResizeObserver: class { constructor(cb) { roCb = cb; } observe() {} },
   navigator: { clipboard: { writeText: async () => {} } },
-  window: { location: { hash: "" }, addEventListener: () => {} },
+  window: { location: { hash: "", protocol: "http:" }, parent: null, addEventListener: () => {} },
   document: {
     documentElement: docEl,
     body: makeEl("body", "body"),
@@ -821,6 +824,37 @@ def test_progressive_disclosure_and_blocker_guard(client: TestClient) -> None:
     assert blk_rd["severe_defect_count"] == 1
     r_blk_send = client.post(f"/api/projects/{blk_pid}/cricut/send", json={})
     assert r_blk_send.status_code == 409, f"Expected 409 Conflict on blocked project, got {r_blk_send.status_code}"
+
+    # §11 & §13 progressive controls via /api/chat/turn (8x8, contour_relief, 16 layers, font_style, gated lettering_mode)
+    r_p11 = client.post(
+        "/api/chat/turn",
+        json={
+            "message": "Make an 8x8 contour-relief castle shadow box with 16 layers and classic serif font lettering saying ROYAL KEEP",
+        },
+    )
+    assert r_p11.status_code == 200
+    p11 = r_p11.json()
+    p11_spec = p11["draft_spec"]
+    assert p11_spec["size_preset"] == "8x8", f"Expected 8x8 size_preset, got {p11_spec}"
+    assert p11_spec["style_profile"] == "contour_relief", f"Expected contour_relief, got {p11_spec}"
+    assert int(p11_spec["max_layers"]) == 16, f"Expected 16 layers, got {p11_spec}"
+    assert p11_spec["font_style"] == "classic_serif", f"Expected classic_serif font_style, got {p11_spec}"
+    assert p11_spec["lettering_mode"] == "stencil_cutout", f"Expected stencil_cutout when appliqué off, got {p11_spec}"
+    assert {"style_profile", "font_style", "size", "layer_count"}.issubset(set(p11["revealed_controls"]))
+
+    r_app_let = client.post(
+        "/api/chat/turn",
+        json={
+            "message": "Use multi-piece appliqué letters",
+            "draft_spec": p11_spec,
+            "revealed_controls": p11["revealed_controls"],
+        },
+    )
+    assert r_app_let.status_code == 200
+    al_spec = r_app_let.json()["draft_spec"]
+    assert al_spec["allow_multipiece_applique"] is True
+    assert al_spec["lettering_mode"] == "applique_letters"
+    assert "lettering_mode" in r_app_let.json()["revealed_controls"]
 
 
 def main() -> int:

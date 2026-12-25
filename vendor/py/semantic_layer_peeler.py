@@ -1632,6 +1632,7 @@ def _refine_hero_silhouette(
     hero_name: str = "",
     hero_role: str = "",
     is_framed: bool = True,
+    bypass_mullion_merge: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Snap coarse semantic hero polygon to exact painted color edges via GrabCut + exterior sky exclusion."""
     h, w = poly_mask.shape
@@ -1894,9 +1895,18 @@ def _refine_hero_silhouette(
             r_hs = max(2, int(round(2.0 * float(eff_ppm))))
             k_hs = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_hs + 1, 2 * r_hs + 1))
             hero_safe_core = cv2.erode(solid_full.astype(np.uint8), k_hs, borderType=cv2.BORDER_CONSTANT, borderValue=0) > 0
-            glow_full = _merge_mullion_split_glow_windows(
-                cand_glow, inner_core, eff_ppm, min_w_mm=1.9, min_area_mm2=5.5, close_safe_core=hero_safe_core
-            )
+            if bypass_mullion_merge:
+                min_pane_px = max(12, int(round(2.0 * float(eff_ppm) * float(eff_ppm))))
+                n_gp, glbl, gstats, _ = cv2.connectedComponentsWithStats(cand_glow.astype(np.uint8), connectivity=8)
+                kept_g = np.zeros_like(cand_glow, dtype=bool)
+                for gid in range(1, n_gp):
+                    if int(gstats[gid, cv2.CC_STAT_AREA]) >= min_pane_px:
+                        kept_g |= (glbl == gid)
+                glow_full = kept_g
+            else:
+                glow_full = _merge_mullion_split_glow_windows(
+                    cand_glow, inner_core, eff_ppm, min_w_mm=1.9, min_area_mm2=5.5, close_safe_core=hero_safe_core
+                )
 
     return solid_full, glow_full
 
@@ -2160,11 +2170,12 @@ def peel_semantic_depth_map(
     rgb_u8 = _to_uint8_rgb(adapted_rgb)
     h, w = rgb_u8.shape[:2]
     z_planes = list(plan.get("z_planes") or [])
+    raw_inner = plan.get("raw_plan") if isinstance(plan.get("raw_plan"), dict) else {}
     if not z_planes:
-        raw_inner = plan.get("raw_plan") if isinstance(plan.get("raw_plan"), dict) else {}
         z_planes = list(raw_inner.get("z_planes") or [])
     if not z_planes:
         raise ValueError("plan must contain non-empty z_planes for semantic layer peeling.")
+    eff_style_profile = str(plan.get("style_profile") or raw_inner.get("style_profile") or "classic").strip().lower()
 
     n_planes = len(z_planes)
     colors = [_normalize_hex(str(p.get("swatch_hex") or "#808080")) or "#808080" for p in z_planes]
@@ -2383,6 +2394,11 @@ def peel_semantic_depth_map(
             z_planes[tz].get("role", "") if 0 <= tz < n_planes else "",
             None,
         )
+        hr_tex_op = str(z_planes[tz].get("texture_op") or "").strip().lower() if 0 <= tz < n_planes else ""
+        bypass_mullion_merge = bool(
+            eff_style_profile == "contour_relief"
+            or hr_tex_op in ("arch_mullions", "arch_pickets", "arch_logs")
+        )
         solid_m, glow_m = _refine_hero_silhouette(
             rgb_u8,
             raw_z_map,
@@ -2399,6 +2415,7 @@ def peel_semantic_depth_map(
             hero_name=str(hr.get("name") or ""),
             hero_role=str(z_planes[tz].get("role") or "") if 0 <= tz < n_planes else "",
             is_framed=is_framed,
+            bypass_mullion_merge=bypass_mullion_merge,
         )
         if int(solid_m.sum()) < 36:
             continue

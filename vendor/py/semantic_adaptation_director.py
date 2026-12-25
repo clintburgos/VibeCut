@@ -19,9 +19,17 @@ import httpx
 import numpy as np
 from PIL import Image
 
-from contracts import CARDSTOCK_PACKS, UpstreamProviderError
+from contracts import (
+    CARDSTOCK_PACKS,
+    RAMP_INTRA_MIN_DE,
+    VALID_PAPER_FINISHES,
+    VALID_STYLE_PROFILES,
+    VALID_SUB_STACK_BONDINGS,
+    UpstreamProviderError,
+)
 from .cardstock_r13_core import rgb_to_true_lab
 from .cardstock_swatches_v2 import CARDSTOCK_72
+from .contour_lattices import normalize_texture_op
 
 CANDIDATE_TEXT_VISION_MODELS: Tuple[str, ...] = (
     "gemini-4-neon",
@@ -1413,8 +1421,12 @@ def _validate_and_enforce_plan(
     h_mm: Optional[float] = None,
     custom_text: Optional[str] = None,
     include_hanging_eyelet: Optional[bool] = None,
+    style_profile: str = "classic",
 ) -> Dict[str, Any]:
-    """Deterministically enforce all schema, swatch uniqueness, Delta-E >= 12, and topology invariants."""
+    """Deterministically enforce all schema, swatch uniqueness, Delta-E >= 12 (or 4.5 intra-ramp in contour_relief), and topology invariants."""
+    eff_style = str(style_profile or raw_plan.get("style_profile") or "classic").strip().lower()
+    if eff_style not in VALID_STYLE_PROFILES:
+        eff_style = "classic"
     eff_mode = str(mode or "shadowbox_framed").strip()
     is_diecut = eff_mode in ("diecut_ornament", "diecut_cake_topper")
     default_anchor = "centered_foam_hero" if is_diecut else "frame_anchored"
@@ -1431,6 +1443,7 @@ def _validate_and_enforce_plan(
         prev_hex: Optional[str],
         enforce_prev_de: bool = True,
         min_pairwise_de: float = 0.0,
+        min_adj_de: float = MIN_ADJACENT_DE,
     ) -> Optional[Tuple[str, str]]:
         target_lab = _hex_to_lab(target_hex) if target_hex else np.array([50.0, 0.0, 0.0], dtype=np.float32)
         dists = np.linalg.norm(cat_labs - target_lab[None, :], axis=1)
@@ -1438,8 +1451,8 @@ def _validate_and_enforce_plan(
         prev_lab = _hex_to_lab(prev_hex) if (enforce_prev_de and prev_hex) else None
         used_labs = [_hex_to_lab(uh) for uh in used_hexes] if (min_pairwise_de > 0.0 and used_hexes) else []
         thresholds = (
-            [min_pairwise_de, 15.0, MIN_ADJACENT_DE]
-            if min_pairwise_de > MIN_ADJACENT_DE
+            [min_pairwise_de, 15.0, min_adj_de]
+            if min_pairwise_de > min_adj_de
             else [min_pairwise_de]
         )
         for thr in thresholds:
@@ -1448,7 +1461,7 @@ def _validate_and_enforce_plan(
                 if hx in used_hexes:
                     continue
                 cand_lab = cat_labs[int(idx)]
-                if prev_lab is not None and float(np.linalg.norm(cand_lab - prev_lab)) < MIN_ADJACENT_DE:
+                if prev_lab is not None and float(np.linalg.norm(cand_lab - prev_lab)) < float(min_adj_de):
                     continue
                 if thr > 0.0 and used_labs:
                     if min(float(np.linalg.norm(cand_lab - ul)) for ul in used_labs) < thr:
@@ -1459,6 +1472,13 @@ def _validate_and_enforce_plan(
     raw_planes = raw_plan.get("z_planes") if isinstance(raw_plan.get("z_planes"), list) else []
     enforced: List[Dict[str, Any]] = []
     used: set[str] = set()
+    valid_finishes = frozenset(VALID_PAPER_FINISHES)
+    _finish_aliases = {
+        "metallic": "metallic_foil",
+        "foil": "metallic_foil",
+        "sparkling": "shimmer",
+        "satin": "shimmer",
+    }
 
     for idx, item in enumerate(raw_planes):
         if len(enforced) >= cap:
@@ -1471,24 +1491,28 @@ def _validate_and_enforce_plan(
             if nm_key in cat_by_norm_name:
                 req_hex = cat_by_norm_name[nm_key][1]
         prev_hex = enforced[-1]["swatch_hex"] if enforced else None
+        item_ramp = str(item.get("ramp_group") or "").strip()[:48] or None
+        prev_ramp = enforced[-1].get("ramp_group") if enforced else None
+        in_shared_ramp = bool(eff_style == "contour_relief" and item_ramp and prev_ramp and item_ramp == prev_ramp)
+        eff_adj_de = float(RAMP_INTRA_MIN_DE) if in_shared_ramp else float(MIN_ADJACENT_DE)
 
         chosen: Optional[Tuple[str, str]] = None
         if palette_locked:
             # Preserve exact (role, swatch_hex) pairing strictly inside custom_palette; repeat on non-adjacent planes when needed.
             if req_hex and req_hex in cat_by_hex:
-                adj_ok = prev_hex is None or (req_hex != prev_hex and delta_e_hex(prev_hex, req_hex) >= MIN_ADJACENT_DE)
+                adj_ok = prev_hex is None or (req_hex != prev_hex and delta_e_hex(prev_hex, req_hex) >= eff_adj_de)
                 if adj_ok:
                     chosen = (cat_by_hex[req_hex], req_hex)
             if chosen is None:
-                chosen = _pick_catalog_swatch(req_hex, used, prev_hex, enforce_prev_de=True)
+                chosen = _pick_catalog_swatch(req_hex, used, prev_hex, enforce_prev_de=True, min_adj_de=eff_adj_de)
             if chosen is None:
-                chosen = _pick_catalog_swatch(req_hex, used, None, enforce_prev_de=False)
+                chosen = _pick_catalog_swatch(req_hex, used, None, enforce_prev_de=False, min_adj_de=eff_adj_de)
             if chosen is None and len(catalog) >= 2:
                 target_lab = _hex_to_lab(req_hex) if req_hex else np.array([50.0, 0.0, 0.0], dtype=np.float32)
                 order_r = np.argsort(np.linalg.norm(cat_labs - target_lab[None, :], axis=1))
                 for idx_r in order_r:
                     nm_r, hx_r = catalog[int(idx_r)]
-                    if prev_hex is None or (hx_r != prev_hex and delta_e_hex(prev_hex, hx_r) >= MIN_ADJACENT_DE):
+                    if prev_hex is None or (hx_r != prev_hex and delta_e_hex(prev_hex, hx_r) >= eff_adj_de):
                         chosen = (nm_r, hx_r)
                         break
                 if chosen is None:
@@ -1498,15 +1522,18 @@ def _validate_and_enforce_plan(
                             chosen = (nm_r, hx_r)
                             break
         else:
-            min_pw_target = MIN_PAIRWISE_DE if len(catalog) >= 12 else MIN_ADJACENT_DE
+            if in_shared_ramp:
+                min_pw_target = float(RAMP_INTRA_MIN_DE)
+            else:
+                min_pw_target = MIN_PAIRWISE_DE if len(catalog) >= 12 and eff_style != "contour_relief" else eff_adj_de
             if req_hex and req_hex in cat_by_hex and req_hex not in used:
-                adj_ok = prev_hex is None or delta_e_hex(prev_hex, req_hex) >= MIN_ADJACENT_DE
+                adj_ok = prev_hex is None or delta_e_hex(prev_hex, req_hex) >= eff_adj_de
                 pw_ok = all(delta_e_hex(u, req_hex) >= min_pw_target for u in used)
                 if adj_ok and pw_ok:
                     chosen = (cat_by_hex[req_hex], req_hex)
             if chosen is None:
                 chosen = _pick_catalog_swatch(
-                    req_hex, used, prev_hex, enforce_prev_de=True, min_pairwise_de=min_pw_target
+                    req_hex, used, prev_hex, enforce_prev_de=True, min_pairwise_de=min_pw_target, min_adj_de=eff_adj_de
                 )
         if chosen is None:
             continue
@@ -1521,7 +1548,14 @@ def _validate_and_enforce_plan(
             if item.get("z_idx") is not None
             else idx
         )
-        enforced.append({
+        raw_sub_bond = str(item.get("sub_stack_bonding") or "").strip().upper()
+        sub_bond = raw_sub_bond if raw_sub_bond in VALID_SUB_STACK_BONDINGS else None
+        raw_finish = str(item.get("paper_finish") or "").strip().lower()
+        raw_finish = _finish_aliases.get(raw_finish, raw_finish)
+        paper_fin = raw_finish if raw_finish in valid_finishes else None
+        raw_thick = item.get("layer_thickness_mm")
+        layer_thick = _parse_finite_float(raw_thick, -1.0, 0.15, 3.0) if raw_thick is not None else -1.0
+        plane_row: Dict[str, Any] = {
             "z_idx": len(enforced),
             "_orig_z": orig_z_val,
             "role": str(item.get("role") or f"plane_{idx}").strip()[:64],
@@ -1529,7 +1563,22 @@ def _validate_and_enforce_plan(
             "swatch_hex": sw_hex,
             "anchor_mode": raw_anchor,
             "allow_multipiece": bool(item.get("allow_multipiece", False)),
-        })
+        }
+        if item_ramp:
+            plane_row["ramp_group"] = item_ramp
+        tex_op = normalize_texture_op(item.get("texture_op"))
+        if tex_op:
+            plane_row["texture_op"] = tex_op
+        dz_id = str(item.get("depth_zone_id") or "").strip()[:48]
+        if dz_id:
+            plane_row["depth_zone_id"] = dz_id
+        if sub_bond:
+            plane_row["sub_stack_bonding"] = sub_bond
+        if layer_thick > 0.0:
+            plane_row["layer_thickness_mm"] = round(float(layer_thick), 3)
+        if paper_fin:
+            plane_row["paper_finish"] = paper_fin
+        enforced.append(plane_row)
 
     # If custom_palette is locked, ensure every user color (up to cap) is represented and alternate across depth layers.
     if palette_locked:
@@ -1567,10 +1616,18 @@ def _validate_and_enforce_plan(
                 "allow_multipiece": False,
             })
         if len({p["swatch_hex"] for p in enforced}) == len(enforced):
-            enforced = _reorder_for_adjacent_de(enforced, MIN_ADJACENT_DE)
+            min_reorder_de = float(RAMP_INTRA_MIN_DE) if eff_style == "contour_relief" else float(MIN_ADJACENT_DE)
+            enforced = _reorder_for_adjacent_de(enforced, min_reorder_de)
             pruned: List[Dict[str, Any]] = []
             for p in enforced:
-                if not pruned or delta_e_hex(pruned[-1]["swatch_hex"], p["swatch_hex"]) >= MIN_ADJACENT_DE:
+                p_ramp = p.get("ramp_group")
+                prev_r = pruned[-1].get("ramp_group") if pruned else None
+                adj_req = (
+                    float(RAMP_INTRA_MIN_DE)
+                    if (eff_style == "contour_relief" and p_ramp and prev_r and p_ramp == prev_r)
+                    else float(MIN_ADJACENT_DE)
+                )
+                if not pruned or delta_e_hex(pruned[-1]["swatch_hex"], p["swatch_hex"]) >= adj_req:
                     pruned.append(p)
             if len(pruned) >= 2:
                 enforced = pruned
@@ -2209,6 +2266,7 @@ def _validate_and_enforce_plan(
     ]
     out_plan: Dict[str, Any] = {
         "mode": eff_mode,
+        "style_profile": eff_style,
         "mood": str(raw_plan.get("mood") or "warm storybook depth").strip(),
         "story_essence": str(raw_plan.get("story_essence") or "Layered paper-cut scene built from distinct foreground, midground, and sky planes.").strip(),
         "focal_subjects": focal or ["primary hero silhouette"],
@@ -2286,10 +2344,14 @@ def _fallback_plan(
     frame_border_mm: float = 0.0,
     custom_text: Optional[str] = None,
     include_hanging_eyelet: Optional[bool] = None,
+    style_profile: str = "classic",
 ) -> Dict[str, Any]:
     """Deterministic offline AdaptationPlan builder for unit tests and keyless execution."""
+    eff_style = str(style_profile or "classic").strip().lower()
+    if eff_style not in VALID_STYLE_PROFILES:
+        eff_style = "classic"
     target_n = max(2, int(max_layers)) if palette_locked else max(2, min(int(max_layers), len(catalog)))
-    if not palette_locked:
+    if not palette_locked and eff_style != "contour_relief":
         target_n = min(target_n, 8 if adaptation_latitude != "bold" else 6)
 
     chosen_planes: List[Dict[str, Any]] = []
@@ -2387,6 +2449,32 @@ def _fallback_plan(
                 "allow_multipiece": is_mp_slot,
             })
 
+    if eff_style == "contour_relief" and chosen_planes:
+        p_low = f"{prompt or ''} {iterative_notes or ''}".lower()
+        for zi, cp in enumerate(chosen_planes):
+            role_l = str(cp.get("role") or "").lower()
+            cp.setdefault("paper_finish", "matte")
+            cp.setdefault("layer_thickness_mm", 0.28)
+            cp.setdefault("depth_zone_id", f"zone_{min(3, (zi * 4) // max(1, len(chosen_planes)))}")
+            cp.setdefault("sub_stack_bonding", "FOAM_SPACER" if zi in (0, 1, len(chosen_planes) - 1) else "ADHESIVE_SHEET")
+            if zi <= 1:
+                cp.setdefault("ramp_group", "sky_backdrop")
+            elif ("river" in p_low or "water" in p_low or "lake" in p_low) and ("water" in role_l or "river" in role_l or zi == 2):
+                cp.setdefault("ramp_group", "water_reflection")
+                if "water" in role_l or "river" in role_l:
+                    cp.setdefault("texture_op", "wave_lattice")
+            elif ("aurora" in p_low or "sky" in role_l) and ("aurora" in role_l or "sky" in role_l):
+                cp.setdefault("ramp_group", "aurora_sky")
+                cp.setdefault("texture_op", "aurora_comb")
+            elif ("snow" in p_low or "snow" in role_l) and ("snow" in role_l or "bank" in role_l):
+                cp.setdefault("ramp_group", "snow_terrace")
+                cp.setdefault("texture_op", "snow_terrace")
+            elif ("cabin" in p_low or "cabin" in role_l) and ("cabin" in role_l or "wall" in role_l):
+                cp.setdefault("texture_op", "arch_logs")
+            elif ("pine" in p_low or "forest" in p_low or "tree" in role_l) and ("pine" in role_l or "tree" in role_l or "forest" in role_l):
+                cp.setdefault("ramp_group", "evergreen_framing")
+                cp.setdefault("texture_op", "evergreen_bough")
+
     words = [w.strip(".,!?;:\"'()") for w in (prompt or "").split() if len(w.strip(".,!?;:\"'()")) >= 4]
     subjects = words[:4] if words else ["central silhouette", "layered horizon"]
     eff_fallback_frame = _resolve_active_frame_shape(mode, frame_shape) or (
@@ -2430,6 +2518,7 @@ def _fallback_plan(
         h_mm=h_mm,
         custom_text=custom_text,
         include_hanging_eyelet=include_hanging_eyelet,
+        style_profile=eff_style,
     )
 
 
@@ -2450,8 +2539,12 @@ def _build_director_prompt(
     frame_border_mm: float = 0.0,
     custom_text: Optional[str] = None,
     include_hanging_eyelet: Optional[bool] = None,
+    style_profile: str = "classic",
 ) -> str:
     """Compose the structured Book-to-Movie Director system instruction for Gemini Flash."""
+    eff_style = str(style_profile or "classic").strip().lower()
+    if eff_style not in VALID_STYLE_PROFILES:
+        eff_style = "classic"
     eff_mode = str(mode or "").strip()
     is_diecut = eff_mode in ("diecut_ornament", "diecut_cake_topper")
     is_compact_ornament = eff_mode == "diecut_ornament" and max(float(w_mm), float(h_mm)) <= 120.0
@@ -2580,17 +2673,32 @@ def _build_director_prompt(
     no_text_eyelet_rule = _build_zero_text_and_eyelet_block(
         eff_mode, custom_text, include_hanging_eyelet, for_planner=True
     )
+    contour_relief_rule = (
+        "- CONTOUR-RELIEF 14-16 LAYER VALUE-RAMP MODE (ACTIVE): You are designing a luxury museum-grade stepped "
+        "contour-relief paper sculpture (up to 16 layers). Assign tonal value-ramp sub-stacks via `ramp_group` "
+        "(allowing subtle 4.5-10 Delta-E adjacent tonal steps inside a shared ramp_group for aurora sky, mountain "
+        "ridges, snow terraces, and evergreen depth), `depth_zone_id`, `sub_stack_bonding` ('FOAM_SPACER' between "
+        "major depth zones, 'ADHESIVE_SHEET'/'FLAT_GLUE' inside tight stepped value ramps), `paper_finish` "
+        "('matte', 'glitter', 'metallic', 'vellum'), and optional procedural `texture_op` from "
+        "['wave_lattice', 'aurora_comb', 'evergreen_bough', 'snow_terrace', 'arch_logs', 'arch_mullions', "
+        "'arch_pickets', 'smoke_curl'] for continuous single-piece braided river wave ripples, combed aurora "
+        "curtains, notched cabin logs, paned cabin windows, or tiered evergreen boughs! Never clip webs below "
+        "1.15 mm matte / 1.35 mm glitter.\n"
+        if eff_style == "contour_relief"
+        else ""
+    )
     return (
         "You are a master Paper-Craft Adaptation Director ('Book-to-Movie' translator).\n"
         "Translate the provided artwork/prompt into a physical layered cardstock diorama plan.\n"
         f"Craft brief: {prompt.strip() or 'Layered cardstock scene'}\n"
-        f"Mode: {mode} | Physical size: {w_mm:.1f}x{h_mm:.1f} mm | Max layers: {max_layers}\n"
+        f"Mode: {mode} | Style profile: {eff_style} | Physical size: {w_mm:.1f}x{h_mm:.1f} mm | Max layers: {max_layers}\n"
         f"Adaptation latitude ({adaptation_latitude}): {lat_brief}\n"
         f"{topo_rule}\n"
         f"{pen_rule}\n"
         f"{palette_rule}\n"
         f"Available swatches: {swatch_lines}\n"
         "CRITICAL SWATCH, HERO POP & CARDSTOCK-FIDELITY RULES:\n"
+        f"{contour_relief_rule}"
         f"{frame_safe_zone_rule}"
         f"{no_text_eyelet_rule}"
         f"{diecut_rule}"
@@ -2761,10 +2869,14 @@ def build_adaptation_plan(
     frame_border_mm: float = 0.0,
     custom_text: Optional[str] = None,
     include_hanging_eyelet: Optional[bool] = None,
+    style_profile: str = "classic",
     api_key: Optional[str] = None,
     timeout: float = 90.0,
 ) -> Dict[str, Any]:
     """Build and validate a JSON-serializable Book-to-Movie AdaptationPlan via Gemini Flash (or deterministic fallback)."""
+    eff_style = str(style_profile or "classic").strip().lower()
+    if eff_style not in VALID_STYLE_PROFILES:
+        eff_style = "classic"
     lat = (adaptation_latitude or "balanced").strip().lower()
     if lat not in VALID_LATITUDES:
         raise ValueError(f"Unsupported adaptation_latitude: {adaptation_latitude!r}. Valid: {VALID_LATITUDES}")
@@ -2801,6 +2913,7 @@ def build_adaptation_plan(
             frame_border_mm=frame_border_mm,
             custom_text=custom_text,
             include_hanging_eyelet=include_hanging_eyelet,
+            style_profile=eff_style,
         )
         if palette_finishes:
             out_fb["palette_finishes"] = dict(palette_finishes)
@@ -2823,6 +2936,7 @@ def build_adaptation_plan(
         frame_border_mm=frame_border_mm,
         custom_text=custom_text,
         include_hanging_eyelet=include_hanging_eyelet,
+        style_profile=eff_style,
     )
     parts: List[Dict[str, Any]] = [{"text": director_text}]
     if img_rgb is not None and img_rgb.ndim == 3 and img_rgb.shape[2] >= 3:
@@ -2921,6 +3035,7 @@ def build_adaptation_plan(
         h_mm=h_mm,
         custom_text=custom_text,
         include_hanging_eyelet=include_hanging_eyelet,
+        style_profile=eff_style,
     )
     if palette_finishes:
         out_plan["palette_finishes"] = dict(palette_finishes)
@@ -3070,8 +3185,12 @@ def _build_reillustrator_prompt(
     frame_border_mm: float = 0.0,
     custom_text: Optional[str] = None,
     include_hanging_eyelet: Optional[bool] = None,
+    style_profile: Optional[str] = None,
 ) -> str:
     """Compose the strict flat-matte cardstock re-illustration prompt for Gemini Image."""
+    eff_style = str(style_profile or plan.get("style_profile") or "classic").strip().lower()
+    if eff_style not in VALID_STYLE_PROFILES:
+        eff_style = "classic"
     eff_mode = str(mode or plan.get("mode") or "shadowbox_framed").strip()
     is_diecut = eff_mode in ("diecut_ornament", "diecut_cake_topper")
     eff_w = float(w_mm) if w_mm is not None else (float(plan["w_mm"]) if plan.get("w_mm") is not None else None)
@@ -3263,10 +3382,25 @@ def _build_reillustrator_prompt(
             "white margins (draw scene artwork edge-to-edge full bleed; outer frame bezels are added separately by MatFrame).\n"
         )
     )
+    window_architectural_rule = (
+        "- CONTOUR-RELIEF ARCHITECTURAL & STEPPED RAMP ARTICULATION (ACTIVE): Render crisp flat-swatch stepped "
+        "value ramps across aurora sky curtains, distant mountain ridges, evergreen tree silhouettes, and snow "
+        "terraces (zero soft painterly airbrushing, strict sharp cardstock vector steps!), and keep cabin logs, "
+        "warm glowing paned windows, and porch rails clean and cuttable (>= 1.25 mm solid mullions/webs).\n"
+        if eff_style == "contour_relief"
+        else (
+            "- BOLD SINGLE-PANE ARCHITECTURAL WINDOWS & VEHICLE CAB PROFILES (CRITICAL): Mandate BOLD SINGLE-PANE "
+            "(STRICTLY ZERO thin < 1.5 mm cross-mullion grids dividing cottage/cabin/lighthouse windows into 4-6 "
+            "micro-panes!) glowing >= 4.0 mm architectural windows, lighthouse lantern openings, cottage/cabin windows, "
+            "castle arches, and locomotive cab openings separated by sturdy >= 2.5 mm solid piers so windows NEVER "
+            "shrink below cuttable width even after 0.88 arch safe-insetting! Strictly FORBID tiny < 2.5 mm window dots, "
+            "10-15-pane grids, long rows of miniature train passenger-car windows, or thin balcony pickets!\n"
+        )
+    )
     return (
         f"{opening_line}"
         f"Story essence: {plan.get('story_essence', '')}\n"
-        f"Mood: {plan.get('mood', '')} | Adaptation latitude: {lat}\n"
+        f"Mood: {plan.get('mood', '')} | Adaptation latitude: {lat} | Style: {eff_style}\n"
         f"Focal heroes: {', '.join(plan.get('focal_subjects', []))}\n"
         f"Composition moves: {moves}\n"
         f"{aperture_line}"
@@ -3288,12 +3422,7 @@ def _build_reillustrator_prompt(
         "framing trees/pines overlapping in front of a mid-ground bridge, viaduct, or foreground cliff using a deeper "
         "midground slope swatch (z behind the bridge/cliff)—foreground framing trees MUST belong to the highest "
         "foreground z_idx swatch, or else stay strictly behind the bridge/cliff on the distant slope!\n"
-        "- BOLD SINGLE-PANE ARCHITECTURAL WINDOWS & VEHICLE CAB PROFILES (CRITICAL): Mandate BOLD SINGLE-PANE "
-        "(STRICTLY ZERO thin < 1.5 mm cross-mullion grids dividing cottage/cabin/lighthouse windows into 4-6 "
-        "micro-panes!) glowing >= 4.0 mm architectural windows, lighthouse lantern openings, cottage/cabin windows, "
-        "castle arches, and locomotive cab openings separated by sturdy >= 2.5 mm solid piers so windows NEVER "
-        "shrink below cuttable width even after 0.88 arch safe-insetting! Strictly FORBID tiny < 2.5 mm window dots, "
-        "10-15-pane grids, long rows of miniature train passenger-car windows, or thin balcony pickets!\n"
+        f"{window_architectural_rule}"
         "- HERO-OVER-FOLIAGE Z-ORDER (CRITICAL): Primary focal accents and heroes (e.g., bright hibiscus/flower "
         "blooms, focal animals, boats, trains) MUST sit cleanly IN FRONT OF (higher z_idx than) surrounding "
         "background/midground foliage, leaves, and landscapes so foreground leaves NEVER overlap or shadow-clip the "
@@ -3415,6 +3544,7 @@ def realize_adapted_artwork(
     include_hanging_eyelet: Optional[bool] = None,
     palette_locked: Optional[bool] = None,
     palette_finishes: Optional[Dict[str, str]] = None,
+    style_profile: Optional[str] = None,
     api_key: Optional[str] = None,
     iterative_notes: str = "",
     timeout: float = 60.0,
@@ -3424,6 +3554,9 @@ def realize_adapted_artwork(
     if not z_planes:
         raise ValueError("AdaptationPlan must contain at least one z_plane.")
     eff_mode = str(mode or plan.get("mode") or "shadowbox_framed").strip()
+    eff_style = str(style_profile or plan.get("style_profile") or "classic").strip().lower()
+    if eff_style not in VALID_STYLE_PROFILES:
+        eff_style = "classic"
     aspect_ratio = pick_gemini_aspect_ratio(w_mm, h_mm)
     eff_locked = bool(plan.get("palette_locked")) if palette_locked is None else bool(palette_locked)
     if eff_locked:
@@ -3445,6 +3578,7 @@ def realize_adapted_artwork(
         frame_border_mm=frame_border_mm,
         custom_text=custom_text,
         include_hanging_eyelet=include_hanging_eyelet,
+        style_profile=eff_style,
     )
 
     parts: List[Dict[str, Any]] = [{"text": prompt_text}]

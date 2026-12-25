@@ -1,0 +1,12 @@
+{
+  "name": "vibecut",
+  "displayName": "VibeCut Cardstock Studio",
+  "description": "Conversational layered paper-craft studio and Cricut Joy Xtra cut compiler with 2.5D/3D Light Table previews and 10-point physical QA.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Create a 5x7 cozy Christmas fireplace shadow box with stockings and a warm ivory glow",
+    "Design an 8x8 contour-relief aurora cabin shadow box with glitter snow and 14 cardstock layers",
+    "Build a fairytale castle die-cut cake topper with a HAPPY 7TH! stencil plaque"
+  ],
+  "repository": "https://github.com/clintburgos/VibeCut"
+}

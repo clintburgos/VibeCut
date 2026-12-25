@@ -13,6 +13,7 @@ from scipy.sparse.csgraph import dijkstra
 from contracts import ConverterBackend, JOY_XTRA_MAX_H_MM, JOY_XTRA_MAX_W_MM, clamp_diecut_bounds
 from .cardstock_r13_core import rgb_to_true_lab
 from .cardstock_swatches_v2 import CARDSTOCK_72, match_real_cardstock_72
+from .contour_lattices import mask_to_shapely_geom_mm, normalize_texture_op, synthesize_contour_lattice_overlay
 from .exact_frame_fit import fit_image_to_interior
 from .geom_ops import _keep_largest_cc, kmeans_deterministic
 from .layer_budget_optimizer import compute_saliency_and_ocr, compute_saliency_weights, saliency_prequantize_rgb
@@ -34,7 +35,7 @@ from .semantic_plane_realizer import (
     realize_semantic_layers,
 )
 from .stack_painter_v8 import paint_stack_v8
-from .stepped_contour_relief import apply_selective_stepped_relief, compute_depth_veto_mask
+from .stepped_contour_relief import apply_selective_stepped_relief, apply_tonal_ramp_relief, compute_depth_veto_mask
 from .universal_text_protection import detect_all_vision_text_boxes
 from .water_reflection_slits import carve_backlit_water_reflection_slits
 
@@ -11323,6 +11324,7 @@ def _smooth_semantic_masks(
     glow_protect_mask: Optional[np.ndarray] = None,
     pad_px: int = 0,
     botanical_layer_indices: Optional[Sequence[int]] = None,
+    texture_op_layer_indices: Optional[Sequence[int]] = None,
 ) -> List[np.ndarray]:
     """Close sub-cuttable micro-holes and hairline crevices on stacked semantic sheets while preserving crisp heroes, windows & appliques."""
     if len(masks) <= 1:
@@ -11331,6 +11333,7 @@ def _smooth_semantic_masks(
     base = out[0]
     mp_set = {int(i) for i in (multipiece_indices or [])}
     bot_set = {int(i) for i in (botanical_layer_indices or ())}
+    tex_set = {int(i) for i in (texture_op_layer_indices or ())}
     explicit_ch_set = {int(i) for i in (centered_hero_indices or [])}
     centered_set = explicit_ch_set | {
         i
@@ -11375,7 +11378,7 @@ def _smooth_semantic_masks(
             hero_crisp_zone[_ry0:_ry1, _rx0:_rx1] = True
 
     for k in range(len(out) - 1, 0, -1):
-        if k in mp_set:
+        if k in mp_set or k in tex_set:
             continue
         orig_k = out[k]
         if not orig_k.any():
@@ -11674,6 +11677,7 @@ class SemanticAdaptationConverter(ConverterBackend):
         layer_color_overrides: Optional[Dict[int, str]] = None,
         prompt: str = "",
         peeler_result: Optional[Dict[str, Any]] = None,
+        style_profile: str = "classic",
     ) -> Dict[str, Any]:
         if mode == "led_lightbox":
             res = decompose_led_lightbox_v2(
@@ -11711,6 +11715,7 @@ class SemanticAdaptationConverter(ConverterBackend):
                     palette_finishes=palette_finishes,
                     allow_multipiece_applique=bool(allow_multipiece_applique),
                     enable_pen_accents=bool(enable_pen_accents),
+                    style_profile=str(style_profile or "classic"),
                     api_key=None,
                 )
 
@@ -11875,6 +11880,35 @@ class SemanticAdaptationConverter(ConverterBackend):
 
         # 4. Smooth sub-cuttable micro-holes with hero-aware single-CC retention
         #    (preserve crisp negative stained-glass apertures on cumulative die-cut stacks).
+        eff_style = str((plan_eff or {}).get("style_profile") or style_profile or "classic").strip().lower()
+        if eff_style not in ("classic", "contour_relief"):
+            eff_style = "classic"
+
+        layer_meta_list: List[Dict[str, Any]] = [{} for _ in range(len(masks))]
+        for zp in z_planes_plan:
+            if not isinstance(zp, dict):
+                continue
+            z_raw = int(zp.get("z_idx", -1))
+            li_m = z_to_layer.get(z_raw)
+            if li_m is not None and 0 <= int(li_m) < len(layer_meta_list):
+                meta_row = dict(layer_meta_list[int(li_m)])
+                for mk in ("ramp_group", "texture_op", "depth_zone_id", "sub_stack_bonding", "layer_thickness_mm", "paper_finish"):
+                    if zp.get(mk) is not None:
+                        meta_row[mk] = zp[mk]
+                layer_meta_list[int(li_m)] = meta_row
+        # Inherit palette_finishes onto layer_meta_list when per-plane paper_finish wasn't set
+        if palette_finishes:
+            norm_pf = {str(hx).strip().upper(): str(fn).strip().lower() for hx, fn in palette_finishes.items()}
+            for li_m, chx in enumerate(colors):
+                if li_m < len(layer_meta_list) and "paper_finish" not in layer_meta_list[li_m]:
+                    fin_m = norm_pf.get(str(chx).strip().upper())
+                    if fin_m:
+                        layer_meta_list[li_m]["paper_finish"] = fin_m
+        tex_op_idxs = [
+            li_m for li_m, meta_r in enumerate(layer_meta_list)
+            if normalize_texture_op(meta_r.get("texture_op")) is not None
+        ]
+
         botanical_idxs = [
             li for li, pr in enumerate(plane_roles)
             if 0 < li < len(masks) and any(tok in str(pr or "").lower() for tok in ("holly", "pine", "bough", "foliage", "leaf", "leaves", "wreath", "botanical"))
@@ -11891,7 +11925,107 @@ class SemanticAdaptationConverter(ConverterBackend):
                 glow_protect_mask=glow_protect_full,
                 pad_px=pad_px,
                 botanical_layer_indices=botanical_idxs,
+                texture_op_layer_indices=tex_op_idxs,
             )
+
+        # 4b. Contour-Relief Phase 1-2: tonal value-ramp stepping + precision procedural lattice overlays
+        vector_rings_mm: Dict[int, List[Dict[str, Any]]] = {}
+        eff_locked = bool(palette_locked or (isinstance(plan_eff, dict) and plan_eff.get("palette_locked")))
+        if eff_style == "contour_relief" and (not is_diecut_cum) and len(masks) >= 3:
+            ramp_groups_b2f = [meta_r.get("ramp_group") for meta_r in layer_meta_list]
+            masks, colors, ramp_meta = apply_tonal_ramp_relief(
+                masks,
+                colors,
+                _fit_cover_rgb(arr_img[:, :, :3], full_w, full_h) if arr_img.ndim == 3 and arr_img.shape[2] >= 3 else np.zeros((full_h, full_w, 3), dtype=np.uint8),
+                ppm_eff,
+                ramp_groups_b2f=ramp_groups_b2f,
+                max_total_layers=max(len(masks), int(target_interior_layers)),
+                palette_locked=eff_locked,
+                custom_palette=custom_palette,
+            )
+            for k_ins in (ramp_meta.get("inserted_indices") or []):
+                ki = int(k_ins)
+                if 0 <= ki <= len(bondings):
+                    bondings.insert(ki, "ADHESIVE_SHEET")
+                if 0 <= ki <= len(pens):
+                    pens.insert(ki, [])
+                if 0 <= ki <= len(layer_meta_list):
+                    ins_rg = layer_meta_list[ki - 1].get("ramp_group") if ki > 0 else None
+                    layer_meta_list.insert(ki, {"ramp_group": ins_rg, "sub_stack_bonding": "ADHESIVE_SHEET"} if ins_rg else {"sub_stack_bonding": "ADHESIVE_SHEET"})
+                for ec in mp_layers:
+                    if ec.get("layer_idx") is not None and int(ec["layer_idx"]) >= ki:
+                        ec["layer_idx"] = int(ec["layer_idx"]) + 1
+                hero_boxes_by_layer = {
+                    (int(hl) + 1 if int(hl) >= ki else int(hl)): boxes
+                    for hl, boxes in hero_boxes_by_layer.items()
+                }
+            mp_idxs = [int(ec["layer_idx"]) for ec in mp_layers if ec.get("is_multipiece_applique") and ec.get("layer_idx") is not None]
+            centered_hero_idxs = [
+                i for i in range(1, len(colors))
+                if colors[i] in centered_hero_hexes and i not in mp_idxs
+            ]
+            metrics_out["contour_relief_ramp"] = {
+                "applied_steps": int(ramp_meta.get("applied_steps", 0)),
+                "added_layers": int(ramp_meta.get("added_layers", 0)),
+                "ramp_peels": int(ramp_meta.get("ramp_peels", 0)),
+            }
+
+            # Apply procedural contour lattices on any plane carrying texture_op (or water/wave contour_relief slit mode)
+            target_w_mm_eff = float(res.get("target_w_mm", w_mm))
+            target_h_mm_eff = float(res.get("target_h_mm", h_mm))
+            for li_t, meta_r in enumerate(layer_meta_list):
+                if li_t <= 0 or li_t >= len(masks):
+                    continue
+                t_op = normalize_texture_op(meta_r.get("texture_op"))
+                if not t_op or not np.any(masks[li_t]):
+                    continue
+                fin_t = meta_r.get("paper_finish") or "matte"
+                if t_op == "wave_lattice" and li_t == 1 and len(masks) >= 2:
+                    src_cov_wr = (
+                        _fit_cover_rgb(arr_img[:, :, :3], full_w, full_h)
+                        if arr_img.ndim == 3 and arr_img.shape[2] >= 3
+                        else np.zeros((full_h, full_w, 3), dtype=np.uint8)
+                    )
+                    wr_masks, wr_info = carve_backlit_water_reflection_slits(
+                        masks,
+                        colors,
+                        src_cov_wr,
+                        {"is_water": True, "water_mask": (masks[li_t] > 0)},
+                        ppm_eff,
+                        style_profile=eff_style,
+                        water_paper_finish=fin_t,
+                    )
+                    if int(wr_info.get("carved_count", 0)) > 0:
+                        masks = wr_masks
+                        if wr_info.get("rings_mm"):
+                            vector_rings_mm[li_t] = wr_info["rings_mm"]
+                        continue
+                host_geom_mm = mask_to_shapely_geom_mm(masks[li_t] > 0, target_w_mm_eff, target_h_mm_eff, simplify_mm=0.22)
+                lat_res = synthesize_contour_lattice_overlay(
+                    t_op,
+                    host_geom_mm,
+                    w_mm=target_w_mm_eff,
+                    h_mm=target_h_mm_eff,
+                    paper_finish=fin_t,
+                )
+                if lat_res.get("rings_mm"):
+                    vector_rings_mm[li_t] = lat_res["rings_mm"]
+                    lat_geom = lat_res.get("geom_mm")
+                    if lat_geom is not None and not getattr(lat_geom, "is_empty", True):
+                        # Rasterize precision lattice back into masks[li_t] cleanly
+                        m_canvas = np.zeros((full_h, full_w), dtype=np.uint8)
+                        sx = float(full_w) / max(target_w_mm_eff, 1e-6)
+                        sy = float(full_h) / max(target_h_mm_eff, 1e-6)
+                        for ring_d in lat_res["rings_mm"]:
+                            ext_pts = np.round(np.array(ring_d["exterior"], dtype=np.float64) * np.array([sx, sy])).astype(np.int32)
+                            if len(ext_pts) >= 3:
+                                cv2.fillPoly(m_canvas, [ext_pts], 1)
+                            for h_ring in (ring_d.get("holes") or []):
+                                h_pts = np.round(np.array(h_ring, dtype=np.float64) * np.array([sx, sy])).astype(np.int32)
+                                if len(h_pts) >= 3:
+                                    cv2.fillPoly(m_canvas, [h_pts], 0)
+                        if m_canvas.any():
+                            masks[li_t] = (m_canvas > 0) if li_t in mp_idxs else _keep_largest_cc(m_canvas > 0)
 
         hero_protected_idxs = sorted(
             set(centered_hero_idxs)
@@ -11990,6 +12124,11 @@ class SemanticAdaptationConverter(ConverterBackend):
                 if 0 <= lidx < len(colors):
                     ec["swatch_hex"] = colors[lidx]
 
+        dense_rings_mm: List[List[Dict[str, Any]]] = (
+            [list(vector_rings_mm.get(i) or []) for i in range(len(masks))]
+            if len(masks) == len(layer_meta_list)
+            else [[] for _ in range(len(masks))]
+        )
         return {
             "masks": masks,
             "colors": colors,
@@ -12003,6 +12142,9 @@ class SemanticAdaptationConverter(ConverterBackend):
             "multipiece_layers": mp_layers,
             "adaptation_metrics": metrics_out,
             "peeler_result": peeler_out,
+            "style_profile": eff_style,
+            "layer_metadata": list(layer_meta_list[:len(masks)]),
+            "vector_rings_mm": dense_rings_mm,
         }
 
 

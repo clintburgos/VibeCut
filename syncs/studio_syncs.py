@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from dataclasses import replace
 import inspect
+import math
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from concepts import (
     assembly_guide,
@@ -18,11 +19,19 @@ from concepts import (
     scene_adapter,
 )
 from contracts import (
+    CONTOUR_MATTE_MIN_PEEL_NECK_MM,
     CRICUT_FINISH_MATERIAL_MAP,
+    DEFAULT_ADHESIVE_SHEET_THICKNESS_MM,
+    DEFAULT_FLUSH_SHEET_THICKNESS_MM,
+    DEFAULT_ZONE_FOAM_MM,
     GeminiSourcePayload,
     MAX_LAYERS,
     MIN_LAYERS,
+    VALID_FONT_STYLES,
+    VALID_LETTERING_MODES,
+    VALID_STYLE_PROFILES,
     frame_layer_overhead,
+    map_sub_stack_to_canonical_bonding,
     normalize_hex_color,
     normalize_palette_finishes,
     normalize_paper_finish,
@@ -54,6 +63,231 @@ def _resolve_frame_hexes(sp: Any, n_bevel: int) -> Tuple[str, ...]:
     return mat_frame.resolve_frame_hexes(sp.pack_theme, n_bevel, sp.filigree_style, **kw)
 
 
+def _normalize_vector_rings_mm(vrings: Any, n_layers: int) -> Optional[List[Any]]:
+    """Normalize Dict[int, List] or List[Optional[List]] into a dense index-aligned list of length n_layers."""
+    if vrings is None:
+        return None
+    out: List[Any] = [None] * max(0, int(n_layers))
+    if isinstance(vrings, dict):
+        for k, v in vrings.items():
+            try:
+                ki = int(k)
+            except Exception:
+                continue
+            if 0 <= ki < len(out):
+                out[ki] = list(v) if isinstance(v, (list, tuple)) else v
+        return out
+    if isinstance(vrings, (list, tuple)):
+        for i in range(min(len(vrings), len(out))):
+            v = vrings[i]
+            out[i] = list(v) if isinstance(v, (list, tuple)) else v
+        return out
+    return None
+
+
+def _get_layer_metadata(ctx: Dict[str, Any]) -> Any:
+    """Return canonical layer_metadata with fallback to legacy layer_meta."""
+    lm = ctx.get("layer_metadata")
+    return lm if lm is not None else ctx.get("layer_meta")
+
+
+def _set_layer_metadata(ctx: Dict[str, Any], value: Any, *, interior: bool = False) -> None:
+    """Write canonical layer_metadata and mirror legacy layer_meta for compatibility."""
+    if value is None:
+        ctx["layer_metadata"] = None
+        ctx["layer_meta"] = None
+        if interior:
+            ctx["interior_layer_metadata"] = None
+            ctx["interior_layer_meta"] = None
+        return
+    copied = [dict(m) if isinstance(m, dict) else {} for m in value]
+    ctx["layer_metadata"] = copied
+    ctx["layer_meta"] = [dict(m) for m in copied]
+    if interior:
+        ctx["interior_layer_metadata"] = [dict(m) for m in copied]
+        ctx["interior_layer_meta"] = [dict(m) for m in copied]
+
+
+def _point_in_ring_mm(px: float, py: float, ring: Sequence[Tuple[float, float]]) -> bool:
+    """Pure-Python ray-casting point-in-polygon check in millimeter coordinates."""
+    n = len(ring)
+    if n < 3:
+        return False
+    inside = False
+    x1, y1 = float(ring[-1][0]), float(ring[-1][1])
+    for pt in ring:
+        x2, y2 = float(pt[0]), float(pt[1])
+        if ((y2 > py) != (y1 > py)) and (px < (x1 - x2) * (py - y2) / ((y1 - y2) or 1e-12) + x2):
+            inside = not inside
+        x1, y1 = x2, y2
+    return inside
+
+
+def _punch_pinholes_into_rings_mm(
+    rings_entry: Any,
+    pin_centers_mm: Sequence[Tuple[float, float]],
+    hole_d_mm: float = 1.8,
+) -> Any:
+    """Append analytical circular registration pinholes to exterior rings containing pin_centers_mm."""
+    if not isinstance(rings_entry, list) or not rings_entry or not pin_centers_mm:
+        return rings_entry
+    r_mm = max(0.35, 0.5 * float(hole_d_mm))
+    n_seg = 32
+    out_rings: List[Any] = []
+    for item in rings_entry:
+        if isinstance(item, dict):
+            ext = list(item.get("exterior") or item.get("outer") or [])
+            holes = [list(h) for h in (item.get("holes") or item.get("interiors") or [])]
+        elif isinstance(item, (list, tuple)):
+            ext = list(item)
+            holes = []
+        else:
+            out_rings.append(item)
+            continue
+        if len(ext) >= 3:
+            for cx, cy in pin_centers_mm:
+                fcx, fcy = float(cx), float(cy)
+                if not _point_in_ring_mm(fcx, fcy, ext):
+                    continue
+                if any(_point_in_ring_mm(fcx, fcy, hr) for hr in holes if len(hr) >= 3):
+                    continue
+                circle_ccw = [
+                    (
+                        round(fcx + r_mm * math.cos(2.0 * math.pi * k / n_seg), 4),
+                        round(fcy + r_mm * math.sin(2.0 * math.pi * k / n_seg), 4),
+                    )
+                    for k in range(n_seg)
+                ]
+                holes.append(circle_ccw)
+        out_rings.append({"exterior": ext, "holes": holes})
+    return out_rings
+
+
+def _remap_layer_seq(seq: Any, mapped_old_idxs: Sequence[Optional[int]], *, pad_value: Any = None) -> Any:
+    """Remap per-layer metadata/bonding sequences cleanly after dedup/pruning or frame append."""
+    if not isinstance(seq, list):
+        return seq
+    out: List[Any] = []
+    for oi in mapped_old_idxs:
+        if oi is not None and 0 <= oi < len(seq):
+            val = seq[oi]
+            out.append(dict(val) if isinstance(val, dict) else val)
+        else:
+            out.append(dict(pad_value) if isinstance(pad_value, dict) else pad_value)
+    return out
+
+
+def _remap_frame_sub_stack_bondings(
+    cur_ssb: Any,
+    mapped_old_idxs: Sequence[Optional[int]],
+    style_profile: Any,
+) -> Any:
+    """Remap sub_stack_bondings across MatFrame append; contour_relief stacks flush-laminate outer bevels on ADHESIVE_SHEET."""
+    if not isinstance(cur_ssb, list):
+        return cur_ssb
+    remapped = _remap_layer_seq(cur_ssb, mapped_old_idxs, pad_value="FOAM_SPACER")
+    if str(style_profile or "classic").strip().lower() == "contour_relief":
+        added_indices = [idx_a for idx_a, oi in enumerate(mapped_old_idxs) if oi is None]
+        for k_add, idx_a in enumerate(added_indices):
+            remapped[idx_a] = "FOAM_SPACER" if k_add == 0 else "ADHESIVE_SHEET"
+    return remapped
+
+
+def _preserve_unmodified_vector_state(
+    old_masks: Sequence[Any],
+    new_masks: Sequence[Any],
+    old_vrings: Any,
+    old_vpaths: Any = None,
+    *,
+    pad_px: int = 0,
+    pin_centers_mm: Optional[Sequence[Tuple[float, float]]] = None,
+    hole_d_mm: float = 1.8,
+    kept_indices: Optional[Sequence[int]] = None,
+    return_mapping: bool = False,
+) -> Any:
+    """Preserve & remap vector_rings_mm and vector_layer_paths_pt across dedup pruning and margin pinholes."""
+    n_new = len(new_masks)
+    n_old = len(old_masks)
+    vr_norm = _normalize_vector_rings_mm(old_vrings, n_old)
+    vp_ok = isinstance(old_vpaths, list) and len(old_vpaths) >= 1
+    vr_ok = vr_norm is not None
+
+    mapped_old: List[Optional[int]] = [None] * n_new
+    mapped_kind: List[str] = [""] * n_new
+    used_old: set[int] = set()
+    p_px = max(0, int(pad_px))
+
+    def _match_pair(om: Any, nm: Any) -> str:
+        try:
+            om_shape = getattr(om, "shape", None)
+            nm_shape = getattr(nm, "shape", None)
+            if om_shape != nm_shape or not om_shape or len(om_shape) < 2:
+                return ""
+            om_b = om > 0
+            nm_b = nm > 0
+            if om_b.tobytes() == nm_b.tobytes():
+                return "exact"
+            if p_px > 0 and (pin_centers_mm or n_new >= n_old):
+                hh, ww = int(om_shape[0]), int(om_shape[1])
+                if hh > 2 * p_px and ww > 2 * p_px:
+                    int_same = (
+                        om_b[p_px : hh - p_px, p_px : ww - p_px].tobytes()
+                        == nm_b[p_px : hh - p_px, p_px : ww - p_px].tobytes()
+                    )
+                    subset_only = (om_b | nm_b).tobytes() == om_b.tobytes()
+                    if int_same and subset_only:
+                        return "pinhole"
+        except Exception:
+            return ""
+        return ""
+
+    if kept_indices is not None and len(kept_indices) == n_new:
+        for ni, oi_raw in enumerate(kept_indices):
+            oi = int(oi_raw)
+            if 0 <= oi < n_old:
+                mapped_old[ni] = oi
+                mapped_kind[ni] = _match_pair(old_masks[oi], new_masks[ni])
+                used_old.add(oi)
+    else:
+        for ni in range(n_new):
+            nm = new_masks[ni]
+            if ni < n_old and ni not in used_old:
+                mk = _match_pair(old_masks[ni], nm)
+                if mk:
+                    mapped_old[ni] = ni
+                    mapped_kind[ni] = mk
+                    used_old.add(ni)
+                    continue
+            for oi in range(n_old):
+                if oi in used_old:
+                    continue
+                mk = _match_pair(old_masks[oi], nm)
+                if mk:
+                    mapped_old[ni] = oi
+                    mapped_kind[ni] = mk
+                    used_old.add(oi)
+                    break
+
+    if not vr_ok and not vp_ok:
+        res = (None, None)
+        return (*res, mapped_old) if return_mapping else res
+
+    out_vr: Optional[List[Any]] = ([None] * n_new) if vr_ok else None
+    out_vp: Optional[List[Any]] = ([""] * n_new) if vp_ok else None
+    for ni, (oi, kind) in enumerate(zip(mapped_old, mapped_kind)):
+        if oi is None or not kind:
+            continue
+        if out_vr is not None and vr_norm is not None and vr_norm[oi] is not None:
+            if kind == "pinhole" and pin_centers_mm:
+                out_vr[ni] = _punch_pinholes_into_rings_mm(vr_norm[oi], pin_centers_mm, hole_d_mm=hole_d_mm)
+            else:
+                out_vr[ni] = list(vr_norm[oi]) if isinstance(vr_norm[oi], list) else vr_norm[oi]
+        if out_vp is not None and vp_ok and oi < len(old_vpaths) and kind == "exact":
+            out_vp[ni] = old_vpaths[oi]
+    res = (out_vr, out_vp)
+    return (*res, mapped_old) if return_mapping else res
+
+
 def _sync_multipiece_and_swatches(ctx: Dict[str, Any]) -> None:
     """Filter multipiece_layers strictly to active FLAT_GLUE multi-piece (>1 CC) masks and build swatch_rows."""
     sp = ctx["spec"]
@@ -73,6 +307,9 @@ def _sync_multipiece_and_swatches(ctx: Dict[str, Any]) -> None:
     }
     swatches_out: List[Dict[str, Any]] = []
     valid_mp_counts: Dict[int, int] = {}
+    layer_meta_list = _get_layer_metadata(ctx)
+    layer_meta_list = layer_meta_list if isinstance(layer_meta_list, list) else []
+    sub_stack_list = ctx.get("sub_stack_bondings") if isinstance(ctx.get("sub_stack_bondings"), list) else []
     for idx, s in enumerate(swatches):
         lidx = int(s.get("layer_idx", idx))
         pl = placements[lidx] if 0 <= lidx < len(placements) else {}
@@ -120,6 +357,13 @@ def _sync_multipiece_and_swatches(ctx: Dict[str, Any]) -> None:
             "mount_type": "FLAT_GLUE" if bond == "FLAT_GLUE" else ("BASE" if bond == "BASE_SHEET" else "FOAM_TAPE"),
             "spacer_layers": int(pl.get("spacer_layers", 0)) if isinstance(pl, dict) else 0,
         }
+        l_meta = layer_meta_list[lidx] if (0 <= lidx < len(layer_meta_list) and isinstance(layer_meta_list[lidx], dict)) else {}
+        for opt_k in ("ramp_group", "texture_op", "depth_zone_id", "sub_stack_bonding", "layer_thickness_mm", "paper_finish"):
+            val = s.get(opt_k) if s.get(opt_k) is not None else l_meta.get(opt_k)
+            if val is not None:
+                row[opt_k] = val
+        if "sub_stack_bonding" not in row and 0 <= lidx < len(sub_stack_list) and sub_stack_list[lidx]:
+            row["sub_stack_bonding"] = str(sub_stack_list[lidx])
         if is_active_mp:
             row["is_multipiece_applique"] = True
             row["piece_count"] = int(actual_cc)
@@ -417,6 +661,9 @@ def _on_attach_image(ctx: Dict[str, Any]) -> str:
                     "custom_palette": sp.custom_palette,
                     "palette_locked": bool(getattr(sp, "palette_locked", False)),
                     "palette_finishes": getattr(sp, "palette_finishes", None),
+                    "style_profile": getattr(sp, "style_profile", "classic"),
+                    "font_style": getattr(sp, "font_style", "auto"),
+                    "lettering_mode": getattr(sp, "lettering_mode", "stencil_cutout"),
                 },
             )
             prompt_meta = prompt_brief.optimize(
@@ -460,12 +707,32 @@ def _on_adapt_scene(ctx: Dict[str, Any]) -> str:
         )
         else sp
     )
-    adapted_rgb, plan_dict = scene_adapter.adapt_scene(
-        ctx["img_rgb"],
-        adapt_sp,
-        api_key=ctx.get("api_key"),
-        iterative_notes=str(ctx.get("iterative_notes") or ""),
-    )
+    ai_drv = ctx.get("ai_driver")
+    use_external_driver = ai_drv is not None and getattr(ai_drv, "driver_name", "") != "gemini_api"
+    is_host_driver = getattr(ai_drv, "driver_name", "") == "host_artifact"
+    iter_notes = str(ctx.get("iterative_notes") or "")
+    if use_external_driver:
+        raw_plan = ai_drv.plan_director(ctx["img_rgb"], adapt_sp, iterative_notes=iter_notes)
+        adapted_rgb = ai_drv.realize_image("", ctx["img_rgb"], adapt_sp, raw_plan, iterative_notes=iter_notes)
+        plan_dict = dict(raw_plan) if isinstance(raw_plan, dict) else {}
+        plan_dict.setdefault("mode", adapt_sp.mode)
+        plan_dict.setdefault("style_profile", getattr(adapt_sp, "style_profile", "classic"))
+        plan_dict.setdefault("palette_locked", bool(getattr(adapt_sp, "palette_locked", False)))
+        if getattr(adapt_sp, "palette_finishes", None) and "palette_finishes" not in plan_dict:
+            plan_dict["palette_finishes"] = dict(adapt_sp.palette_finishes)
+        if "story_essence" in plan_dict and "subject_essence" not in plan_dict:
+            plan_dict["subject_essence"] = str(plan_dict["story_essence"] or "")
+        if "rationale" in plan_dict and "composition_strategy" not in plan_dict:
+            plan_dict["composition_strategy"] = str(plan_dict["rationale"] or "")
+        if "raw_plan" not in plan_dict:
+            plan_dict["raw_plan"] = dict(raw_plan) if isinstance(raw_plan, dict) else {}
+    else:
+        adapted_rgb, plan_dict = scene_adapter.adapt_scene(
+            ctx["img_rgb"],
+            adapt_sp,
+            api_key=ctx.get("api_key"),
+            iterative_notes=iter_notes,
+        )
     ctx["adapted_rgb"] = adapted_rgb
     ctx["adaptation_plan"] = plan_dict
     peel_kw = _filter_kwargs(
@@ -480,8 +747,8 @@ def _on_adapt_scene(ctx: Dict[str, Any]) -> str:
         adapted_rgb,
         plan_dict,
         mode=sp.mode,
-        api_key=ctx.get("api_key"),
-        transport=ctx.get("transport"),
+        api_key=None if is_host_driver else ctx.get("api_key"),
+        transport=None if is_host_driver else ctx.get("transport"),
         **peel_kw,
     )
     ctx["peeler_result"] = peeler_res
@@ -557,6 +824,8 @@ def _on_decompose(ctx: Dict[str, Any]) -> str:
         {
             "palette_locked": bool(getattr(sp, "palette_locked", False)),
             "palette_finishes": getattr(sp, "palette_finishes", None),
+            "style_profile": getattr(sp, "style_profile", "classic"),
+            "zone_foam_mm": float(getattr(sp, "zone_foam_mm", DEFAULT_ZONE_FOAM_MM)),
         },
     )
     dec = layer_stack.decompose(
@@ -578,12 +847,32 @@ def _on_decompose(ctx: Dict[str, Any]) -> str:
         sp = replace(sp, allow_multipiece_applique=True)
         ctx["spec"] = sp
     ctx.update(dec)
+    n_dec = len(dec["masks"])
+    raw_ssb = dec.get("sub_stack_bondings")
+    if isinstance(raw_ssb, list) and len(raw_ssb) == n_dec:
+        ctx["sub_stack_bondings"] = [str(b) for b in raw_ssb]
+        ctx["interior_sub_stack_bondings"] = list(ctx["sub_stack_bondings"])
+    else:
+        ctx["sub_stack_bondings"] = None
+        ctx["interior_sub_stack_bondings"] = None
+    raw_dec_lm = dec.get("layer_metadata") if dec.get("layer_metadata") is not None else dec.get("layer_meta")
+    _set_layer_metadata(ctx, raw_dec_lm if isinstance(raw_dec_lm, list) else None, interior=True)
+    norm_dec_vr = _normalize_vector_rings_mm(dec.get("vector_rings_mm"), n_dec)
+    ctx["vector_rings_mm"] = norm_dec_vr
+    ctx["interior_vector_rings_mm"] = list(norm_dec_vr) if isinstance(norm_dec_vr, list) else None
     dec_b = dec.get("bondings")
-    bondings = (
-        list(dec_b)
-        if isinstance(dec_b, list) and len(dec_b) == len(dec["masks"])
-        else layer_stack.assign_physical_bondings(dec["masks"], float(dec["ppm"]), sp.mode)
-    )
+    if isinstance(dec_b, list) and len(dec_b) == n_dec:
+        bondings = [
+            "BASE_SHEET" if idx == 0 or str(b).strip().upper() == "BASE_SHEET" else map_sub_stack_to_canonical_bonding(b)
+            for idx, b in enumerate(dec_b)
+        ]
+    elif ctx["sub_stack_bondings"] is not None:
+        bondings = [
+            "BASE_SHEET" if idx == 0 else map_sub_stack_to_canonical_bonding(b)
+            for idx, b in enumerate(ctx["sub_stack_bondings"])
+        ]
+    else:
+        bondings = layer_stack.assign_physical_bondings(dec["masks"], float(dec["ppm"]), sp.mode)
     ctx["bondings"] = list(bondings)
     ctx["desired_bondings"] = list(bondings)
     ctx["interior_bondings"] = list(bondings)
@@ -652,7 +941,10 @@ def _on_prepare_edit_stack(ctx: Dict[str, Any]) -> str:
     )
     ctx["interior_bondings"] = list(full_interior_bondings)
 
-    target_int = max(3, int(sp.max_layers) - total_layer_overhead(sp.mode, sp.frame_shape, sp.custom_text))
+    target_int = max(
+        3,
+        min(int(MAX_LAYERS), int(sp.max_layers)) - total_layer_overhead(sp.mode, sp.frame_shape, sp.custom_text),
+    )
     mp_persisted = [dict(m) for m in (ctx.get("interior_multipiece_layers") or [])] if sp.allow_multipiece_applique else []
     compressed = False
     bondings = list(full_interior_bondings)
@@ -671,6 +963,18 @@ def _on_prepare_edit_stack(ctx: Dict[str, Any]) -> str:
     ctx["pen_draw_paths"] = pens
     ctx["bondings"] = bondings
     ctx["desired_bondings"] = list(bondings)
+    int_ssb = ctx.get("interior_sub_stack_bondings")
+    ctx["sub_stack_bondings"] = (
+        list(int_ssb) if (not compressed and isinstance(int_ssb, list) and len(int_ssb) == len(masks)) else None
+    )
+    int_lm = ctx.get("interior_layer_metadata") if ctx.get("interior_layer_metadata") is not None else ctx.get("interior_layer_meta")
+    _set_layer_metadata(
+        ctx,
+        int_lm if (not compressed and isinstance(int_lm, list) and len(int_lm) == len(masks)) else None,
+    )
+    int_vr = _normalize_vector_rings_mm(ctx.get("interior_vector_rings_mm"), len(masks))
+    ctx["vector_rings_mm"] = list(int_vr) if (not compressed and isinstance(int_vr, list)) else None
+    ctx["vector_layer_paths_pt"] = None
     ctx["multipiece_layers"] = mp_persisted
     ctx["multipiece_layer_indices"] = (
         sorted({int(m["layer_idx"]) for m in mp_persisted if m.get("layer_idx") is not None and int(m["layer_idx"]) < len(masks)})
@@ -754,17 +1058,44 @@ def _on_skip_interior_relief(_ctx: Dict[str, Any]) -> str:
 def _on_harden_stack(ctx: Dict[str, Any]) -> str:
     sp = ctx["spec"]
     prot = _shifted_protect_boxes(ctx) if _is_shadowbox(ctx) else None
-    neck_mm = 1.2 if _is_led(ctx) else 1.4
+    style_prof = str(getattr(sp, "style_profile", "classic") or "classic").strip().lower()
+    neck_mm = (
+        1.2
+        if _is_led(ctx)
+        else (float(CONTOUR_MATTE_MIN_PEEL_NECK_MM) if style_prof == "contour_relief" else 1.4)
+    )
+    old_masks = list(ctx.get("masks") or [])
+    old_vrings = ctx.get("vector_rings_mm")
+    old_vpaths = ctx.get("vector_layer_paths_pt")
+    t_idx_pre = _resolve_text_layer_idx(ctx)
+    matte_text_snapshot = None
+    if (
+        t_idx_pre is not None
+        and 0 <= t_idx_pre < len(old_masks)
+        and str(getattr(sp, "lettering_mode", "stencil_cutout") or "stencil_cutout") != "applique_letters"
+    ):
+        cols_pre = ctx.get("colors") or []
+        t_col = str(cols_pre[t_idx_pre]) if t_idx_pre < len(cols_pre) else ""
+        try:
+            fin_map = normalize_palette_finishes(getattr(sp, "palette_finishes", None)) or {}
+            t_hx = normalize_hex_color(t_col) if t_col else ""
+            t_fin = fin_map.get(t_hx, "matte")
+        except Exception:
+            t_fin = "matte"
+        if t_fin != "glitter":
+            matte_text_snapshot = old_masks[t_idx_pre]
     mp_in = list(ctx.get("multipiece_layer_indices") or []) if sp.allow_multipiece_applique else None
     hard_kw = _filter_kwargs(
         peel_integrity.harden_stack,
         {
             "palette_locked": bool(getattr(sp, "palette_locked", False)),
             "palette_finishes": getattr(sp, "palette_finishes", None),
+            "style_profile": style_prof,
+            "lettering_mode": str(getattr(sp, "lettering_mode", "stencil_cutout") or "stencil_cutout"),
         },
     )
     masks, cols, bondings, pens, hard_log = peel_integrity.harden_stack(
-        ctx["masks"],
+        old_masks,
         ctx["colors"],
         ctx["bondings"],
         float(ctx["ppm"]),
@@ -773,11 +1104,67 @@ def _on_harden_stack(ctx: Dict[str, Any]) -> str:
         protect_bboxes_px=prot,
         multipiece_layer_indices=mp_in,
         hero_bboxes_px=_resolve_hero_bboxes_px(ctx),
-        text_layer_idx=_resolve_text_layer_idx(ctx),
+        text_layer_idx=t_idx_pre,
         **hard_kw,
     )
+    if (
+        matte_text_snapshot is not None
+        and len(masks) == len(old_masks)
+        and t_idx_pre is not None
+        and 0 <= t_idx_pre < len(masks)
+        and getattr(masks[t_idx_pre], "shape", None) == getattr(matte_text_snapshot, "shape", None)
+    ):
+        masks[t_idx_pre] = matte_text_snapshot
     ctx["masks"], ctx["colors"], ctx["bondings"], ctx["pen_draw_paths"] = masks, cols, bondings, pens
     ctx["desired_bondings"] = list(bondings)
+    kept_idxs = (
+        hard_log.get("kept_indices")
+        if isinstance(hard_log, dict) and isinstance(hard_log.get("kept_indices"), list)
+        else None
+    )
+    if kept_idxs is None and isinstance(hard_log, dict) and isinstance(hard_log.get("pruned_ghost_layers"), list):
+        pruned_set = {
+            int(p["orig_idx"])
+            for p in hard_log["pruned_ghost_layers"]
+            if isinstance(p, dict) and p.get("orig_idx") is not None
+        }
+        cand_kept = [idx_k for idx_k in range(len(old_masks)) if idx_k not in pruned_set]
+        if len(cand_kept) == len(masks):
+            kept_idxs = cand_kept
+    if style_prof == "contour_relief":
+        norm_old_vr = _normalize_vector_rings_mm(old_vrings, len(old_masks))
+        if isinstance(norm_old_vr, list):
+            map_src = kept_idxs if (kept_idxs is not None and len(kept_idxs) == len(masks)) else (
+                list(range(len(masks))) if len(masks) == len(old_masks) else None
+            )
+            if map_src is not None:
+                for ni, oi in enumerate(map_src):
+                    if 0 <= oi < len(norm_old_vr) and norm_old_vr[oi]:
+                        om_i = old_masks[oi]
+                        nm_i = masks[ni]
+                        if getattr(om_i, "shape", None) == getattr(nm_i, "shape", None):
+                            masks[ni] = om_i
+    ctx["masks"] = masks
+    new_vr, new_vp, mapped_old = _preserve_unmodified_vector_state(
+        old_masks,
+        masks,
+        old_vrings,
+        old_vpaths,
+        pad_px=int(ctx.get("pad_px", 0)),
+        pin_centers_mm=ctx.get("pin_centers_mm") or ctx.get("pin_centers"),
+        kept_indices=kept_idxs,
+        return_mapping=True,
+    )
+    ctx["vector_rings_mm"] = new_vr
+    if new_vp is not None:
+        ctx["vector_layer_paths_pt"] = new_vp
+    if len(masks) != len(old_masks):
+        cur_lm = _get_layer_metadata(ctx)
+        if isinstance(cur_lm, list):
+            _set_layer_metadata(ctx, _remap_layer_seq(cur_lm, mapped_old, pad_value={}))
+        cur_ssb = ctx.get("sub_stack_bondings")
+        if isinstance(cur_ssb, list):
+            ctx["sub_stack_bondings"] = _remap_layer_seq(cur_ssb, mapped_old, pad_value="FLAT_GLUE")
     if sp.allow_multipiece_applique and isinstance(hard_log, dict) and "multipiece_layer_indices" in hard_log:
         remapped_mp = sorted({int(i) for i in hard_log["multipiece_layer_indices"] if 0 <= int(i) < len(masks)})
         ctx["multipiece_layer_indices"] = remapped_mp
@@ -826,6 +1213,12 @@ def _on_weld_banner(ctx: Dict[str, Any]) -> str:
                 "enable_pen_accents": eff_pen,
                 "custom_palette": sp.custom_palette,
                 "palette_locked": bool(getattr(sp, "palette_locked", False)),
+                "palette_finishes": getattr(sp, "palette_finishes", None),
+                "allow_multipiece_applique": bool(sp.allow_multipiece_applique),
+                "prompt": sp.prompt,
+                "font_style": str(getattr(sp, "font_style", "auto") or "auto"),
+                "lettering_mode": str(getattr(sp, "lettering_mode", "stencil_cutout") or "stencil_cutout"),
+                "style_profile": str(getattr(sp, "style_profile", "classic") or "classic"),
             },
         )
     )
@@ -854,15 +1247,37 @@ def _on_weld_banner(ctx: Dict[str, Any]) -> str:
         ctx["target_w_mm"] = round(float(b_res["target_w_mm"]), 2)
     if b_res.get("target_h_mm"):
         ctx["target_h_mm"] = round(float(b_res["target_h_mm"]), 2)
-    if sp.allow_multipiece_applique:
+    if sp.allow_multipiece_applique or str(getattr(sp, "lettering_mode", "stencil_cutout") or "stencil_cutout") == "applique_letters":
         max_int_idx = max(0, len(ctx["masks"]) - int(ctx["pinned_tail"]))
-        ctx["multipiece_layer_indices"] = [
+        kept_mp_idxs = [
             i for i in (ctx.get("multipiece_layer_indices") or []) if 0 <= int(i) < max_int_idx
         ]
-        ctx["multipiece_layers"] = [
+        kept_mp_layers = [
             m for m in (ctx.get("multipiece_layers") or [])
             if isinstance(m, dict) and m.get("layer_idx") is not None and 0 <= int(m["layer_idx"]) < max_int_idx
         ]
+        text_idx = b_res.get("text_layer_idx")
+        text_cc = int(b_res.get("text_piece_count", 0))
+        if (
+            text_idx is not None
+            and text_cc > 1
+            and str(getattr(sp, "lettering_mode", "stencil_cutout") or "stencil_cutout") == "applique_letters"
+        ):
+            if not sp.allow_multipiece_applique:
+                sp = replace(sp, allow_multipiece_applique=True)
+                ctx["spec"] = sp
+            if int(text_idx) not in kept_mp_idxs:
+                kept_mp_idxs.append(int(text_idx))
+            kept_mp_layers.append({
+                "layer_idx": int(text_idx),
+                "role": "custom_text_greeting_letters",
+                "swatch_hex": ctx["colors"][int(text_idx)],
+                "bonding": "FLAT_GLUE",
+                "piece_count": text_cc,
+                "is_multipiece_applique": True,
+            })
+        ctx["multipiece_layer_indices"] = sorted(set(kept_mp_idxs))
+        ctx["multipiece_layers"] = kept_mp_layers
     return "DiecutBanner.ready"
 
 
@@ -884,6 +1299,12 @@ def _on_weld_shadowbox_banner(ctx: Dict[str, Any]) -> str:
         {
             "custom_palette": sp.custom_palette,
             "palette_locked": bool(getattr(sp, "palette_locked", False)),
+            "palette_finishes": getattr(sp, "palette_finishes", None),
+            "allow_multipiece_applique": bool(sp.allow_multipiece_applique),
+            "prompt": sp.prompt,
+            "font_style": str(getattr(sp, "font_style", "auto") or "auto"),
+            "lettering_mode": str(getattr(sp, "lettering_mode", "stencil_cutout") or "stencil_cutout"),
+            "style_profile": str(getattr(sp, "style_profile", "classic") or "classic"),
         },
     )
     b_res = layer_stack.weld_banner(
@@ -904,16 +1325,29 @@ def _on_weld_shadowbox_banner(ctx: Dict[str, Any]) -> str:
     ctx["colors"] = b_res["colors"]
     ctx["bondings"] = b_res["bondings"]
     ctx["desired_bondings"] = list(ctx["bondings"])
+    norm_vr_sb = _normalize_vector_rings_mm(ctx.get("vector_rings_mm"), len(ctx["masks"]))
+    if isinstance(norm_vr_sb, list):
+        ctx["vector_rings_mm"] = norm_vr_sb
+    else:
+        n_pin = int(b_res.get("banner_layers_pinned", 2))
+        if isinstance(ctx.get("vector_rings_mm"), list):
+            vr = list(ctx["vector_rings_mm"])
+            if len(vr) + n_pin == len(ctx["masks"]):
+                vr.extend([b_res.get("plaque_rings_mm") or None, b_res.get("letters_rings_mm") or None][:n_pin])
+                ctx["vector_rings_mm"] = vr
+            elif len(vr) != len(ctx["masks"]):
+                ctx["vector_rings_mm"] = None
     if b_res.get("pen_draw_paths"):
         ctx["pen_draw_paths"] = list(ctx.get("pen_draw_paths") or []) + list(b_res["pen_draw_paths"])
     ctx["pinned_tail"] = int(b_res.get("banner_layers_pinned", 2))
     _store_banner_text_meta(ctx, b_res)
     text_idx = b_res.get("text_layer_idx")
     text_cc = int(b_res.get("text_piece_count", 0))
-    if text_idx is not None and text_cc > 1:
-        if not sp.allow_multipiece_applique:
-            sp = replace(sp, allow_multipiece_applique=True)
-            ctx["spec"] = sp
+    is_applique_text = (
+        str(getattr(sp, "lettering_mode", "stencil_cutout") or "stencil_cutout").strip().lower() == "applique_letters"
+        and bool(sp.allow_multipiece_applique)
+    )
+    if text_idx is not None and text_cc > 1 and is_applique_text:
         mp_idxs = sorted(set(list(ctx.get("multipiece_layer_indices") or []) + [int(text_idx)]))
         ctx["multipiece_layer_indices"] = mp_idxs
         mp_layers = list(ctx.get("multipiece_layers") or [])
@@ -974,10 +1408,13 @@ def _on_finish_diecut_halo(ctx: Dict[str, Any]) -> str:
 def _on_apply_frame(ctx: Dict[str, Any]) -> str:
     sp = ctx["spec"]
     pad_px = int(ctx.get("pad_px", 25))
+    old_masks = list(ctx.get("masks") or [])
+    old_vrings = ctx.get("vector_rings_mm")
+    old_vpaths = ctx.get("vector_layer_paths_pt")
     if _is_led(ctx):
         paper_hex = ctx["colors"][0] if ctx.get("colors") else "#FAF7F0"
         masks, cols, bondings, pins = mat_frame.apply_frame(
-            ctx["masks"],
+            old_masks,
             ctx["colors"],
             ctx["bondings"],
             float(ctx["ppm"]),
@@ -992,7 +1429,7 @@ def _on_apply_frame(ctx: Dict[str, Any]) -> str:
         n_bevel = max(0, frame_layer_overhead(sp.mode, sp.frame_shape, sp.custom_text) - 1)
         f_hex = _resolve_frame_hexes(sp, n_bevel)
         masks, cols, bondings, pins = mat_frame.apply_frame(
-            ctx["masks"],
+            old_masks,
             ctx["colors"],
             ctx["bondings"],
             float(ctx["ppm"]),
@@ -1007,15 +1444,52 @@ def _on_apply_frame(ctx: Dict[str, Any]) -> str:
     ctx["desired_bondings"] = list(bondings)
     ctx["pin_centers"] = list(pins)
     ctx["pin_centers_mm"] = list(pins)
+    new_vr, new_vp, mapped_old = _preserve_unmodified_vector_state(
+        old_masks,
+        masks,
+        old_vrings,
+        old_vpaths,
+        pad_px=pad_px,
+        pin_centers_mm=pins,
+        hole_d_mm=1.8,
+        return_mapping=True,
+    )
+    ctx["vector_rings_mm"] = new_vr
+    if new_vp is not None:
+        ctx["vector_layer_paths_pt"] = new_vp
+    if len(masks) != len(old_masks):
+        cur_lm = _get_layer_metadata(ctx)
+        if isinstance(cur_lm, list):
+            _set_layer_metadata(ctx, _remap_layer_seq(cur_lm, mapped_old, pad_value={}))
+        cur_ssb = ctx.get("sub_stack_bondings")
+        if isinstance(cur_ssb, list):
+            ctx["sub_stack_bondings"] = _remap_frame_sub_stack_bondings(
+                cur_ssb, mapped_old, getattr(sp, "style_profile", "classic")
+            )
     return "MatFrame.applied"
 
 
 def _on_apply_pinholes(ctx: Dict[str, Any]) -> str:
     pad_px = int(ctx.get("pad_px", 25))
-    masks, pins = mat_frame.apply_pinholes_only(ctx["masks"], pad_px, float(ctx["ppm"]), hole_d_mm=1.8)
+    old_masks = list(ctx.get("masks") or [])
+    old_vrings = ctx.get("vector_rings_mm")
+    old_vpaths = ctx.get("vector_layer_paths_pt")
+    masks, pins = mat_frame.apply_pinholes_only(old_masks, pad_px, float(ctx["ppm"]), hole_d_mm=1.8)
     ctx["masks"] = masks
     ctx["pin_centers"] = list(pins)
     ctx["pin_centers_mm"] = list(pins)
+    new_vr, new_vp = _preserve_unmodified_vector_state(
+        old_masks,
+        masks,
+        old_vrings,
+        old_vpaths,
+        pad_px=pad_px,
+        pin_centers_mm=pins,
+        hole_d_mm=1.8,
+    )
+    ctx["vector_rings_mm"] = new_vr
+    if new_vp is not None:
+        ctx["vector_layer_paths_pt"] = new_vp
     return "LayerStack.shaped"
 
 
@@ -1032,6 +1506,8 @@ def _on_carve_filigree(ctx: Dict[str, Any]) -> str:
         min_web_mm=web_m,
     )
     ctx["masks"][-1] = carved
+    if isinstance(ctx.get("vector_rings_mm"), list) and ctx["vector_rings_mm"]:
+        ctx["vector_rings_mm"][-1] = None
     ctx["filigree_info"] = f_info
     return "LayerStack.shaped"
 
@@ -1084,11 +1560,17 @@ def _on_plan_foam(ctx: Dict[str, Any]) -> str:
         or bool(sp.layer_color_overrides)
     )
     mp_idxs = list(ctx.get("multipiece_layer_indices") or []) if sp.allow_multipiece_applique else None
+    eff_lm = _get_layer_metadata(ctx)
     foam_kw = _filter_kwargs(
         assembly_guide.plan_foam,
         {
             "palette_finishes": getattr(sp, "palette_finishes", None),
             "palette_locked": bool(getattr(sp, "palette_locked", False)),
+            "style_profile": str(getattr(sp, "style_profile", "classic") or "classic"),
+            "zone_foam_mm": float(getattr(sp, "zone_foam_mm", DEFAULT_ZONE_FOAM_MM)),
+            "sub_stack_bondings": ctx.get("sub_stack_bondings"),
+            "layer_metadata": eff_lm,
+            "layer_meta": eff_lm,
         },
     )
     placements, eff_bond, swatches, cols_72, lnames = assembly_guide.plan_foam(
@@ -1167,6 +1649,16 @@ def _on_compile_svg(ctx: Dict[str, Any]) -> str:
                             vec_paths = list(vec_paths) if (isinstance(vec_paths, list) and len(vec_paths) == len(masks)) else ([""] * len(masks))
                             vec_paths[text_idx] = d_txt
                             ctx["vector_layer_paths_pt"] = vec_paths
+    sp = ctx["spec"]
+    norm_vrings = _normalize_vector_rings_mm(ctx.get("vector_rings_mm"), len(masks))
+    if norm_vrings is not None:
+        ctx["vector_rings_mm"] = norm_vrings
+    comp_kw = _filter_kwargs(
+        cricut_exporter.compile_svg,
+        {
+            "style_profile": str(getattr(sp, "style_profile", "classic") or "classic"),
+        },
+    )
     res = cricut_exporter.compile_svg(
         masks,
         ctx["colors"],
@@ -1180,8 +1672,9 @@ def _on_compile_svg(ctx: Dict[str, Any]) -> str:
         pdir / "cricut_joy_xtra.svg",
         min_mats=int(ctx.get("wasm", {}).get("mats", 0)),
         vector_layer_paths_pt=vec_paths,
-        vector_rings_mm=ctx.get("vector_rings_mm"),
+        vector_rings_mm=norm_vrings,
         text_layer_indices=([text_idx] if text_idx is not None else None),
+        **comp_kw,
     )
     ctx["svg_path"] = Path(res["svg_path"])
     ctx["mfg"] = res["mfg"]
@@ -1205,12 +1698,20 @@ def _on_certify(ctx: Dict[str, Any]) -> str:
     })
     peeler_res = ctx.get("peeler_result")
     focal_heroes = peeler_res.get("focal_heroes") if isinstance(peeler_res, dict) else None
+    eff_lm_c = _get_layer_metadata(ctx)
     cert_kw = _filter_kwargs(
         quality_gate.certify,
         {
             "palette_locked": bool(getattr(sp, "palette_locked", False)),
             "palette_finishes": getattr(sp, "palette_finishes", None),
             "custom_palette": sp.custom_palette,
+            "style_profile": str(getattr(sp, "style_profile", "classic") or "classic"),
+            "font_style": str(getattr(sp, "font_style", "auto") or "auto"),
+            "lettering_mode": str(getattr(sp, "lettering_mode", "stencil_cutout") or "stencil_cutout"),
+            "zone_foam_mm": float(getattr(sp, "zone_foam_mm", DEFAULT_ZONE_FOAM_MM)),
+            "sub_stack_bondings": ctx.get("sub_stack_bondings"),
+            "layer_metadata": eff_lm_c,
+            "layer_meta": eff_lm_c,
         },
     )
     cert = quality_gate.certify(
@@ -1260,8 +1761,11 @@ def _on_certify(ctx: Dict[str, Any]) -> str:
 
 def _on_patch_fractures(ctx: Dict[str, Any]) -> str:
     ctx["patch_pass"] = ctx.get("patch_pass", 0) + 1
-    ctx["masks"] = peel_integrity.patch_svg_fractures(
-        ctx["masks"],
+    old_masks = list(ctx.get("masks") or [])
+    old_vrings = ctx.get("vector_rings_mm")
+    old_vpaths = ctx.get("vector_layer_paths_pt")
+    new_masks = peel_integrity.patch_svg_fractures(
+        old_masks,
         float(ctx["ppm"]),
         ctx["failing_layer_fragments"],
         protect_bboxes_px=_shifted_protect_boxes(ctx),
@@ -1271,6 +1775,18 @@ def _on_patch_fractures(ctx: Dict[str, Any]) -> str:
         hero_bboxes_px=_resolve_hero_bboxes_px(ctx),
         text_layer_idx=_resolve_text_layer_idx(ctx),
     )
+    ctx["masks"] = new_masks
+    new_vr, new_vp = _preserve_unmodified_vector_state(
+        old_masks,
+        new_masks,
+        old_vrings,
+        old_vpaths,
+        pad_px=int(ctx.get("pad_px", 0)),
+        pin_centers_mm=ctx.get("pin_centers_mm") or ctx.get("pin_centers"),
+    )
+    ctx["vector_rings_mm"] = new_vr
+    if new_vp is not None:
+        ctx["vector_layer_paths_pt"] = new_vp
     return "LayerStack.finalized"
 
 
@@ -1282,8 +1798,11 @@ def _on_remediate_cut_time(ctx: Dict[str, Any]) -> str:
     frame_tail = frame_layer_overhead(sp.mode, sp.frame_shape, sp.custom_text) if _has_frame(ctx) else 0
     protect_top = int(ctx.get("pinned_tail", 0)) + frame_tail
     mp_idxs = list(ctx.get("multipiece_layer_indices") or []) if sp.allow_multipiece_applique else None
-    ctx["masks"] = peel_integrity.smooth_for_cut_budget(
-        ctx["masks"],
+    old_masks = list(ctx.get("masks") or [])
+    old_vrings = ctx.get("vector_rings_mm")
+    old_vpaths = ctx.get("vector_layer_paths_pt")
+    new_masks = peel_integrity.smooth_for_cut_budget(
+        old_masks,
         float(ctx["ppm"]),
         pass_idx=int(ctx["cut_time_pass"]),
         protect_top_layers=protect_top,
@@ -1291,6 +1810,18 @@ def _on_remediate_cut_time(ctx: Dict[str, Any]) -> str:
         pen_draw_paths=ctx.get("pen_draw_paths"),
         multipiece_layer_indices=mp_idxs,
     )
+    ctx["masks"] = new_masks
+    new_vr, new_vp = _preserve_unmodified_vector_state(
+        old_masks,
+        new_masks,
+        old_vrings,
+        old_vpaths,
+        pad_px=int(ctx.get("pad_px", 0)),
+        pin_centers_mm=ctx.get("pin_centers_mm") or ctx.get("pin_centers"),
+    )
+    ctx["vector_rings_mm"] = new_vr
+    if new_vp is not None:
+        ctx["vector_layer_paths_pt"] = new_vp
     return "LayerStack.finalized"
 
 

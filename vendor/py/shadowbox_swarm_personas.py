@@ -483,7 +483,7 @@ def synthesize_hybrid_interior_planes(
     overhead = total_layer_overhead(spec.mode, spec.frame_shape, spec.custom_text)
     frame_only_overhead = frame_layer_overhead(spec.mode, spec.frame_shape, None)
     banner_already_reserved = max(0, int(overhead) - int(frame_only_overhead))
-    target_interior = max(4, min(12, int(spec.max_layers) - int(overhead)))
+    target_interior = max(4, min(16, int(spec.max_layers) - int(overhead)))
 
     # Base semantic realization provides clean depth-ordered organic/scenic silhouettes
     is_framed_mode = spec.mode in ("shadowbox_framed", "photo_shadowbox", "led_lightbox")
@@ -640,6 +640,38 @@ def synthesize_hybrid_interior_planes(
             selected_idxs.remove(drop_i)
 
     plane_roles_hyb = list((sem.get("adaptation_metrics") or {}).get("plane_roles") or [])
+    eff_style_hyb = str(
+        (plan or {}).get("style_profile") or getattr(spec, "style_profile", "classic") or "classic"
+    ).strip().lower()
+    zp_list_hyb = list((plan or {}).get("z_planes") or [])
+    raw_meta_by_old: Dict[int, Dict[str, Any]] = {}
+    spec_finishes_hyb = {
+        str(hx).strip().upper(): str(fn).strip().lower()
+        for hx, fn in (getattr(spec, "palette_finishes", None) or {}).items()
+    }
+    for old_idx_m in range(len(raw_masks)):
+        role_m = str(plane_roles_hyb[old_idx_m]).strip() if old_idx_m < len(plane_roles_hyb) else ""
+        col_m = str(raw_colors[old_idx_m]).strip().upper() if old_idx_m < len(raw_colors) else ""
+        matched_zp = None
+        for zp in zp_list_hyb:
+            if not isinstance(zp, dict):
+                continue
+            if role_m and str(zp.get("role") or "").strip() == role_m:
+                matched_zp = zp
+                break
+        if matched_zp is None:
+            for zp in zp_list_hyb:
+                if isinstance(zp, dict) and str(zp.get("swatch_hex") or "").strip().upper() == col_m:
+                    matched_zp = zp
+                    break
+        row_meta: Dict[str, Any] = {}
+        if isinstance(matched_zp, dict):
+            for mk in ("ramp_group", "texture_op", "depth_zone_id", "sub_stack_bonding", "layer_thickness_mm", "paper_finish"):
+                if matched_zp.get(mk) is not None:
+                    row_meta[mk] = matched_zp[mk]
+        if "paper_finish" not in row_meta and col_m in spec_finishes_hyb:
+            row_meta["paper_finish"] = spec_finishes_hyb[col_m]
+        raw_meta_by_old[old_idx_m] = row_meta
     _crisp_role_re = re.compile(
         r"(snowflake|bauble|ornament|candle|pine|holly|bow|nutcracker|cardinal|peacock|balloon|wreath|starburst|filigree"
         r"|castle|turret|keep|rampart|gateway|spire|crenellation|cloud|star|starry|camper|van|vehicle|surfboard|wave|palm|cactus|sun"
@@ -648,11 +680,15 @@ def synthesize_hybrid_interior_planes(
     )
     old_to_new_hyb: Dict[int, int] = {}
     new_mp_indices: List[int] = []
+    out_layer_metadata: List[Dict[str, Any]] = []
     for new_i, old_i in enumerate(selected_idxs):
         old_to_new_hyb[old_i] = new_i
         m = raw_masks[old_i]
         col = raw_colors[old_i] if old_i < len(raw_colors) else "#3B4A54"
         bond = raw_bondings[old_i] if old_i < len(raw_bondings) else ("BASE_SHEET" if new_i == 0 else "FOAM_TAPE")
+        meta_old = dict(raw_meta_by_old.get(old_i) or {})
+        tex_op_i = meta_old.get("texture_op") if eff_style_hyb == "contour_relief" else None
+        fin_i = meta_old.get("paper_finish") or "matte"
         m_b = m > 0
         role_i = str(plane_roles_hyb[old_i]) if old_i < len(plane_roles_hyb) else ""
         if _crisp_role_re.search(role_i) and m_b.any():
@@ -706,6 +742,8 @@ def synthesize_hybrid_interior_planes(
                 fill_hex=col,
                 name=f"L{new_i:02d}_Hybrid_Organic",
                 crisp_hero_mask=crisp_mask_i,
+                texture_op=tex_op_i,
+                paper_finish=fin_i,
             )
             pl["bonding"] = bond
             if is_mp and float((pl["mask"] > 0).sum()) / max(float(ppm) ** 2, 1e-6) < 28.0:
@@ -716,6 +754,7 @@ def synthesize_hybrid_interior_planes(
                 new_mp_indices.append(len(planes))
         old_to_new_hyb[old_i] = len(planes)
         planes.append(pl)
+        out_layer_metadata.append(meta_old)
 
     # Deduplicate any consecutive identical masks produced by 16-ppm conditioning so duplicate_layers == 0 always holds
     dedup_changed = True
@@ -727,6 +766,8 @@ def synthesize_hybrid_interior_planes(
             if m_prev.shape == m_cur.shape and not np.any(m_prev ^ m_cur):
                 drop_pos = (di - 1) if (di - 1) > 0 else di
                 planes.pop(drop_pos)
+                if 0 <= drop_pos < len(out_layer_metadata):
+                    out_layer_metadata.pop(drop_pos)
                 new_mp_indices = [
                     (idx if idx < drop_pos else idx - 1)
                     for idx in new_mp_indices
@@ -879,6 +920,8 @@ def synthesize_hybrid_interior_planes(
         ],
         "vector_layer_paths_pt": out_d_pt,
         "vector_rings_mm": out_rings_mm,
+        "style_profile": eff_style_hyb,
+        "layer_metadata": out_layer_metadata[:len(planes)],
         "text_boxes": list(sem.get("text_boxes") or []),
         "peeler_result": sem.get("peeler_result"),
     }

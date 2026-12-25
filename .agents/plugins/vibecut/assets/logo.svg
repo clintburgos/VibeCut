@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="VibeCut Cardstock Studio Logo">
+  <!-- ~10% outer margin (12px) around crisp 104x104 layered paper shadowbox emblem -->
+  <rect x="12" y="12" width="104" height="104" rx="22" fill="#1B2A4A" stroke="#F6F1E3" stroke-width="3" />
+  <!-- Back-to-front stepped paper arch planes -->
+  <path d="M 28 102 L 28 56 A 36 36 0 0 1 100 56 L 100 102 Z" fill="#1D7344" />
+  <path d="M 36 102 L 36 60 A 28 28 0 0 1 92 60 L 92 102 Z" fill="#C8232C" />
+  <path d="M 44 102 L 44 64 A 20 20 0 0 1 84 64 L 84 102 Z" fill="#F6F1E3" />
+  <!-- Layered silhouette pine peak & golden star accent inside luminous inner sheet -->
+  <polygon points="64,46 47,96 81,96" fill="#1B432C" />
+  <circle cx="64" cy="40" r="5" fill="#D4962A" />
+</svg>

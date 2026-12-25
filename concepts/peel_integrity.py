@@ -8,7 +8,9 @@ import numpy as np
 from scipy.ndimage import binary_fill_holes, distance_transform_edt
 
 from contracts import (
+    CONTOUR_MATTE_MIN_PEEL_NECK_MM,
     GLITTER_MIN_PEEL_NECK_MM,
+    VALID_STYLE_PROFILES,
     normalize_hex_color,
     normalize_palette_finishes,
 )
@@ -25,9 +27,12 @@ def _cushion_marginal_peel_pinches(
     protect_bboxes_px: Optional[List[Tuple[int, int, int, int]]] = None,
     multipiece_layer_indices: Optional[List[int]] = None,
     glitter_layer_indices: Optional[List[int]] = None,
+    style_profile: str = "classic",
 ) -> Tuple[List[np.ndarray], int]:
-    """Locally cushion residual <1.40mm 2-lobe bridge pinches by 1px inside safe support envelopes without blunting crisp tips or collapsing voids."""
-    if len(masks) < 2 or float(ppm) <= 0.0 or float(min_neck_mm) < 1.35:
+    """Locally cushion residual pinch necks (<1.40mm classic / <1.15mm contour_relief) inside safe support envelopes."""
+    eff_style = str(style_profile or "classic").strip().lower()
+    min_thr = float(CONTOUR_MATTE_MIN_PEEL_NECK_MM) if eff_style == "contour_relief" else 1.35
+    if len(masks) < 2 or float(ppm) <= 0.0 or float(min_neck_mm) < min_thr:
         return masks, 0
     p = float(ppm)
     p2 = p * p
@@ -46,7 +51,7 @@ def _cushion_marginal_peel_pinches(
             prot[y1:y2, x1:x2] = True
 
     k_3x3 = np.ones((3, 3), dtype=np.uint8)
-    r_adv = max(1, int(round(0.70 * p)))
+    r_adv = max(1, int(round((0.575 if eff_style == "contour_relief" else 0.70) * p)))
     k_adv = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_adv + 1, 2 * r_adv + 1))
     is_framed = bool(base_sheet[0, 0] and base_sheet[0, -1] and base_sheet[-1, 0] and base_sheet[-1, -1])
 
@@ -98,7 +103,8 @@ def _cushion_marginal_peel_pinches(
                 pmask = cc_pz == plb
                 touch = cv2.dilate(pmask.astype(np.uint8), k_3x3) > 0
                 if len(set(np.unique(cc_open[touch])) & valid_open) >= 2:
-                    if float(2.0 * dt_px[pmask].max() / p) < max(1.40, GLITTER_MIN_PEEL_NECK_MM if i in glitter_set else 0.0):
+                    matte_floor = float(CONTOUR_MATTE_MIN_PEEL_NECK_MM) if eff_style == "contour_relief" else 1.40
+                    if float(2.0 * dt_px[pmask].max() / p) < max(matte_floor, GLITTER_MIN_PEEL_NECK_MM if i in glitter_set else 0.0):
                         necks_to_widen[pmask] = 1
             if not necks_to_widen.any():
                 break
@@ -148,8 +154,12 @@ def harden_stack(
     hero_bboxes_px: Optional[List[Tuple[int, int, int, int]]] = None,
     text_layer_idx: Optional[int] = None,
     palette_finishes: Optional[Dict[str, str]] = None,
+    style_profile: str = "classic",
 ):
     """Prune un-handleable ghost layers and reinforce sub-threshold bridge necks inside base sheet."""
+    eff_style = str(style_profile or "classic").strip().lower()
+    if eff_style not in VALID_STYLE_PROFILES:
+        eff_style = "classic"
     norm_fin = normalize_palette_finishes(palette_finishes) if palette_finishes else None
     glitter_idxs: List[int] = []
     if norm_fin:
@@ -160,10 +170,14 @@ def harden_stack(
                 continue
             if norm_fin.get(_hx) == "glitter":
                 glitter_idxs.append(_gi)
-    # Avoid odd-kernel quantization cliff (int(round(1.52*5))|1 -> 9px = 1.80mm) in legacy morphology;
-    # let _cushion_marginal_peel_pinches enforce the exact 1.52mm cushion surgically without over-bridging.
-    neck_f = max(float(min_neck_mm), GLITTER_MIN_PEEL_NECK_MM) if glitter_idxs else float(min_neck_mm)
-    legacy_neck = min(neck_f, 1.48) if (1.48 < neck_f <= 1.60 and float(ppm) <= 6.5) else neck_f
+    # Scope 1.15 mm matte peel tuning strictly to style_profile == "contour_relief" (classic stays 1.40 / 1.52 mm).
+    if eff_style == "contour_relief":
+        base_neck = min(float(min_neck_mm), float(CONTOUR_MATTE_MIN_PEEL_NECK_MM)) if float(min_neck_mm) >= 1.40 else max(float(min_neck_mm), float(CONTOUR_MATTE_MIN_PEEL_NECK_MM))
+        neck_f = base_neck
+        legacy_neck = base_neck
+    else:
+        neck_f = max(float(min_neck_mm), GLITTER_MIN_PEEL_NECK_MM) if glitter_idxs else float(min_neck_mm)
+        legacy_neck = min(neck_f, 1.48) if (1.48 < neck_f <= 1.60 and float(ppm) <= 6.5) else neck_f
     out_masks, out_colors, out_bondings, out_pens, hard_log = harden_stack_for_mat_peel(
         masks,
         colors,
@@ -180,6 +194,7 @@ def harden_stack(
         text_layer_idx=text_layer_idx,
         glitter_layer_indices=glitter_idxs,
         palette_finishes=norm_fin,
+        style_profile=eff_style,
     )
     remapped_mp = (
         hard_log.get("multipiece_layer_indices")
@@ -204,6 +219,7 @@ def harden_stack(
         protect_bboxes_px=protect_bboxes_px,
         multipiece_layer_indices=remapped_mp,
         glitter_layer_indices=remapped_glitter,
+        style_profile=eff_style,
     )
     if cushioned > 0 and isinstance(hard_log, dict):
         hard_log["reinforced_iterations"] = int(hard_log.get("reinforced_iterations", 0)) + int(cushioned)
@@ -925,8 +941,12 @@ def advise_stack(
     ppm: float,
     multipiece_layer_indices: Optional[List[int]] = None,
     palette_finishes: Optional[Dict[str, str]] = None,
+    style_profile: str = "classic",
 ) -> Dict[str, Any]:
     """Fast deterministic (<100 ms) millimeter peel-integrity, island, pinch, and occlusion advisor."""
+    eff_style = str(style_profile or "classic").strip().lower()
+    if eff_style not in VALID_STYLE_PROFILES:
+        eff_style = "classic"
     norm_fin = normalize_palette_finishes(palette_finishes) if palette_finishes else None
     if not masks:
         return {
@@ -942,8 +962,11 @@ def advise_stack(
     p2 = p * p
     H, W = masks[0].shape[:2]
     mp_set = {int(idx) for idx in (multipiece_layer_indices or ()) if 0 <= int(idx) < len(masks)}
-    r_neck = max(1, int(round(0.70 * p)))
+    r_matte_base = 0.575 if eff_style == "contour_relief" else 0.70
+    r_neck = max(1, int(round(r_matte_base * p)))
     k_neck = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_neck + 1, 2 * r_neck + 1))
+    r_neck_glitter = max(1, int(round(0.50 * float(GLITTER_MIN_PEEL_NECK_MM) * p)))
+    k_neck_glitter = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_neck_glitter + 1, 2 * r_neck_glitter + 1))
     k_3x3 = np.ones((3, 3), dtype=np.uint8)
 
     # Precompute cumulative occlusion from top down in O(N)
@@ -987,14 +1010,16 @@ def advise_stack(
         except ValueError:
             norm_layer_hex = str(layer_hex).upper()
         layer_finish = norm_fin.get(norm_layer_hex, "matte") if norm_fin else "matte"
-        req_neck_mm = max(1.4, GLITTER_MIN_PEEL_NECK_MM) if layer_finish == "glitter" else 1.4
+        matte_req_mm = float(CONTOUR_MATTE_MIN_PEEL_NECK_MM) if eff_style == "contour_relief" else 1.4
+        req_neck_mm = max(matte_req_mm, float(GLITTER_MIN_PEEL_NECK_MM)) if layer_finish == "glitter" else matte_req_mm
 
         # Detect < req_neck_mm structural pinches via morphological opening + EDT
         pinches: List[Dict[str, Any]] = []
         min_neck_mm = 0.0
         if area_px > 0:
             dt_px = cv2.distanceTransform(m_u8, cv2.DIST_L2, 5)
-            opened = cv2.morphologyEx(m_u8, cv2.MORPH_OPEN, k_neck) > 0
+            k_probe_l = k_neck_glitter if layer_finish == "glitter" else k_neck
+            opened = cv2.morphologyEx(m_u8, cv2.MORPH_OPEN, k_probe_l) > 0
             n_open, cc_open, st_open, _ = cv2.connectedComponentsWithStats(opened.astype(np.uint8), connectivity=8)
             valid_open_lbls = {
                 lb for lb in range(1, n_open) if float(st_open[lb, cv2.CC_STAT_AREA]) / p2 >= 1.5
@@ -1051,7 +1076,7 @@ def advise_stack(
                 "x_mm": pt["x_mm"],
                 "y_mm": pt["y_mm"],
                 "action": "widen_neck_or_move_detail_to_joy_pen",
-                "detail": f"L{i:02d} has {pt['neck_mm']:.2f} mm neck (< 1.40 mm) at ({pt['x_mm']:.1f}, {pt['y_mm']:.1f}) mm.",
+                "detail": f"L{i:02d} has {pt['neck_mm']:.2f} mm neck (< {req_neck_mm:.2f} mm) at ({pt['x_mm']:.1f}, {pt['y_mm']:.1f}) mm.",
             })
 
         layer_reports.append({

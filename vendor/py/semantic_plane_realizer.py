@@ -1927,6 +1927,33 @@ def _extract_declared_hero_boxes_by_z(
     return by_z
 
 
+def _has_local_dn_symmetry(comp_b: np.ndarray, min_iou: float = 0.78) -> bool:
+    """Detect whether a single local CC exhibits rotational D_n symmetry around its own local centroid."""
+    ys, xs = np.nonzero(comp_b)
+    if len(ys) < 36:
+        return False
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    bh, bw = y1 - y0, x1 - x0
+    if bh < 10 or bw < 10:
+        return False
+    pad = max(3, int(round(0.12 * max(bh, bw))))
+    ry0, rx0 = max(0, y0 - pad), max(0, x0 - pad)
+    ry1, rx1 = min(comp_b.shape[0], y1 + pad), min(comp_b.shape[1], x1 + pad)
+    sub = comp_b[ry0:ry1, rx0:rx1].astype(np.uint8)
+    cx, cy = 0.5 * float(sub.shape[1] - 1), 0.5 * float(sub.shape[0] - 1)
+    sh, sw = sub.shape[:2]
+    for n_fold in (8, 6, 5, 4):
+        ang = 360.0 / float(n_fold)
+        mat = cv2.getRotationMatrix2D((cx, cy), ang, 1.0)
+        rot = cv2.warpAffine(sub, mat, (sw, sh), flags=cv2.INTER_NEAREST) > 0
+        inter = int(((sub > 0) & rot).sum())
+        uni = int(((sub > 0) | rot).sum())
+        if uni > 0 and (float(inter) / float(uni)) >= float(min_iou):
+            return True
+    return False
+
+
 def _filter_applique_sheet(
     mask_bool: np.ndarray,
     ppm: float,
@@ -2053,6 +2080,10 @@ def _filter_applique_sheet(
                 and 0.16 <= float(meta.get("solidity", 1.0)) <= 0.65
                 and float(meta.get("area_mm2", 0.0)) >= 5.0
             )
+            or (
+                float(meta.get("area_mm2", 0.0)) >= 10.0
+                and _has_local_dn_symmetry(comp, min_iou=0.78)
+            )
         ]
         if multi_hole_heroes:
             for mh in multi_hole_heroes:
@@ -2146,7 +2177,11 @@ def _filter_applique_sheet(
             area_mm2 = float(meta["area_mm2"])
             max_w_mm = float(meta["max_width_mm"])
             solidity_m = float(meta.get("solidity", 1.0))
-            is_spoked_sf = bool(is_framed and 0.14 <= solidity_m <= 0.65 and area_mm2 >= 20.0 and max_w_mm >= 1.05)
+            is_sym_m = area_mm2 >= 10.0 and _has_local_dn_symmetry(comp, min_iou=0.78)
+            is_spoked_sf = bool(
+                (is_framed and 0.14 <= solidity_m <= 0.65 and area_mm2 >= 20.0 and max_w_mm >= 1.05)
+                or is_sym_m
+            )
             area_px = max(1, int(comp.sum()))
             min_ov = max(12, int(round(0.08 * float(area_px))))
             in_own = bool(has_own_hero and int((comp & own_hero_mask).sum()) >= min_ov)
