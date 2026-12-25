@@ -54,10 +54,12 @@ from contracts import (
     VALID_PAPER_FINISHES,
     VALID_RESUME_CHECKPOINTS,
     VALID_STYLE_PROFILES,
+    format_region_annotations_prompt,
     normalize_custom_palette,
     normalize_hex_color,
     normalize_palette_finishes,
     normalize_paper_finish,
+    normalize_region_annotations,
     parse_limited_palette_and_finishes,
     pick_gemini_aspect_ratio,
     resolve_env_gemini_api_key,
@@ -2028,6 +2030,12 @@ class ChatTurnRequest(BaseModel):
     api_key: Optional[str] = None
     dirty_controls: Optional[List[str]] = None
     revealed_controls: Optional[List[str]] = None
+    region_annotations: Optional[List[Dict[str, Any]]] = None
+
+
+class SaveRegionAnnotationsRequest(BaseModel):
+    region_annotations: List[Dict[str, Any]] = []
+    target_artifact: str = "source_img"
 
 
 _CONTROL_REGISTRY_KEYS: Tuple[str, ...] = (
@@ -2413,6 +2421,7 @@ class ProjectStageRequest(BaseModel):
     clear_layer_color_overrides: bool = False
     api_key: Optional[str] = None
     force_regenerate: bool = False
+    region_annotations: Optional[List[Dict[str, Any]]] = None
 
 
 def _size_preset_for_dims(w_mm: float, h_mm: float) -> str:
@@ -2955,11 +2964,17 @@ def _offline_chat_router(
     sample_id: Optional[str] = None,
     dirty_controls: Optional[List[str]] = None,
     revealed_controls: Optional[List[str]] = None,
+    region_annotations: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Deterministic paper-craft studio assistant router & intent parser (works 100% offline)."""
     from concepts import prompt_brief
 
     msg = (message or "").strip()[:MAX_PROMPT_LEN]
+    norm_regions = normalize_region_annotations(region_annotations)
+    commented_regions = [r for r in norm_regions if r.get("comment")]
+    if not commented_regions and norm_regions and msg:
+        norm_regions[0] = {**norm_regions[0], "comment": msg}
+        commented_regions = [norm_regions[0]]
     low = msg.lower()
     dirty_set = {str(x).strip() for x in (dirty_controls or []) if str(x).strip()}
     base_raw = dict(draft_spec_in) if isinstance(draft_spec_in, dict) else {}
@@ -3148,7 +3163,36 @@ def _offline_chat_router(
     assistant_msg = ""
     clarifying: List[str] = []
 
-    if _ACTION_INSPECT_RE.search(msg) and active_manifest is not None:
+    if commented_regions and stage_ctx != "none":
+        reg_summary = "; ".join(f"#{r['id']} {r['label']} (“{r['comment'][:72]}”)" for r in commented_regions[:4])
+        targets = {str(r.get("target_artifact") or "source_img") for r in commented_regions}
+        if stage_ctx == "source" or ("source_img" in targets and stage_ctx != "built"):
+            tool_name = "generate_concept_mockup"
+            tool_label = "Applying Nano Banana highlighted region edit to concept mockup…"
+            tool_args = {
+                "stage": "source",
+                "refinement_notes": msg,
+                "region_annotations": norm_regions,
+            }
+            auto_run = True
+            assistant_msg = (
+                f"Applying your spatial highlight feedback ({reg_summary}) directly inside the marked region(s) "
+                "while keeping the surrounding mockup composition locked."
+            )
+        else:
+            tool_name = "adapt_to_cardstock_plan"
+            tool_label = "Applying highlighted region edit to flat cardstock plan…"
+            tool_args = {
+                "stage": "adapted",
+                "iterative_notes": f"{msg}\n{format_region_annotations_prompt(norm_regions)}".strip(),
+                "region_annotations": norm_regions,
+            }
+            auto_run = True
+            assistant_msg = (
+                f"Applying your highlighted region notes ({reg_summary}) to the flat cardstock plan "
+                "using native spatial callouts so you can verify the updated planes before cutting."
+            )
+    elif _ACTION_INSPECT_RE.search(msg) and active_manifest is not None:
         tool_name = "inspect_cut_readiness"
         tool_label = "Checking Cricut Joy Xtra cut physics & readiness…"
         auto_run = True
@@ -3363,12 +3407,17 @@ def _call_gemini_chat_router(
     api_key: str,
     dirty_controls: Optional[List[str]] = None,
     revealed_controls: Optional[List[str]] = None,
+    region_annotations: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Use Gemini 4 reasoning tier as a master paper-craft studio assistant with tool selection."""
     import httpx
 
     clean_key = (api_key or "").strip()
     if not clean_key:
+        return None
+    norm_regions = normalize_region_annotations(region_annotations)
+    if norm_regions:
+        # Delegate localized spatial region highlights deterministically so bbox_1000 pins pass straight to Nano Banana
         return None
 
     swatches_brief: List[str] = []
@@ -3725,21 +3774,174 @@ def _render_offline_studio_sketch(spec: CraftSpec, refinement_notes: str = "") -
     return np.asarray(img, dtype=np.uint8)
 
 
+def _apply_offline_region_edit(
+    base_rgb: Any,
+    spec: CraftSpec,
+    region_annotations: List[Dict[str, Any]],
+) -> Any:
+    """Deterministically apply flat-gouache cardstock edits strictly inside highlighted [ymin, xmin, ymax, xmax] boxes."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    out = np.array(base_rgb[:, :, :3], dtype=np.uint8, copy=True)
+    pins = normalize_region_annotations(region_annotations)
+    if not pins:
+        return out
+
+    h, w = out.shape[:2]
+    pal = list(spec.custom_palette) if spec.custom_palette and len(spec.custom_palette) >= 2 else list(_CURATED_STUDIO_PALETTES["Christmas Hearth"])
+
+    for idx, pin in enumerate(pins):
+        y0_n, x0_n, y1_n, x1_n = pin["bbox_1000"]
+        x0 = max(0, min(w - 4, int(round(x0_n * w / 1000.0))))
+        y0 = max(0, min(h - 4, int(round(y0_n * h / 1000.0))))
+        x1 = max(x0 + 4, min(w, int(round(x1_n * w / 1000.0))))
+        y1 = max(y0 + 4, min(h, int(round(y1_n * h / 1000.0))))
+        comment = str(pin.get("comment") or "").lower()
+
+        picked_hex = None
+        parsed_c = parse_limited_palette_and_finishes(comment)
+        if parsed_c.get("colors"):
+            picked_hex = parsed_c["colors"][0]
+        if not picked_hex:
+            for tok in re.findall(r"#[0-9a-fA-F]{6}|[a-zA-Z]+", comment):
+                cand = _resolve_swatch_hex_by_name(tok)
+                if cand:
+                    picked_hex = cand
+                    break
+        if not picked_hex:
+            picked_hex = pal[(idx + 1) % len(pal)]
+        sec_hex = pal[(idx + 2) % len(pal)]
+        c_main = _hex_to_rgb_tuple(picked_hex, (200, 35, 44))
+        c_sec = _hex_to_rgb_tuple(sec_hex, (246, 241, 227))
+
+        pw = x1 - x0
+        ph = y1 - y0
+        patch_im = Image.fromarray(out[y0:y1, x0:x1], mode="RGB")
+        draw = ImageDraw.Draw(patch_im)
+        cx, cy = pw // 2, ph // 2
+        rad = max(4, int(min(pw, ph) * 0.36))
+
+        if any(k in comment for k in ("moon", "crescent", "lunar")):
+            draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=c_main)
+            bg_sample = tuple(int(v) for v in out[y0 + 1, x0 + 1])
+            off = max(3, int(rad * 0.38))
+            draw.ellipse([cx - rad + off, cy - rad - off // 2, cx + rad + off, cy + rad - off // 2], fill=bg_sample)
+        elif any(k in comment for k in ("star", "sparkle", "sun", "glow", "light", "candle")):
+            pts = [
+                (cx, max(1, cy - rad)),
+                (min(pw - 2, cx + rad // 3), max(1, cy - rad // 3)),
+                (min(pw - 2, cx + rad), cy),
+                (min(pw - 2, cx + rad // 3), min(ph - 2, cy + rad // 3)),
+                (cx, min(ph - 2, cy + rad)),
+                (max(1, cx - rad // 3), min(ph - 2, cy + rad // 3)),
+                (max(1, cx - rad), cy),
+                (max(1, cx - rad // 3), max(1, cy - rad // 3)),
+            ]
+            draw.polygon(pts, fill=c_main)
+            ir = max(2, rad // 3)
+            draw.ellipse([cx - ir, cy - ir, cx + ir, cy + ir], fill=c_sec)
+        elif any(k in comment for k in ("tree", "pine", "fir", "spruce", "branch")):
+            draw.polygon([(cx, max(2, int(ph * 0.12))), (max(2, int(pw * 0.16)), min(ph - 2, int(ph * 0.86))), (min(pw - 2, int(pw * 0.84)), min(ph - 2, int(ph * 0.86)))], fill=c_main)
+            draw.polygon([(cx, max(2, int(ph * 0.28))), (max(2, int(pw * 0.24)), min(ph - 2, int(ph * 0.66))), (min(pw - 2, int(pw * 0.76)), min(ph - 2, int(ph * 0.66)))], fill=c_sec)
+        elif any(k in comment for k in ("berr", "holly", "wreath", "garland", "bow", "flower", "poinsettia")):
+            r_b = max(3, int(rad * 0.48))
+            for ox, oy in ((-r_b // 2, 0), (r_b // 2, 0), (0, -r_b // 2), (0, r_b // 2)):
+                draw.ellipse([cx + ox - r_b, cy + oy - r_b, cx + ox + r_b, cy + oy + r_b], fill=c_main)
+            ir = max(2, r_b // 2)
+            draw.ellipse([cx - ir, cy - ir, cx + ir, cy + ir], fill=c_sec)
+        else:
+            pad_x = max(2, int(pw * 0.14))
+            pad_y = max(2, int(ph * 0.14))
+            draw.rounded_rectangle([pad_x, pad_y, max(pad_x + 2, pw - pad_x), max(pad_y + 2, ph - pad_y)], radius=max(3, min(pw, ph) // 5), fill=c_main)
+            in_x = max(pad_x + 2, int(pw * 0.28))
+            in_y = max(pad_y + 2, int(ph * 0.28))
+            if pw - in_x > in_x and ph - in_y > in_y:
+                draw.ellipse([in_x, in_y, pw - in_x, ph - in_y], fill=c_sec)
+
+        out[y0:y1, x0:x1] = np.asarray(patch_im, dtype=np.uint8)
+    return out
+
+
+def _persist_project_region_annotations(
+    pdir: Path,
+    pid: str,
+    raw_annotations: Any,
+    *,
+    target_artifact: str = "source_img",
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Atomically save region_annotations.json and render region_callout.png for Nano Banana visual prompting."""
+    from PIL import Image
+    from engine.ai_driver import render_region_callout_image
+
+    pins = normalize_region_annotations(raw_annotations)
+    cur_man = store_load_manifest(PROJECTS_DIR, pid)
+    files = dict(cur_man.get("files") or {})
+
+    if not pins:
+        for fn in ("region_callout.png", "region_annotations.json"):
+            fp = pdir / fn
+            if fp.is_file() and not fp.is_symlink():
+                fp.unlink(missing_ok=True)
+        files.pop("region_callout", None)
+        files.pop("region_annotations", None)
+        cur_man["files"] = files
+        cur_man["region_annotations"] = []
+    else:
+        tgt_file = (
+            "adapted.png"
+            if target_artifact == "adapted_img" and (pdir / "adapted.png").is_file()
+            else (
+                "preview_25d.png"
+                if target_artifact == "preview_25d" and (pdir / "preview_25d.png").is_file()
+                else "source.png"
+            )
+        )
+        base_rgb = None
+        for cand_fn in (tgt_file, "source.png", "adapted.png", "preview_25d.png"):
+            base_rgb = load_confined_image_rgb(pdir, cand_fn)
+            if base_rgb is not None:
+                break
+        ann_tmp = pdir / "region_annotations.tmp.json"
+        ann_tmp.write_text(json.dumps(json_safe({"region_annotations": pins, "target_artifact": target_artifact}), indent=2), encoding="utf-8")
+        ann_tmp.replace(pdir / "region_annotations.json")
+        files["region_annotations"] = "region_annotations.json"
+
+        if base_rgb is not None:
+            callout_rgb = render_region_callout_image(base_rgb, pins)
+            co_tmp = pdir / "region_callout.tmp.png"
+            Image.fromarray(callout_rgb).save(co_tmp, format="PNG")
+            co_tmp.replace(pdir / "region_callout.png")
+            files["region_callout"] = "region_callout.png"
+
+        cur_man["files"] = {k: v for k, v in files.items() if v in ALLOWED_ARTIFACT_FILES}
+        cur_man["region_annotations"] = pins
+
+    man_tmp = pdir / "manifest.tmp.json"
+    man_tmp.write_text(json.dumps(json_safe(cur_man), indent=2), encoding="utf-8")
+    man_tmp.replace(pdir / "manifest.json")
+    return pins, cur_man
+
+
 def _edit_concept_with_gemini(
     source_rgb: Any,
     spec: CraftSpec,
     refinement_notes: str,
     api_key: str,
+    *,
+    region_annotations: Optional[List[Dict[str, Any]]] = None,
 ) -> Any:
-    """Refine an existing concept mockup inline via Gemini Image while preserving cardstock gouache style."""
+    """Refine an existing concept mockup inline via Gemini / Nano Banana Image (with native dual-image region callouts)."""
     import httpx
     from PIL import Image
     from concepts import prompt_brief
+    from engine.ai_driver import build_nano_banana_region_edit_prompt, render_region_callout_image
 
     clean_key = (api_key or "").strip()
     if not clean_key:
         raise ValueError("Gemini API key is required for concept refinement.")
 
+    pins = normalize_region_annotations(region_annotations)
     buf = io.BytesIO()
     Image.fromarray(source_rgb[:, :, :3]).save(buf, format="PNG")
     b64_png = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -3754,18 +3956,29 @@ def _edit_concept_with_gemini(
         w_mm=spec.w_mm,
         h_mm=spec.h_mm,
     )
-    edit_instruction = (
-        f"Edit this flat-vector matte gouache paper-craft concept illustration to apply the user's feedback: "
-        f"{refinement_notes.strip()}. Keep the overall layout and flat unshaded cardstock-ready shapes coherent. "
-        f"Style rules: {opt['optimized_prompt']}"
-    )
+    parts: List[Dict[str, Any]] = [{"inlineData": {"mimeType": "image/png", "data": b64_png}}]
+    if pins:
+        callout_rgb = render_region_callout_image(source_rgb, pins)
+        cbuf = io.BytesIO()
+        Image.fromarray(callout_rgb).save(cbuf, format="PNG")
+        parts.append({"inlineData": {"mimeType": "image/png", "data": base64.b64encode(cbuf.getvalue()).decode("ascii")}})
+        edit_instruction = build_nano_banana_region_edit_prompt(
+            spec,
+            pins,
+            extra_notes=refinement_notes,
+            style_clause=opt["optimized_prompt"],
+        )
+    else:
+        edit_instruction = (
+            f"Edit this flat-vector matte gouache paper-craft concept illustration to apply the user's feedback: "
+            f"{refinement_notes.strip()}. Keep the overall layout and flat unshaded cardstock-ready shapes coherent. "
+            f"Style rules: {opt['optimized_prompt']}"
+        )
+    parts.append({"text": edit_instruction})
     payload = {
         "contents": [
             {
-                "parts": [
-                    {"inlineData": {"mimeType": "image/png", "data": b64_png}},
-                    {"text": edit_instruction},
-                ]
+                "parts": parts
             }
         ],
         "generationConfig": {
@@ -3946,7 +4159,9 @@ def _execute_project_stage_sync(
         merged_spec_raw["_apply_size_preset"] = True
 
     spec, spec_dict = _normalize_draft_spec_dict(merged_spec_raw)
-    is_holiday = bool(_HOLIDAY_MOTIF_RE.search(f"{spec.prompt} {req.refinement_notes} {req.iterative_notes}"))
+    norm_regions = normalize_region_annotations(req.region_annotations)
+    reg_prompt_block = format_region_annotations_prompt(norm_regions)
+    is_holiday = bool(_HOLIDAY_MOTIF_RE.search(f"{spec.prompt} {req.refinement_notes} {req.iterative_notes} {reg_prompt_block}"))
 
     # --- STAGE 1: CONCEPT ARTWORK MOCKUP ("source") ---
     if stage == "source":
@@ -3957,17 +4172,29 @@ def _execute_project_stage_sync(
         source_origin = "studio"
         existing_src = load_confined_image_rgb(PROJECTS_DIR / existing_pid, "source.png") if existing_pid else None
         clean_ref = (req.refinement_notes or "").strip()
+        if reg_prompt_block and reg_prompt_block not in clean_ref:
+            eff_ref = f"{clean_ref}\n{reg_prompt_block}".strip() if clean_ref else reg_prompt_block
+        else:
+            eff_ref = clean_ref
 
         if req.sample_id and req.sample_id.strip():
             src_rgb = prompt_brief.load_sample_image(req.sample_id.strip())
             source_origin = f"sample:{req.sample_id.strip()}"
+        elif existing_src is not None and norm_regions and resolved_key:
+            _emit_status("generate_concept_mockup", "Applying Nano Banana region highlight edit…", eff_ref[:120], 45)
+            src_rgb = _edit_concept_with_gemini(existing_src, spec, clean_ref, resolved_key, region_annotations=norm_regions)
+            source_origin = "nano_banana_region_edit"
+        elif existing_src is not None and norm_regions and not resolved_key:
+            _emit_status("generate_concept_mockup", "Applying localized cardstock region edit…", eff_ref[:120], 48)
+            src_rgb = _apply_offline_region_edit(existing_src, spec, norm_regions)
+            source_origin = "offline_region_edit"
         elif existing_src is not None and clean_ref and resolved_key:
             _emit_status("generate_concept_mockup", "Refining concept mockup…", clean_ref[:120], 45)
             src_rgb = _edit_concept_with_gemini(existing_src, spec, clean_ref, resolved_key)
             source_origin = "gemini_edit"
         elif resolved_key and (existing_src is None or req.force_regenerate or clean_ref):
             _emit_status("generate_concept_mockup", "Generating concept artwork with Gemini…", "Rendering cardstock-native flat gouache concept", 45)
-            eff_prompt = f"{spec.prompt}. Visual refinement: {clean_ref}" if clean_ref else spec.prompt
+            eff_prompt = f"{spec.prompt}. Visual refinement: {eff_ref}" if eff_ref else spec.prompt
             opt = prompt_brief.optimize(
                 eff_prompt,
                 spec.mode,
@@ -3991,7 +4218,7 @@ def _execute_project_stage_sync(
             source_origin = str((existing_manifest or {}).get("source_origin") or "studio")
         else:
             _emit_status("generate_concept_mockup", "Sketching studio concept preview…", "Synthesizing flat-gouache studio concept", 52)
-            src_rgb = _render_offline_studio_sketch(spec, clean_ref)
+            src_rgb = _render_offline_studio_sketch(spec, eff_ref)
             source_origin = "offline_sketch"
 
         _check_cancel()
@@ -4030,6 +4257,8 @@ def _execute_project_stage_sync(
                 manifest = _write_draft_manifest(
                     pdir, pid, new_ver, "source", spec, history, {"source_img": "source.png"}, source_origin=source_origin
                 )
+                if norm_regions:
+                    _, manifest = _persist_project_region_annotations(pdir, pid, norm_regions, target_artifact="source_img")
 
         http_proj = _attach_http_file_urls(manifest, expected_project_id=pid)
         offline_note = (
@@ -4084,9 +4313,16 @@ def _execute_project_stage_sync(
             raise ProjectNotFoundError("Project source raster (source.png) not found.")
 
         eff_notes = (req.iterative_notes or "").strip() or (spec.adaptation_notes or "").strip()
+        if reg_prompt_block and reg_prompt_block not in eff_notes:
+            eff_notes = f"{eff_notes}\n{reg_prompt_block}".strip() if eff_notes else reg_prompt_block
         if eff_notes:
             spec = replace(spec, adaptation_notes=eff_notes)
             spec_dict = {**spec.to_dict(), "size_preset": _size_preset_for_dims(spec.w_mm, spec.h_mm)}
+
+        callout_rgb_adapt = None
+        if norm_regions:
+            from engine.ai_driver import render_region_callout_image
+            callout_rgb_adapt = render_region_callout_image(src_rgb, norm_regions)
 
         def _adapt_cb(ev: Dict[str, Any]) -> None:
             if emit is not None:
@@ -4101,7 +4337,15 @@ def _execute_project_stage_sync(
 
         if ai_driver is not None:
             plan_dict = ai_driver.plan_director(src_rgb, spec, iterative_notes=eff_notes)
-            adapted_rgb = ai_driver.realize_image(spec.prompt, src_rgb, spec, plan_dict, iterative_notes=eff_notes)
+            adapted_rgb = ai_driver.realize_image(
+                spec.prompt,
+                src_rgb,
+                spec,
+                plan_dict,
+                iterative_notes=eff_notes,
+                region_callout_rgb=callout_rgb_adapt,
+                region_annotations=norm_regions or None,
+            )
         else:
             adapted_rgb, plan_dict = scene_adapter.adapt_scene(
                 src_rgb,
@@ -4110,6 +4354,8 @@ def _execute_project_stage_sync(
                 iterative_notes=eff_notes,
                 progress_cb=_adapt_cb,
             )
+            if norm_regions and not resolved_key:
+                adapted_rgb = _apply_offline_region_edit(adapted_rgb, spec, norm_regions)
         _check_cancel()
         planned_swatches = _planned_swatches_from_plan(plan_dict, spec_dict)
 
@@ -4142,6 +4388,8 @@ def _execute_project_stage_sync(
                 swatches=planned_swatches,
                 source_origin=str(cur_man.get("source_origin") or "studio"),
             )
+            if norm_regions:
+                _, manifest = _persist_project_region_annotations(pdir, pid, norm_regions, target_artifact="adapted_img")
 
         http_proj = _attach_http_file_urls(manifest, expected_project_id=pid)
         essence = str(plan_dict.get("subject_essence") or plan_dict.get("story_essence") or "").strip()
@@ -4384,6 +4632,7 @@ async def chat_turn_endpoint(req: ChatTurnRequest) -> Dict[str, Any]:
                 resolved_key,
                 dirty_controls=req.dirty_controls,
                 revealed_controls=req.revealed_controls,
+                region_annotations=req.region_annotations,
             )
         result = llm_res or _offline_chat_router(
             msg,
@@ -4393,6 +4642,7 @@ async def chat_turn_endpoint(req: ChatTurnRequest) -> Dict[str, Any]:
             req.sample_id,
             dirty_controls=req.dirty_controls,
             revealed_controls=req.revealed_controls,
+            region_annotations=req.region_annotations,
         )
         if result.get("tool_call", {}).get("tool") == "inspect_cut_readiness" and req.project_id:
             rep = _build_readiness_report(req.project_id)
@@ -4614,6 +4864,37 @@ async def stage_project_stream_endpoint(req: ProjectStageRequest) -> StreamingRe
             raise HTTPException(status_code=404, detail="Project not found.") from None
     resolved_key = resolve_env_gemini_api_key(req.api_key)
     return _stream_stage_job(req, resolved_key)
+
+
+@app.post("/api/projects/{project_id}/annotations")
+async def save_project_region_annotations_endpoint(
+    project_id: str,
+    req: SaveRegionAnnotationsRequest,
+) -> Dict[str, Any]:
+    """Persist spatial region highlights & comments and render region_callout.png for Nano Banana visual prompting."""
+    def _save() -> Dict[str, Any]:
+        pdir = validate_project_dir(PROJECTS_DIR, project_id)
+        with get_project_lock(project_id, projects_dir=PROJECTS_DIR):
+            pins, man = _persist_project_region_annotations(
+                pdir,
+                project_id,
+                req.region_annotations,
+                target_artifact=req.target_artifact,
+            )
+        http_proj = _attach_http_file_urls(man, expected_project_id=project_id)
+        return {
+            "project_id": project_id,
+            "region_annotations": pins,
+            "region_callout_url": (http_proj.get("files") or {}).get("region_callout"),
+            "project": http_proj,
+        }
+
+    try:
+        return await asyncio.to_thread(_save)
+    except ProjectNotFoundError:
+        raise HTTPException(status_code=404, detail="Project not found") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @app.post("/api/projects/{project_id}/stage")

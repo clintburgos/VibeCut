@@ -1,0 +1,1242 @@
+/* VibeCut — Living Physical Light-Table, Paper-Theater, Spatial Highlighter & Bench Ritual Styles
+ * Styles the 1:1 Joy Xtra cutting-mat rulers, Dual-Kelvin backlight chamber, Nano Banana region callouts,
+ * Z-exploded SVG Paper-Theater, finish-shaded cardstock swatch fan, Squint-Test & Z-rebate gauges,
+ * Agrawala Face-Down Flip Bench Assembly stepper, and Color-Sorted Mat Queue in Light and Dark themes.
+ */
+
+:root {
+  --mat-surface: #e8e0cf;
+  --mat-grid-line: rgba(30, 77, 59, 0.085);
+  --mat-grid-major: rgba(30, 77, 59, 0.17);
+  --mat-ruler-bg: #efe8d8;
+  --mat-ruler-ink: #6a5e50;
+  --mat-roller-rail: repeating-linear-gradient(
+    -45deg,
+    rgba(179, 131, 43, 0.12) 0px,
+    rgba(179, 131, 43, 0.12) 4px,
+    transparent 4px,
+    transparent 8px
+  );
+  --callout-stroke: #ff2d55;
+  --callout-accent: #ffd60a;
+  --callout-fill: rgba(255, 45, 85, 0.14);
+}
+
+:root[data-theme="dark"] {
+  --mat-surface: #181613;
+  --mat-grid-line: rgba(243, 237, 226, 0.055);
+  --mat-grid-major: rgba(79, 182, 142, 0.16);
+  --mat-ruler-bg: #201d19;
+  --mat-ruler-ink: #9c907f;
+  --mat-roller-rail: repeating-linear-gradient(
+    -45deg,
+    rgba(221, 176, 86, 0.14) 0px,
+    rgba(221, 176, 86, 0.14) 4px,
+    transparent 4px,
+    transparent 8px
+  );
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --mat-surface: #181613;
+    --mat-grid-line: rgba(243, 237, 226, 0.055);
+    --mat-grid-major: rgba(79, 182, 142, 0.16);
+    --mat-ruler-bg: #201d19;
+    --mat-ruler-ink: #9c907f;
+    --mat-roller-rail: repeating-linear-gradient(
+      -45deg,
+      rgba(221, 176, 86, 0.14) 0px,
+      rgba(221, 176, 86, 0.14) 4px,
+      transparent 4px,
+      transparent 8px
+    );
+  }
+}
+
+/* ------------------------------------------------------------------
+ * 1. Tactile Drafting Desk Entry & Potluck Inline Spec Tokens
+ * ------------------------------------------------------------------ */
+
+.atelier-main.atelier-main--minimal {
+  position: relative;
+  background:
+    linear-gradient(to right, var(--mat-grid-line) 1px, transparent 1px) 0 0 / 24px 24px,
+    linear-gradient(to bottom, var(--mat-grid-line) 1px, transparent 1px) 0 0 / 24px 24px,
+    radial-gradient(ellipse at 50% 24%, var(--paper-surface) 0%, var(--paper-bg) 82%);
+}
+
+.welcome-caliper-rule {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-pill);
+  background: var(--paper-elevated);
+  border: 1px solid var(--paper-border-strong);
+  box-shadow: var(--shadow-paper);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--pine);
+}
+
+.welcome-caliper-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brass);
+}
+
+.tactile-token-ribbon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 auto 10px;
+}
+
+.atelier-main:not(.atelier-main--minimal) .tactile-token-ribbon {
+  display: none;
+}
+
+.tactile-spec-token {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--paper-border-strong);
+  background: var(--paper-card);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  transition: border-color 0.14s ease, transform 0.1s ease, background 0.14s ease;
+}
+
+.tactile-spec-token:hover {
+  border-color: var(--pine);
+  color: var(--pine);
+  transform: translateY(-1px);
+}
+
+.tactile-spec-token--accent {
+  background: var(--pine-soft);
+  border-color: var(--pine-border);
+  color: var(--pine);
+}
+
+.tactile-spec-token--accent:hover {
+  background: var(--pine-soft-hover);
+}
+
+.tactile-token-kicker {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+}
+
+/* Die-Cut Cardstock Folio Starter Cards (Zero <img> tags, pure CSS paper-fan chips) */
+.starter-inspiration-row .starter-chips-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+.starter-inspiration-row .idea-card {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  border-radius: 11px;
+  background: var(--paper-card);
+  border: 1px solid var(--paper-border-strong);
+  box-shadow: var(--shadow-paper);
+  overflow: hidden;
+}
+
+.starter-inspiration-row .idea-card:hover {
+  border-color: var(--pine);
+  box-shadow: var(--shadow-lift);
+}
+
+.idea-card-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.starter-inspiration-row .idea-card strong {
+  font-family: var(--font-serif);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.starter-inspiration-row .idea-card span.idea-card-spec {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.idea-swatch-fan {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding-left: 4px;
+}
+
+.idea-swatch-leaf {
+  display: inline-block;
+  width: 15px;
+  height: 21px;
+  margin-left: -5px;
+  border-radius: 3px;
+  border: 1px solid var(--hairline-ink);
+  box-shadow: -1px 1px 2px rgba(0, 0, 0, 0.16);
+  transition: transform 0.14s ease;
+}
+
+.idea-swatch-leaf:first-child {
+  margin-left: 0;
+}
+
+.idea-card:hover .idea-swatch-leaf:nth-child(odd) {
+  transform: translateY(-2px) rotate(-4deg);
+}
+
+.idea-card:hover .idea-swatch-leaf:nth-child(even) {
+  transform: translateY(-1px) rotate(4deg);
+}
+
+/* Pinned Region Chips above Chat Composer */
+.composer-region-pins {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.region-pin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 5px;
+  border-radius: var(--radius-pill);
+  background: var(--crimson-soft);
+  border: 1px solid var(--crimson-border);
+  color: var(--ink-primary);
+  font-size: 11px;
+  font-weight: 600;
+  max-width: 100%;
+}
+
+.region-pin-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--callout-stroke);
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.region-pin-txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 230px;
+}
+
+.region-pin-rm {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 0 2px;
+  line-height: 1;
+}
+
+.region-pin-rm:hover {
+  color: var(--crimson);
+}
+
+/* ------------------------------------------------------------------
+ * 2. Optical Light-Table Toolbar & 1:1 Cricut Joy Xtra Cutting-Mat Bezel
+ * ------------------------------------------------------------------ */
+
+.light-table-toolbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 11px;
+  background: var(--paper-surface);
+  border: 1px solid var(--paper-border);
+  box-shadow: var(--shadow-paper);
+}
+
+.lt-tool-cluster {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.lt-pill-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--paper-bg-deep);
+  border: 1px solid var(--paper-border);
+}
+
+.lt-pill-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.lt-pill-btn:hover:not(:disabled) {
+  color: var(--ink-primary);
+}
+
+.lt-pill-btn.active {
+  background: var(--paper-card);
+  color: var(--pine);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.lt-pill-btn--warm.active {
+  background: #3a230d;
+  color: #ffd089;
+}
+
+.lt-pill-btn--cool.active {
+  background: #142638;
+  color: #a8dcff;
+}
+
+.lt-annotate-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--brass-border);
+  background: var(--brass-soft);
+  color: var(--brass-ink);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lt-annotate-btn:hover {
+  border-color: var(--brass);
+}
+
+.lt-annotate-btn.active {
+  background: var(--callout-stroke);
+  border-color: var(--callout-stroke);
+  color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(255, 45, 85, 0.25);
+}
+
+/* Calibrated Joy Xtra Mat Stage Frame */
+.joy-xtra-mat-bezel {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 13px;
+  border: 1px solid var(--paper-border-strong);
+  background:
+    linear-gradient(to right, var(--mat-grid-line) 1px, transparent 1px) 22px 20px / 20px 20px,
+    linear-gradient(to bottom, var(--mat-grid-line) 1px, transparent 1px) 22px 20px / 20px 20px,
+    linear-gradient(to right, var(--mat-grid-major) 1px, transparent 1px) 22px 20px / 100px 100px,
+    linear-gradient(to bottom, var(--mat-grid-major) 1px, transparent 1px) 22px 20px / 100px 100px,
+    var(--mat-surface);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.08), var(--shadow-paper);
+  overflow: hidden;
+  transition: background 0.22s ease, border-color 0.22s ease;
+}
+
+.joy-xtra-mat-bezel[data-mat-units="off"] {
+  background: var(--paper-surface);
+}
+
+.joy-xtra-mat-bezel[data-mat-units="off"] .mat-ruler-top,
+.joy-xtra-mat-bezel[data-mat-units="off"] .mat-ruler-left,
+.joy-xtra-mat-bezel[data-mat-units="off"] .mat-roller-rail {
+  display: none;
+}
+
+/* Darkened-Room Optical Backlight Modes ("Hari & Deepti Reveal") */
+.joy-xtra-mat-bezel[data-illumination="warm_2700k"] {
+  background:
+    radial-gradient(ellipse at 50% 48%, rgba(255, 168, 56, 0.28) 0%, rgba(120, 56, 12, 0.22) 45%, #0f0b08 85%),
+    #0f0b08 !important;
+  border-color: rgba(255, 182, 78, 0.44);
+}
+
+.joy-xtra-mat-bezel[data-illumination="cool_6000k"] {
+  background:
+    radial-gradient(ellipse at 50% 48%, rgba(132, 204, 255, 0.26) 0%, rgba(26, 68, 112, 0.22) 46%, #0a1017 85%),
+    #0a1017 !important;
+  border-color: rgba(132, 204, 255, 0.42);
+}
+
+.joy-xtra-mat-bezel[data-illumination="warm_2700k"] .stage-media-frame img,
+.joy-xtra-mat-bezel[data-illumination="warm_2700k"] .paper-theater-stack {
+  box-shadow:
+    0 0 42px rgba(255, 174, 62, 0.48),
+    0 0 96px rgba(240, 120, 28, 0.26),
+    0 14px 32px rgba(0, 0, 0, 0.65);
+  filter: sepia(0.16) saturate(1.14) brightness(1.04) contrast(1.04);
+}
+
+.joy-xtra-mat-bezel[data-illumination="cool_6000k"] .stage-media-frame img,
+.joy-xtra-mat-bezel[data-illumination="cool_6000k"] .paper-theater-stack {
+  box-shadow:
+    0 0 42px rgba(140, 210, 255, 0.44),
+    0 0 96px rgba(68, 148, 230, 0.24),
+    0 14px 32px rgba(0, 0, 0, 0.65);
+  filter: hue-rotate(8deg) saturate(0.94) brightness(1.03) contrast(1.06);
+}
+
+/* Squint-Test Luminance Lens */
+.joy-xtra-mat-bezel[data-xray-lens="squint"] .stage-media-frame img,
+.joy-xtra-mat-bezel[data-xray-lens="squint"] .compare-figure img,
+.joy-xtra-mat-bezel[data-xray-lens="squint"] .paper-theater-stack {
+  filter: grayscale(1) contrast(1.08) !important;
+}
+
+.mat-ruler-top {
+  height: 19px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 26px;
+  background: var(--mat-ruler-bg);
+  border-bottom: 1px solid var(--paper-border);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--mat-ruler-ink);
+  user-select: none;
+}
+
+.mat-workspace-inner {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.mat-ruler-left {
+  width: 21px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 0;
+  background: var(--mat-ruler-bg);
+  border-right: 1px solid var(--paper-border);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--mat-ruler-ink);
+  user-select: none;
+}
+
+.mat-roller-rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  background: var(--mat-roller-rail);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.mat-roller-rail--left {
+  left: 21px;
+  border-right: 1px dashed var(--brass-border);
+}
+
+.mat-roller-rail--right {
+  right: 0;
+  border-left: 1px dashed var(--brass-border);
+}
+
+.mat-canvas-well {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 16px;
+  overflow: hidden;
+}
+
+.joy-xtra-mat-bezel .stage-media-frame {
+  position: relative;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 4px;
+}
+
+.joy-xtra-mat-bezel .stage-media-frame img {
+  border-radius: 6px;
+  box-shadow: 0 8px 26px var(--svg-shadow);
+  transition: transform 0.14s ease-out, box-shadow 0.2s ease;
+}
+
+.mat-telemetry-footer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 12px;
+  background: var(--mat-ruler-bg);
+  border-top: 1px solid var(--paper-border);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+}
+
+.joy-xtra-mat-bezel[data-illumination="warm_2700k"] .mat-ruler-top,
+.joy-xtra-mat-bezel[data-illumination="warm_2700k"] .mat-ruler-left,
+.joy-xtra-mat-bezel[data-illumination="warm_2700k"] .mat-telemetry-footer,
+.joy-xtra-mat-bezel[data-illumination="cool_6000k"] .mat-ruler-top,
+.joy-xtra-mat-bezel[data-illumination="cool_6000k"] .mat-ruler-left,
+.joy-xtra-mat-bezel[data-illumination="cool_6000k"] .mat-telemetry-footer {
+  background: rgba(18, 16, 14, 0.86);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #d6cbb9;
+}
+
+.mat-telemetry-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mat-cal-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--pine-soft);
+  border: 1px solid var(--pine-border);
+  color: var(--pine);
+  font-weight: 700;
+  font-size: 10px;
+}
+
+.mat-stock-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--paper-card);
+  border: 1px solid var(--paper-border-strong);
+  color: var(--ink-secondary);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------------
+ * 3. Spatial Region Highlight & Nano Banana Visual Callout Overlay
+ * ------------------------------------------------------------------ */
+
+.region-annotator-layer {
+  position: absolute;
+  z-index: 14;
+  pointer-events: none;
+  user-select: none;
+}
+
+.region-annotator-layer.annotating {
+  pointer-events: auto;
+  cursor: crosshair;
+  outline: 1.5px dashed rgba(255, 214, 10, 0.72);
+  outline-offset: 2px;
+}
+
+.region-box-pin {
+  position: absolute;
+  border: 2px solid var(--callout-stroke);
+  box-shadow: 0 0 0 1px var(--callout-accent), 0 4px 14px rgba(0, 0, 0, 0.32);
+  background: var(--callout-fill);
+  border-radius: 5px;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.region-box-pin.selected {
+  border-width: 2.5px;
+  background: rgba(255, 45, 85, 0.22);
+  box-shadow: 0 0 0 2px var(--callout-accent), 0 6px 18px rgba(0, 0, 0, 0.42);
+}
+
+.region-box-tag {
+  position: absolute;
+  top: -11px;
+  left: -2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--callout-stroke);
+  border: 1px solid var(--callout-accent);
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.region-annotate-hint-banner {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  background: rgba(24, 20, 17, 0.9);
+  border: 1px solid var(--callout-accent);
+  color: #fffdf9;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+.region-comment-popover {
+  position: absolute;
+  right: 14px;
+  bottom: 12px;
+  z-index: 22;
+  width: min(336px, calc(100% - 28px));
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: var(--paper-card);
+  border: 1.5px solid var(--callout-stroke);
+  box-shadow: var(--shadow-lift);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.region-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.region-popover-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.region-popover-coords {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.region-popover-input {
+  width: 100%;
+  height: 33px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--paper-border-strong);
+  background: var(--paper-input);
+  color: var(--ink-primary);
+  font-size: 12.5px;
+}
+
+.region-popover-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* ------------------------------------------------------------------
+ * 4. In-Stage Interactive Vector Paper-Theater (CSS 3D SVG Planes)
+ * ------------------------------------------------------------------ */
+
+.paper-theater-wrap {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  perspective: 1100px;
+  overflow: hidden;
+}
+
+.paper-theater-controls {
+  position: absolute;
+  top: 6px;
+  left: 10px;
+  right: 10px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  pointer-events: none;
+}
+
+.paper-theater-slider-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: rgba(24, 21, 18, 0.84);
+  border: 1px solid rgba(243, 237, 226, 0.18);
+  color: #f3ede2;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  backdrop-filter: blur(6px);
+}
+
+.paper-theater-slider-pill input[type="range"] {
+  width: 88px;
+  margin: 0;
+}
+
+.paper-theater-stack {
+  position: relative;
+  transform-style: preserve-3d;
+  transition: transform 0.16s ease-out;
+  border-radius: 6px;
+}
+
+.paper-theater-plane {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.32));
+}
+
+.paper-theater-plane.ghosted {
+  opacity: 0.16;
+}
+
+.paper-theater-plane.highlighted {
+  filter: drop-shadow(0 0 10px rgba(79, 182, 142, 0.65)) drop-shadow(0 8px 16px rgba(0, 0, 0, 0.45));
+}
+
+.joy-xtra-mat-bezel[data-xray-lens="cut_paths"] .paper-theater-plane path,
+.joy-xtra-mat-bezel[data-xray-lens="cut_paths"] .paper-theater-plane polygon,
+.joy-xtra-mat-bezel[data-xray-lens="cut_paths"] .paper-theater-plane rect,
+.joy-xtra-mat-bezel[data-xray-lens="cut_paths"] .paper-theater-plane circle,
+.joy-xtra-mat-bezel[data-xray-lens="cut_paths"] .paper-theater-plane ellipse {
+  fill-opacity: 0.16 !important;
+  stroke: #4fb68e !important;
+  stroke-width: 1.35px !important;
+  vector-effect: non-scaling-stroke;
+}
+
+/* ------------------------------------------------------------------
+ * 5. Docked Active Cardstock Swatch Fan & Quick Craft-Stash Popover
+ * ------------------------------------------------------------------ */
+
+.stage-swatch-dock {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 11px;
+  background: var(--paper-surface);
+  border: 1px solid var(--paper-border);
+}
+
+.swatch-dock-fan {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding-bottom: 1px;
+}
+
+.dock-paper-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px 0 5px;
+  border-radius: 7px 7px 4px 4px;
+  border: 1px solid var(--paper-border-strong);
+  background: var(--paper-elevated);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+
+.dock-paper-tab:hover,
+.dock-paper-tab.active {
+  border-color: var(--pine);
+  background: var(--paper-card);
+  transform: translateY(-2px);
+}
+
+.dock-paper-chip {
+  width: 15px;
+  height: 17px;
+  border-radius: 3px;
+  border: 1px solid var(--hairline-ink);
+  flex-shrink: 0;
+}
+
+.dock-quick-stash-popover {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: calc(100% + 6px);
+  z-index: 25;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--paper-card);
+  border: 1px solid var(--paper-border-strong);
+  box-shadow: var(--shadow-lift);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dock-stash-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.dock-stash-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 92px;
+  overflow-y: auto;
+}
+
+.dock-stash-dot {
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid var(--hairline-ink);
+  cursor: pointer;
+  padding: 0;
+}
+
+.dock-stash-dot:hover {
+  transform: scale(1.1);
+  outline: 2px solid var(--pine);
+}
+
+/* ------------------------------------------------------------------
+ * 6. Stash & Layers: Z-Depth Frame Rebate Gauge & Squint-Test Strip
+ * ------------------------------------------------------------------ */
+
+.z-rebate-bar-track {
+  position: relative;
+  height: 12px;
+  border-radius: var(--radius-pill);
+  background: var(--paper-bg-deep);
+  border: 1px solid var(--paper-border-strong);
+  overflow: hidden;
+  margin: 8px 0 6px;
+}
+
+.z-rebate-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, var(--pine), var(--pine-dot));
+  transition: width 0.2s ease;
+}
+
+.z-rebate-bar-fill--warn {
+  background: linear-gradient(90deg, var(--brass), var(--crimson));
+}
+
+.z-rebate-benchmarks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+}
+
+.squint-pairs-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.squint-pair-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--paper-elevated);
+  border: 1px solid var(--paper-border);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+}
+
+.squint-pair-chip--warn {
+  background: var(--brass-soft);
+  border-color: var(--brass-border);
+  color: var(--brass-ink);
+  font-weight: 700;
+}
+
+.squint-pair-dots {
+  display: inline-flex;
+  align-items: center;
+}
+
+.squint-pair-dots i {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid var(--hairline-ink);
+}
+
+.squint-pair-dots i + i {
+  margin-left: -3px;
+}
+
+/* ------------------------------------------------------------------
+ * 7. Bench Assembly Choreographer (Agrawala Back-to-Front + Face-Down Flip)
+ * ------------------------------------------------------------------ */
+
+.bench-mode-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.bench-assembly-player {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.bench-step-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--paper-surface);
+  border: 1px solid var(--paper-border);
+}
+
+.bench-step-title-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.bench-step-kicker {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--pine);
+}
+
+.bench-step-heading {
+  font-family: var(--font-serif);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.bench-step-stage {
+  position: relative;
+  flex: 1 1 240px;
+  min-height: 250px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 18px 16px;
+  border-radius: 12px;
+  background:
+    linear-gradient(to right, var(--mat-grid-line) 1px, transparent 1px) 0 0 / 20px 20px,
+    linear-gradient(to bottom, var(--mat-grid-line) 1px, transparent 1px) 0 0 / 20px 20px,
+    var(--mat-surface);
+  border: 1px solid var(--paper-border-strong);
+  overflow: hidden;
+}
+
+.bench-step-stage.is-flipped-back {
+  padding-top: 52px;
+  border-color: var(--brass);
+  box-shadow: inset 0 0 0 2px var(--brass-border);
+}
+
+.bench-flip-banner {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  right: 12px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--brass-soft);
+  border: 1px solid var(--brass);
+  color: var(--brass-ink);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.bench-sheet-canvas {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 270px;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.bench-sheet-canvas.mirrored {
+  transform: scaleX(-1);
+}
+
+.bench-sheet-canvas svg {
+  display: block;
+  width: 168px;
+  height: 232px;
+  max-width: 240px;
+  max-height: 245px;
+  filter: drop-shadow(0 8px 20px var(--svg-shadow));
+}
+
+.bench-foam-rim-overlay {
+  position: absolute;
+  inset: 10%;
+  border: 2.5px dashed var(--brass);
+  border-radius: 6px;
+  pointer-events: none;
+}
+
+.bench-ritual-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.bench-ritual-card {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--paper-surface);
+  border: 1px solid var(--paper-border);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ink-secondary);
+}
+
+.bench-ritual-card strong {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-primary);
+  margin-bottom: 2px;
+}
+
+/* ------------------------------------------------------------------
+ * 8. Color-Sorted Cricut Mat Queue (#cricut-mat-queue-card)
+ * ------------------------------------------------------------------ */
+
+.mat-queue-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  gap: 9px;
+}
+
+.mat-queue-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: var(--paper-elevated);
+  border: 1px solid var(--paper-border);
+}
+
+.mat-queue-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mat-queue-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid var(--hairline-ink);
+  flex-shrink: 0;
+}
+
+.mat-queue-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mat-queue-meta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--pine);
+  font-weight: 600;
+}
+
+.mat-queue-recipe {
+  font-size: 11px;
+  color: var(--ink-secondary);
+  line-height: 1.35;
+}
+
+/* ------------------------------------------------------------------
+ * 9. Host-Aware MCP Side-Pane Morphing (:root.is-mcp-host)
+ * ------------------------------------------------------------------ */
+
+:root.is-mcp-host .atelier-main:not(.mcp-chat-expanded) {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+:root.is-mcp-host .atelier-main:not(.mcp-chat-expanded) .chat-pane {
+  display: none !important;
+}
+
+:root.is-mcp-host .atelier-main:not(.mcp-chat-expanded) .stage-pane {
+  display: flex !important;
+}
+
+@media (max-width: 860px) {
+  .starter-inspiration-row .starter-chips-grid,
+  .bench-ritual-cards {
+    grid-template-columns: 1fr;
+  }
+}

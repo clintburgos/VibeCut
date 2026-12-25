@@ -81,7 +81,12 @@ def _ui_prefs_path() -> Path:
 def _load_ui_prefs() -> Dict[str, Any]:
     path = _ui_prefs_path()
     if not path.is_file() or path.is_symlink():
-        return {"theme_pref": "system", "revealed_controls": []}
+        return {
+            "theme_pref": "system",
+            "revealed_controls": [],
+            "illumination_mode": "daylight",
+            "mat_units": "mm",
+        }
     try:
         obj = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(obj, dict):
@@ -90,10 +95,21 @@ def _load_ui_prefs() -> Dict[str, Any]:
                 if obj.get("theme_pref") in ("system", "dark", "light")
                 else "system",
                 "revealed_controls": list(obj.get("revealed_controls") or []),
+                "illumination_mode": obj.get("illumination_mode", "daylight")
+                if obj.get("illumination_mode") in ("daylight", "warm_2700k", "cool_6000k")
+                else "daylight",
+                "mat_units": obj.get("mat_units", "mm")
+                if obj.get("mat_units") in ("mm", "in", "off")
+                else "mm",
             }
     except (OSError, ValueError):
         pass
-    return {"theme_pref": "system", "revealed_controls": []}
+    return {
+        "theme_pref": "system",
+        "revealed_controls": [],
+        "illumination_mode": "daylight",
+        "mat_units": "mm",
+    }
 
 
 def _save_ui_prefs(updates: Dict[str, Any]) -> Dict[str, Any]:
@@ -102,6 +118,10 @@ def _save_ui_prefs(updates: Dict[str, Any]) -> Dict[str, Any]:
         cur["theme_pref"] = updates["theme_pref"]
     if isinstance(updates.get("revealed_controls"), list):
         cur["revealed_controls"] = [str(x) for x in updates["revealed_controls"] if str(x).strip()][:20]
+    if updates.get("illumination_mode") in ("daylight", "warm_2700k", "cool_6000k"):
+        cur["illumination_mode"] = updates["illumination_mode"]
+    if updates.get("mat_units") in ("mm", "in", "off"):
+        cur["mat_units"] = updates["mat_units"]
     path = _ui_prefs_path()
     tmp = path.with_suffix(".tmp.json")
     tmp.write_text(json.dumps(cur, indent=2), encoding="utf-8")
@@ -177,6 +197,7 @@ def _compact_project_summary(row: Dict[str, Any]) -> Dict[str, Any]:
         "perceptual_audit": row.get("perceptual_audit") if isinstance(row.get("perceptual_audit"), dict) else None,
         "severe_defect_count": len(row.get("severe_defects") or []),
         "severe_defects": list(row.get("severe_defects") or [])[:8],
+        "region_annotations": list(row.get("region_annotations") or [])[:8],
         "spec": row.get("spec") if isinstance(row.get("spec"), dict) else {},
         "files": row.get("files") if isinstance(row.get("files"), dict) else {},
     }
@@ -195,6 +216,8 @@ def _artifact_paths_for_project(pdir: Path) -> Dict[str, str]:
         ("cricut_svg_path", "cricut_joy_xtra.svg"),
         ("bundle_zip_path", "bundle.zip"),
         ("perceptual_audit_path", "perceptual_audit.json"),
+        ("region_callout_path", "region_callout.png"),
+        ("region_annotations_path", "region_annotations.json"),
     ):
         cand = pdir / fname
         if cand.is_file() and not cand.is_symlink():
@@ -1139,15 +1162,40 @@ def _tool_app_studio_action(args: Dict[str, Any]) -> Dict[str, Any]:
             llm_res = app._call_gemini_chat_router(
                 msg, stage_ctx, norm_draft, manifest, payload.get("history"), api_key,
                 dirty_controls=payload.get("dirty_controls"), revealed_controls=payload.get("revealed_controls"),
+                region_annotations=payload.get("region_annotations"),
             )
         res = llm_res or app._offline_chat_router(
             msg, stage_ctx, payload.get("draft_spec"), manifest, payload.get("sample_id"),
             dirty_controls=payload.get("dirty_controls"), revealed_controls=payload.get("revealed_controls"),
+            region_annotations=payload.get("region_annotations"),
         )
         if res.get("tool_call", {}).get("tool") == "inspect_cut_readiness" and pid:
             res["readiness"] = app._build_readiness_report(pid)
             res["tool_call"]["auto_run"] = False
         return _ok_result(res.get("assistant_message", "Updated draft."), res)
+
+    if action == "save_annotations":
+        if not pid:
+            raise ValueError("project_id is required for save_annotations.")
+        pdir = validate_project_dir(PROJECTS_DIR, pid)
+        with get_project_lock(pid, projects_dir=PROJECTS_DIR):
+            pins, man = app._persist_project_region_annotations(
+                pdir,
+                pid,
+                payload.get("region_annotations") or [],
+                target_artifact=str(payload.get("target_artifact") or "source_img"),
+            )
+        http_proj = app._attach_http_file_urls(man, expected_project_id=pid)
+        return _ok_result(
+            f"Saved {len(pins)} region annotation(s) for `{pid}`.",
+            {
+                "project_id": pid,
+                "region_annotations": pins,
+                "region_callout_url": (http_proj.get("files") or {}).get("region_callout"),
+                "artifacts": _artifact_paths_for_project(pdir),
+                "project": _compact_project_summary(http_proj),
+            },
+        )
 
     if action == "optimize_prompt":
         res = run_optimize_prompt(

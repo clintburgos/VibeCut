@@ -18,6 +18,7 @@
     })();
   </script>
   <link rel="stylesheet" href="styles.css?v=20261225a" />
+  <link rel="stylesheet" href="workbench_instruments.css?v=20261225a" />
 </head>
 <body>
   <div class="atelier-shell">
@@ -42,6 +43,9 @@
       </div>
 
       <div class="topbar-actions">
+        <button id="mcp-toggle-chat-deck-btn" type="button" class="btn btn-ghost btn-sm hidden" aria-expanded="false" title="Toggle inline prompt deck inside MCP host pane">
+          Prompt Deck
+        </button>
         <button id="new-craft-btn" type="button" class="btn btn-ghost btn-sm" title="Start a fresh design conversation">
           + New Craft
         </button>
@@ -435,11 +439,15 @@
         <div class="chat-scroll" id="chat-scroll">
           <!-- Calm Minimal Blank-Canvas Welcome -->
           <div id="chat-welcome" class="chat-welcome">
+            <div class="welcome-caliper-rule">
+              <span class="welcome-caliper-dot" aria-hidden="true"></span>
+              <span>1:1 Cricut Joy Xtra Light-Table &amp; Paper-Craft Atelier</span>
+            </div>
             <p class="welcome-eyebrow">Cardstock Atelier</p>
             <h2 class="welcome-title">What shall we cut and layer today?</h2>
             <p class="welcome-lead">
-              Describe a shadow box, holiday card, or ornament &mdash; or drop a reference image below.
-              Controls emerge only as we shape your design together.
+              Describe a shadow box, LED lightbox, card, or topper &mdash; or tap a physical paper spec below.
+              Highlight any area on a mockup to guide localized Nano Banana edits.
             </p>
           </div>
 
@@ -469,6 +477,8 @@
           <div id="chat-drop-hint" class="chat-drop-overlay hidden">
             Drop an illustration or photo to bring it into the conversation
           </div>
+          <div id="welcome-tactile-tokens" class="tactile-token-ribbon" aria-label="Quick Tactile Craft Specs"></div>
+          <div id="composer-region-pins" class="composer-region-pins hidden" aria-label="Highlighted Mockup Regions"></div>
           <div class="chat-brief-strip hidden" id="chat-brief-strip">
             <span id="composer-brief-summary" class="composer-brief-summary">5&times;7&Prime; Card &middot; Arch Frame &middot; 10 layers &middot; Cut-Only</span>
             <button id="composer-controls-link" type="button" class="link-btn">Show all controls</button>
@@ -557,19 +567,19 @@
 
           <div class="stage-tabs" role="tablist" aria-label="Workbench Views">
             <button type="button" class="stage-tab active" role="tab" aria-selected="true" data-preview-tab="25d">
-              Visual
+              Light Table
             </button>
             <button type="button" class="stage-tab" role="tab" aria-selected="false" data-preview-tab="3d" id="tab-btn-3d">
-              3D Stack
+              3D Orbit
             </button>
             <button type="button" class="stage-tab" role="tab" aria-selected="false" data-preview-tab="bom" id="tab-btn-bom">
-              Layers &amp; Swatches
+              Stash &amp; Layers
             </button>
             <button type="button" class="stage-tab" role="tab" aria-selected="false" data-preview-tab="blueprint" id="tab-btn-blueprint">
-              Foam Guide
+              Bench Assembly
             </button>
             <button type="button" class="stage-tab" role="tab" aria-selected="false" data-preview-tab="export" id="tab-btn-export">
-              Cricut Export
+              Mat &amp; Cut
             </button>
           </div>
         </header>
@@ -651,21 +661,123 @@
                 </div>
               </div>
 
-              <!-- Single Image View -->
-              <div id="stage-single-wrap" class="stage-media-frame">
-                <img id="preview-25d-img" alt="Cardstock visual stage mockup" />
+              <!-- Optical Light-Table, X-Ray Lens & Spatial Nano Banana Highlighter Toolbar -->
+              <div id="light-table-toolbar" class="light-table-toolbar" role="toolbar" aria-label="Optical Light Table Instruments">
+                <div class="lt-tool-cluster">
+                  <div class="lt-pill-group" role="group" aria-label="Optical Illumination">
+                    <button type="button" class="lt-pill-btn active" data-lt-illum="daylight" aria-pressed="true" title="Gallery raking daylight relief">
+                      &#9728; Daylight
+                    </button>
+                    <button type="button" class="lt-pill-btn lt-pill-btn--warm" data-lt-illum="warm_2700k" aria-pressed="false" title="Darkened-room 2700K warm candlelight backlight reveal">
+                      2700K Glow
+                    </button>
+                    <button type="button" class="lt-pill-btn lt-pill-btn--cool" data-lt-illum="cool_6000k" aria-pressed="false" title="Darkened-room 6000K cool lunar LED check">
+                      6000K Ice
+                    </button>
+                  </div>
+
+                  <div id="lt-view-mode-cluster" class="lt-pill-group hidden" role="group" aria-label="Stage Elevation vs Vector Paper Theater">
+                    <button type="button" class="lt-pill-btn active" data-lt-view="elevation" aria-pressed="true">
+                      Elevation
+                    </button>
+                    <button type="button" class="lt-pill-btn" data-lt-view="theater" aria-pressed="false" title="Fan 1:1 SVG cardstock planes apart in live 3D relief">
+                      Paper Theater
+                    </button>
+                  </div>
+
+                  <div class="lt-pill-group" role="group" aria-label="Craftsman X-Ray Lens">
+                    <button type="button" class="lt-pill-btn active" data-lt-lens="normal" aria-pressed="true">
+                      Normal
+                    </button>
+                    <button type="button" class="lt-pill-btn" data-lt-lens="cut_paths" aria-pressed="false" title="Highlight vector cut &amp; pen contours">
+                      Cut X-Ray
+                    </button>
+                    <button type="button" class="lt-pill-btn" data-lt-lens="squint" aria-pressed="false" title="Perceptual luminance Squint Test for adjacent-layer contrast">
+                      Squint L*
+                    </button>
+                  </div>
+                </div>
+
+                <div class="lt-tool-cluster">
+                  <button type="button" id="lt-units-toggle-btn" class="btn btn-ghost btn-xs" title="Cycle 1:1 Joy Xtra cutting-mat ruler units (mm / in / clean)">
+                    Mat: mm
+                  </button>
+                  <button type="button" id="stage-annotate-toggle-btn" class="lt-annotate-btn" aria-pressed="false" title="Drag or click an area on the mockup to pin a localized Nano Banana edit comment">
+                    &#9998; Highlight &amp; Comment
+                  </button>
+                </div>
               </div>
 
-              <!-- Side-by-Side Comparison View (Concept vs Flat Cardstock) -->
-              <div id="stage-compare-wrap" class="stage-compare-grid hidden">
-                <figure class="compare-figure">
-                  <img id="preview-source-img" alt="Concept artwork" />
-                  <figcaption>Concept Artwork</figcaption>
-                </figure>
-                <figure class="compare-figure">
-                  <img id="preview-adapted-img" alt="Flat cardstock translation" />
-                  <figcaption>Flat Cardstock Plan</figcaption>
-                </figure>
+              <!-- Calibrated 1:1 Cricut Joy Xtra Self-Healing Mat Bezel -->
+              <div id="joy-xtra-mat-bezel" class="joy-xtra-mat-bezel" data-illumination="daylight" data-xray-lens="normal" data-mat-units="mm">
+                <div id="mat-ruler-top" class="mat-ruler-top" aria-hidden="true"></div>
+                <div class="mat-workspace-inner">
+                  <div id="mat-ruler-left" class="mat-ruler-left" aria-hidden="true"></div>
+                  <div class="mat-roller-rail mat-roller-rail--left" aria-hidden="true" title="3.175 mm Joy Xtra star-wheel roller keep-out rail"></div>
+                  <div class="mat-roller-rail mat-roller-rail--right" aria-hidden="true" title="3.175 mm Joy Xtra star-wheel roller keep-out rail"></div>
+
+                  <div class="mat-canvas-well">
+                    <div id="region-annotate-hint" class="region-annotate-hint-banner hidden">
+                      Drag (or click) any area on the mockup to highlight &amp; comment for Nano Banana
+                    </div>
+
+                    <!-- Single Image View + Spatial Region Highlighter Overlay -->
+                    <div id="stage-single-wrap" class="stage-media-frame">
+                      <img id="preview-25d-img" alt="Cardstock visual stage mockup" />
+                      <div id="region-annotator-layer" class="region-annotator-layer hidden" aria-label="Mockup Region Highlighter"></div>
+                    </div>
+
+                    <!-- Spatial Region Comment Popover -->
+                    <div id="region-comment-popover" class="region-comment-popover hidden" role="dialog" aria-label="Highlighted Region Comment">
+                      <div class="region-popover-head">
+                        <span id="region-popover-title" class="region-popover-title">Region #1</span>
+                        <span id="region-popover-coords" class="region-popover-coords">[0, 0, 100, 100]</span>
+                      </div>
+                      <input
+                        id="region-popover-input"
+                        type="text"
+                        class="region-popover-input"
+                        maxlength="240"
+                        placeholder="What should change in this highlighted area?"
+                        aria-label="Comment on highlighted region"
+                      />
+                      <div class="region-popover-actions">
+                        <div class="lt-tool-cluster">
+                          <button type="button" id="region-popover-delete-btn" class="btn btn-danger-outline btn-xs">Delete</button>
+                          <button type="button" id="region-popover-close-btn" class="btn btn-ghost btn-xs">Close</button>
+                        </div>
+                        <div class="lt-tool-cluster">
+                          <button type="button" id="region-popover-save-btn" class="btn btn-secondary btn-xs">Save Pin</button>
+                          <button type="button" id="region-popover-apply-btn" class="btn btn-primary btn-xs">Apply with Nano Banana &rarr;</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Side-by-Side Comparison View (Concept vs Flat Cardstock) -->
+                    <div id="stage-compare-wrap" class="stage-compare-grid hidden">
+                      <figure class="compare-figure">
+                        <img id="preview-source-img" alt="Concept artwork" />
+                        <figcaption>Concept Artwork</figcaption>
+                      </figure>
+                      <figure class="compare-figure">
+                        <img id="preview-adapted-img" alt="Flat cardstock translation" />
+                        <figcaption>Flat Cardstock Plan</figcaption>
+                      </figure>
+                    </div>
+
+                    <!-- In-Stage Live Vector Paper-Theater (CSS 3D SVG Planes) -->
+                    <div id="paper-theater-wrap" class="paper-theater-wrap hidden">
+                      <div class="paper-theater-controls">
+                        <label class="paper-theater-slider-pill" for="theater-z-slider">
+                          <span id="theater-z-readout">Z-Fan 56%</span>
+                          <input id="theater-z-slider" type="range" min="0" max="100" step="2" value="56" />
+                        </label>
+                      </div>
+                      <div id="paper-theater-stack" class="paper-theater-stack"></div>
+                    </div>
+                  </div>
+                </div>
+                <div id="mat-telemetry-footer" class="mat-telemetry-footer"></div>
               </div>
 
               <!-- Director Notes / Adaptation Plan Strip (when viewing Adapted Plan) -->
@@ -680,6 +792,12 @@
 
               <!-- Lightweight Artifact Flip Strip (jump to any artifact from conversation) -->
               <div id="artifact-flip-strip" class="artifact-flip-strip" aria-label="Craft Artifacts"></div>
+
+              <!-- Docked Active Paper Swatch Fan (1-click in-situ store-stash swapping) -->
+              <div id="stage-swatch-dock" class="stage-swatch-dock hidden" aria-label="Active Paper Swatch Fan">
+                <div id="swatch-dock-fan" class="swatch-dock-fan"></div>
+                <div id="dock-quick-stash-popover" class="dock-quick-stash-popover hidden"></div>
+              </div>
             </div>
           </div>
 
@@ -724,6 +842,9 @@
                 </div>
               </div>
 
+              <section id="z-rebate-gauge-card" class="workbench-card hidden"></section>
+              <section id="squint-contrast-strip" class="workbench-card hidden"></section>
+
               <section class="workbench-card">
                 <div class="workbench-card-header">
                   <div>
@@ -761,22 +882,31 @@
             </div>
           </div>
 
-          <!-- TAB 4: Foam-Tape Assembly Blueprint -->
+          <!-- TAB 4: Hands-On Bench Assembly Ritual & Foam Blueprint -->
           <div id="preview-panel-blueprint" class="stage-panel hidden" role="tabpanel">
             <div id="empty-blueprint-hint" class="stage-empty-notice">
-              <p><strong>Foam-Tape Assembly Blueprint appears once layers are compiled.</strong></p>
-              <p class="field-hint">Shows every perimeter foam strip (&ge; 3 mm), anti-spin pad, and flat-glued appliqu&eacute; placement map.</p>
+              <p><strong>Bench Assembly Choreographer &amp; Foam Blueprint unlock once layers are compiled.</strong></p>
+              <p class="field-hint">Guides back-to-front stacking with a 1-click Face-Down Foam Flip map, perimeter strips (&ge; 3 mm), and anti-sag pads.</p>
             </div>
+            <div id="bench-mode-header" class="bench-mode-header hidden">
+              <div class="lt-pill-group" role="group" aria-label="Bench Assembly View Mode">
+                <button type="button" class="lt-pill-btn active" data-bench-mode="interactive" aria-pressed="true">
+                  Step-by-Step Bench Ritual
+                </button>
+                <button type="button" class="lt-pill-btn" data-bench-mode="sheet" aria-pressed="false">
+                  Printable Full Blueprint PNG
+                </button>
+              </div>
+              <a id="open-blueprint-full-link" href="#" target="_blank" rel="noopener" class="btn btn-ghost btn-xs hidden">
+                Full Res / Open Blueprint
+              </a>
+            </div>
+            <div id="bench-assembly-player" class="bench-assembly-player hidden"></div>
             <div id="blueprint-stage-wrap" class="visual-artifact-stage hidden">
               <div class="artifact-stage-bar">
                 <div class="artifact-caption-group">
                   <strong>Foam-Tape Assembly Blueprint</strong>
                   <span class="stage-artifact-caption">Perimeter strips (&ge; 3 mm), anti-spin pads &amp; flat-glued appliqu&eacute; map</span>
-                </div>
-                <div class="artifact-stage-controls">
-                  <a id="open-blueprint-full-link" href="#" target="_blank" rel="noopener" class="btn btn-ghost btn-xs hidden">
-                    Full Res / Open Blueprint
-                  </a>
                 </div>
               </div>
               <div id="blueprint-media-wrap" class="stage-media-frame hidden">
@@ -788,6 +918,16 @@
           <!-- TAB 5: Cricut Joy Xtra Export, Design Space Bridge & Swarm Trail -->
           <div id="preview-panel-export" class="stage-panel hidden" role="tabpanel">
             <div class="export-scroll">
+              <section id="cricut-mat-queue-card" class="workbench-card hidden">
+                <div class="workbench-card-header">
+                  <div>
+                    <h3>Color-Sorted Cricut Joy Xtra Mat Queue</h3>
+                    <p class="field-hint">Grouped by cardstock color &amp; finish (matching Design Space mat sorting) and mapped back to Back-to-Front Assembly Steps.</p>
+                  </div>
+                </div>
+                <div id="cricut-mat-queue-grid" class="mat-queue-grid"></div>
+              </section>
+
               <section class="workbench-card">
                 <div class="workbench-card-header">
                   <div>
@@ -906,6 +1046,7 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
+  <script src="workbench_instruments.js?v=20261225a"></script>
   <script src="app.js?v=20261225a"></script>
 </body>
 </html>

@@ -42,28 +42,28 @@ def _render_interactive_html(item_id, layers_js, vb, vw, vh, mfg_info):
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>{item_id} — 3D Cardstock Assembly Explorer</title>
 <style>
-  body {{ margin:0; font-family:system-ui,-apple-system,sans-serif; background:#11141a; color:#e6ecf5; display:flex; height:100vh; overflow:hidden; user-select:none; }}
-  #side {{ width:280px; flex-shrink:0; background:#181c24; padding:14px; overflow-y:auto; border-right:1px solid #2a3140; box-sizing:border-box; }}
-  #stage {{ flex:1; display:flex; align-items:center; justify-content:center; perspective:1100px; cursor:grab; position:relative; overflow:hidden; padding:24px; box-sizing:border-box; touch-action:none; }}
+  body {{ margin:0; font-family:"Plus Jakarta Sans",system-ui,-apple-system,sans-serif; background:#141210; color:#f3ede2; display:flex; height:100vh; overflow:hidden; user-select:none; }}
+  #side {{ width:280px; flex-shrink:0; background:#1c1916; padding:14px; overflow-y:auto; border-right:1px solid #352f28; box-sizing:border-box; }}
+  #stage {{ flex:1; display:flex; align-items:center; justify-content:center; perspective:1100px; cursor:grab; position:relative; overflow:hidden; padding:24px; box-sizing:border-box; touch-action:none; background:radial-gradient(ellipse at 50% 38%, rgba(221,176,86,0.08) 0%, transparent 64%), #141210; }}
   #stage.dragging {{ cursor:grabbing; }}
   #stack {{ position:relative; width:520px; height:{base_h}px; transform-style:preserve-3d; transform-origin:center center; }}
-  .layer-svg {{ position:absolute; inset:0; width:100%; height:100%; filter:drop-shadow(0 4px 6px rgba(0,0,0,0.45)); pointer-events:none; }}
-  .layer-svg.flat-glue {{ filter:drop-shadow(0 1px 1.5px rgba(0,0,0,0.24)); }}
-  .row {{ display:flex; align-items:center; gap:8px; padding:6px 4px; border-bottom:1px solid #242b38; font-size:12px; }}
-  .chip {{ width:16px; height:16px; border-radius:3px; border:1px solid #555; flex-shrink:0; }}
-  .badge {{ font-size:10px; padding:2px 5px; border-radius:3px; background:#263244; color:#8fd3f4; margin-left:auto; }}
-  .badge.flat {{ background:#2f2b24; color:#e6c98c; }}
-  input[type=range] {{ width:100%; }}
-  h2 {{ margin:0 0 8px; font-size:16px; color:#8ce1b4; }}
-  .meta {{ font-size:12px; color:#9aa6ba; margin-bottom:12px; }}
-  .toolbar {{ position:absolute; top:14px; right:14px; z-index:20; display:flex; align-items:center; gap:4px; padding:5px 7px; border-radius:10px; background:rgba(24,28,36,0.92); border:1px solid #30394b; box-shadow:0 6px 20px rgba(0,0,0,0.38); backdrop-filter:blur(6px); }}
-  .tb-btn {{ appearance:none; border:1px solid #364156; background:#212836; color:#e6ecf5; border-radius:6px; height:28px; min-width:28px; padding:0 8px; font-size:14px; font-weight:700; line-height:1; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; transition:background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease; }}
-  .tb-btn:hover:not(:disabled) {{ background:#2d374a; border-color:#8ce1b4; color:#ffffff; }}
+  .layer-svg {{ position:absolute; inset:0; width:100%; height:100%; filter:drop-shadow(0 5px 9px rgba(0,0,0,0.52)); pointer-events:none; }}
+  .layer-svg.flat-glue {{ filter:drop-shadow(0 1px 2px rgba(0,0,0,0.28)); }}
+  .row {{ display:flex; align-items:center; gap:8px; padding:7px 4px; border-bottom:1px solid #2c2721; font-size:12px; }}
+  .chip {{ width:16px; height:16px; border-radius:4px; border:1px solid rgba(243,237,226,0.26); flex-shrink:0; }}
+  .badge {{ font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px; background:#193429; color:#5ec299; margin-left:auto; }}
+  .badge.flat {{ background:#352a16; color:#f0cb7d; }}
+  input[type=range] {{ width:100%; accent-color:#48ad85; }}
+  h2 {{ margin:0 0 6px; font-family:"Iowan Old Style","Palatino Linotype",Georgia,serif; font-size:16px; color:#f3ede2; }}
+  .meta {{ font-size:11.5px; color:#b8ac9a; margin-bottom:12px; }}
+  .toolbar {{ position:absolute; top:14px; right:14px; z-index:20; display:flex; align-items:center; gap:4px; padding:5px 8px; border-radius:10px; background:rgba(28,25,22,0.92); border:1px solid #3f382f; box-shadow:0 8px 24px rgba(0,0,0,0.44); backdrop-filter:blur(6px); }}
+  .tb-btn {{ appearance:none; border:1px solid #484035; background:#26221e; color:#f3ede2; border-radius:6px; height:28px; min-width:28px; padding:0 8px; font-size:14px; font-weight:700; line-height:1; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; transition:background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease; }}
+  .tb-btn:hover:not(:disabled) {{ background:#332d27; border-color:#48ad85; color:#ffffff; }}
   .tb-btn:active:not(:disabled) {{ transform:translateY(1px); }}
   .tb-btn:disabled {{ opacity:0.4; cursor:not-allowed; }}
   .tb-reset {{ font-size:11px; font-weight:600; padding:0 10px; margin-left:4px; }}
-  .zoom-readout {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; font-weight:700; color:#8ce1b4; min-width:44px; text-align:center; padding:0 2px; }}
-  .stage-hint {{ position:absolute; left:14px; bottom:12px; z-index:10; font-size:11px; color:#8a96aa; background:rgba(17,20,26,0.72); padding:4px 9px; border-radius:999px; border:1px solid #262e3d; pointer-events:none; }}
+  .zoom-readout {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; font-weight:700; color:#5ec299; min-width:44px; text-align:center; padding:0 2px; }}
+  .stage-hint {{ position:absolute; left:14px; bottom:12px; z-index:10; font-size:11px; color:#b8ac9a; background:rgba(20,18,16,0.82); padding:4px 10px; border-radius:999px; border:1px solid #352f28; pointer-events:none; }}
 </style></head><body>
 <div id="side">
   <h2>{item_id}</h2>

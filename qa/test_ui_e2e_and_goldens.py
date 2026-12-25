@@ -260,16 +260,22 @@ def _create_deterministic_mock_app() -> Tuple[FastAPI, Dict[str, Any]]:
         "resume_calls": [],
         "cricut_send_calls": [],
         "stage_calls": [],
+        "annotation_calls": [],
+        "recolor_calls": [],
     }
 
     png_source = _make_stub_png((27, 42, 74), (246, 241, 227), (200, 35, 44), "source")
     png_adapted = _make_stub_png((27, 67, 44), (212, 150, 42), (246, 241, 227), "adapted")
     png_25d = _make_stub_png((32, 26, 22), (200, 35, 44), (27, 67, 44), "preview_25d")
     png_bp = _make_stub_png((245, 240, 230), (30, 77, 59), (179, 131, 43), "blueprint")
+    png_callout = _make_stub_png((20, 30, 54), (255, 45, 85), (255, 214, 10), "callout")
     svg_stub = (
         '<svg xmlns="http://www.w3.org/2000/svg" width="127.00mm" height="177.80mm" viewBox="0 0 360 504">'
         '<g id="L00_Base"><path fill="#1B2A4A" d="M 0 0 L 360 0 L 360 504 L 0 504 Z"/></g>'
-        '<g id="L01_Tree"><path fill="#1B432C" d="M 40 40 L 320 40 L 320 464 L 40 464 Z"/></g></svg>'
+        '<g id="L01_Garland"><path fill="#1B432C" d="M 28 54 L 332 54 L 332 470 L 28 470 Z M 90 120 L 270 120 L 270 420 L 90 420 Z" fill-rule="evenodd"/></g>'
+        '<g id="L02_Stockings"><path fill="#C8232C" d="M 105 240 L 165 240 L 165 360 L 105 360 Z M 205 240 L 265 240 L 265 360 L 205 360 Z"/></g>'
+        '<g id="L03_Frame"><path fill="#F6F1E3" d="M 0 0 L 360 0 L 360 504 L 0 504 Z M 46 86 L 314 86 L 314 452 L 46 452 Z" fill-rule="evenodd"/></g>'
+        "</svg>"
     ).encode("utf-8")
 
     passing_proj: Dict[str, Any] = {
@@ -485,7 +491,50 @@ def _create_deterministic_mock_app() -> Tuple[FastAPI, Dict[str, Any]]:
             body.get("sample_id"),
             dirty_controls=body.get("dirty_controls"),
             revealed_controls=body.get("revealed_controls"),
+            region_annotations=body.get("region_annotations"),
         )
+
+    @app.post("/api/projects/{pid}/annotations")
+    async def save_annotations(pid: str, request: Request) -> Any:
+        body = await request.json()
+        pins = prod_app.normalize_region_annotations(body.get("region_annotations"))
+        state_box["annotation_calls"].append({"project_id": pid, "region_annotations": pins})
+        p = projects_db.get(pid)
+        if not p:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        files = dict(p.get("files") or {})
+        if pins:
+            files["region_callout"] = f"/api/projects/{pid}/files/region_callout.png"
+        else:
+            files.pop("region_callout", None)
+        p = {**p, "region_annotations": pins, "files": files}
+        projects_db[pid] = p
+        return {
+            "project_id": pid,
+            "region_annotations": pins,
+            "region_callout_url": files.get("region_callout"),
+            "project": p,
+        }
+
+    @app.post("/api/projects/{pid}/recolor-layers/stream")
+    async def recolor_stream(pid: str, request: Request) -> StreamingResponse:
+        body = await request.json()
+        state_box["recolor_calls"].append({"project_id": pid, **body})
+        p = projects_db.get(pid)
+        if p:
+            ov = body.get("layer_color_overrides") or {}
+            next_sw = []
+            for sw in p.get("swatches") or []:
+                lidx_str = str(sw.get("layer_idx"))
+                if lidx_str in ov and ov[lidx_str]:
+                    hx = str(ov[lidx_str]).upper()
+                    next_sw.append({**sw, "swatch_hex": hx, "swatch_name": prod_app.swatch_name_for_hex(hx) or hx})
+                else:
+                    next_sw.append(sw)
+            p = {**p, "version": int(p.get("version", 1)) + 1, "swatches": next_sw}
+            projects_db[pid] = p
+        ev = json.dumps({"type": "complete", "bundle": p})
+        return StreamingResponse(iter([f"data: {ev}\n\n"]), media_type="text/event-stream")
 
     @app.post("/api/projects/stage/stream")
     async def stage_stream(request: Request) -> StreamingResponse:
@@ -552,6 +601,8 @@ def _create_deterministic_mock_app() -> Tuple[FastAPI, Dict[str, Any]]:
             return Response(content=png_25d, media_type="image/png")
         if fname == "assembly_blueprint.png":
             return Response(content=png_bp, media_type="image/png")
+        if fname == "region_callout.png":
+            return Response(content=png_callout, media_type="image/png")
         if fname == "3d_explorer.html":
             return Response(content=_make_stub_3d_html(pid), media_type="text/html")
         if fname == "cricut_joy_xtra.svg":
@@ -756,13 +807,23 @@ def run_suite(update_goldens: bool = False) -> int:
             assert cdp.eval_js("return document.documentElement.dataset.theme === 'light';")
             _assert_or_update_golden("02_minimal_entry_1440_light.png", cdp.screenshot_png(), update_goldens)
 
-            # 1024x768 Dark mode
+            # 1024x768 Dark & Light mode
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
             cdp.set_viewport(1024, 768)
             cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
             assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            assert cdp.eval_js("return document.querySelectorAll('#welcome-tactile-tokens .tactile-spec-token').length >= 5;")
+            assert cdp.eval_js("return document.querySelectorAll('.idea-card .idea-swatch-fan').length === 4;")
             _assert_or_update_golden("03_minimal_entry_1024_dark.png", cdp.screenshot_png(), update_goldens)
-            print("[PASS] Journey 1: Minimal Blank-Canvas Entry (1440 Dark, 1440 Light, 1024 Dark)")
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("03b_minimal_entry_1024_light.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            print("[PASS] Journey 1: Minimal Drafting-Desk Entry & Tactile Spec Tokens (1440 & 1024 Dark + Light)")
 
             # ---------------------------------------------------------------
             # Journey 2: Open-Ended Prompt -> Clarify -> Progressive Control Emergence
@@ -1014,6 +1075,163 @@ def run_suite(update_goldens: bool = False) -> int:
             _assert_or_update_golden("11_limited_palette_finishes_1440_light.png", cdp.screenshot_png(), update_goldens)
             print("[PASS] Journey 7: Limited Palette & Paper Finish Indicators (Dark & Light)")
 
+            # ---------------------------------------------------------------
+            # Journey 8: Spatial Region Highlight & Nano Banana Visual Callout Flow (Dark & Light)
+            # ---------------------------------------------------------------
+            cdp.set_viewport(1440, 900)
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            cdp.eval_js("""
+                const inp = document.getElementById('chat-input');
+                inp.value = 'A cozy arched winter fireplace shadow box with stockings, pine garland, and warm hearth glow';
+                document.getElementById('chat-send-btn').click();
+            """)
+            cdp.wait_for("!document.getElementById('stage-pane').classList.contains('hidden') && Boolean(document.getElementById('preview-25d-img')?.complete)")
+
+            # Toggle Highlight & Comment, pin Upper-Center region [160, 260, 440, 740], and capture Dark & Light goldens
+            j8_pin = cdp.eval_js("""
+                document.getElementById('stage-annotate-toggle-btn').click();
+                const layer = document.getElementById('region-annotator-layer');
+                const r = layer.getBoundingClientRect();
+                const x0 = r.left + r.width * 0.26;
+                const y0 = r.top + r.height * 0.16;
+                const x1 = r.left + r.width * 0.74;
+                const y1 = r.top + r.height * 0.44;
+                layer.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x0, clientY: y0, button: 0 }));
+                window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x1, clientY: y1 }));
+                window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x1, clientY: y1, button: 0 }));
+                const popIn = document.getElementById('region-popover-input');
+                popIn.value = 'Replace top wreath with a glowing golden crescent moon';
+                return {
+                  annotating: document.getElementById('stage-annotate-toggle-btn').classList.contains('active'),
+                  pinCount: document.querySelectorAll('#region-annotator-layer .region-box-pin').length,
+                  popoverVisible: !document.getElementById('region-comment-popover').classList.contains('hidden'),
+                  title: document.getElementById('region-popover-title').textContent,
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert j8_pin["annotating"] and j8_pin["pinCount"] == 1 and j8_pin["popoverVisible"], f"Journey 8 pin failed: {j8_pin}"
+            assert "Region #1" in j8_pin["title"] and "Upper-Center" in j8_pin["title"] and not j8_pin["overflow"]
+            _assert_or_update_golden("12_region_highlight_comment_1440_dark.png", cdp.screenshot_png(), update_goldens)
+
+            # Switch to Light mode while region callout & popover are active
+            cdp.eval_js("document.getElementById('theme-toggle-btn').click();")
+            cdp.wait_for("document.documentElement.dataset.theme === 'light'")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("13_region_highlight_comment_1440_light.png", cdp.screenshot_png(), update_goldens)
+
+            # Save pin -> verify composer pin chip & backend /annotations persistence, then click Apply with Nano Banana ->
+            prev_stage_calls = len(mock_state["stage_calls"])
+            cdp.eval_js("document.getElementById('region-popover-save-btn').click();")
+            cdp.wait_for("document.querySelectorAll('#composer-region-pins .region-pin-chip').length === 1")
+            assert len(mock_state["annotation_calls"]) >= 1, "Expected POST /api/projects/{id}/annotations"
+            cdp.eval_js("""
+                document.querySelector('#region-annotator-layer .region-box-pin').click();
+                document.getElementById('region-popover-apply-btn').click();
+            """)
+            cdp.wait_for("document.getElementById('composer-region-pins').classList.contains('hidden')")
+            assert len(mock_state["stage_calls"]) > prev_stage_calls
+            last_stage_call = mock_state["stage_calls"][-1]
+            assert isinstance(last_stage_call.get("region_annotations"), list) and len(last_stage_call["region_annotations"]) == 1, (
+                f"Expected region_annotations forwarded to Nano Banana stage stream, got: {last_stage_call}"
+            )
+            print("[PASS] Journey 8: Spatial Region Highlight & Nano Banana Visual Callout Flow (Dark & Light)")
+
+            # ---------------------------------------------------------------
+            # Journey 9: Optical 2700K Light-Table & CSS-3D SVG Paper-Theater + 1024x768 (Dark & Light)
+            # ---------------------------------------------------------------
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
+            cdp.set_viewport(1440, 900)
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            cdp.eval_js("document.getElementById('toggle-projects-btn').click();")
+            cdp.wait_for("document.querySelectorAll('#saved-projects-list .project-card').length >= 2")
+            cdp.eval_js("document.querySelectorAll('#saved-projects-list .project-card')[0].click();")
+            cdp.wait_for("document.getElementById('qa-certified-pill')?.textContent?.includes('PASS')")
+
+            cdp.eval_js("""
+                document.querySelector('[data-lt-illum="warm_2700k"]').click();
+                document.querySelector('[data-lt-view="theater"]').click();
+            """)
+            cdp.wait_for("document.querySelectorAll('#paper-theater-stack svg.paper-theater-plane').length === 4")
+            j9_info = cdp.eval_js("""
+                return {
+                  illum: document.getElementById('joy-xtra-mat-bezel').dataset.illumination,
+                  planes: document.querySelectorAll('#paper-theater-stack svg.paper-theater-plane').length,
+                  dockTabs: document.querySelectorAll('#swatch-dock-fan .dock-paper-tab').length,
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert j9_info["illum"] == "warm_2700k" and j9_info["planes"] == 4 and j9_info["dockTabs"] == 4 and not j9_info["overflow"], j9_info
+            _assert_or_update_golden("14_paper_theater_2700k_1440_dark.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("document.getElementById('theme-toggle-btn').click();")
+            cdp.wait_for("document.documentElement.dataset.theme === 'light'")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("15_paper_theater_2700k_1440_light.png", cdp.screenshot_png(), update_goldens)
+
+            # Verify 1024x768 Light & Dark on active Paper-Theater Light-Table
+            cdp.set_viewport(1024, 768)
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("16_paper_theater_2700k_1024_light.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); document.documentElement.dataset.theme = 'dark';")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("17_paper_theater_2700k_1024_dark.png", cdp.screenshot_png(), update_goldens)
+            print("[PASS] Journey 9: Optical 2700K Light-Table & CSS-3D SVG Paper-Theater (1440 & 1024 Dark + Light)")
+
+            # ---------------------------------------------------------------
+            # Journey 10: Bench Assembly Choreographer + Face-Down Foam Flip + Z-Rebate/Squint/Mat Queue
+            # ---------------------------------------------------------------
+            cdp.set_viewport(1440, 900)
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"bom\"]').click();")
+            j10_bom = cdp.eval_js("""
+                return {
+                  zRebateVisible: !document.getElementById('z-rebate-gauge-card').classList.contains('hidden'),
+                  zRebateText: document.getElementById('z-rebate-gauge-card').textContent,
+                  squintVisible: !document.getElementById('squint-contrast-strip').classList.contains('hidden'),
+                  squintPairs: document.querySelectorAll('#squint-contrast-strip .squint-pair-chip').length,
+                };
+            """)
+            assert j10_bom["zRebateVisible"] and "SANNAHED" in j10_bom["zRebateText"] and j10_bom["squintVisible"] and j10_bom["squintPairs"] == 3, j10_bom
+
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
+            assert cdp.eval_js("return !document.getElementById('cricut-mat-queue-card').classList.contains('hidden') && document.querySelectorAll('#cricut-mat-queue-grid .mat-queue-item').length === 4;")
+
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"blueprint\"]').click();")
+            cdp.wait_for("!document.getElementById('bench-assembly-player').classList.contains('hidden')")
+            cdp.eval_js("""
+                document.getElementById('bench-next-btn').click();
+                document.getElementById('bench-flip-toggle-btn').click();
+            """)
+            j10_bench = cdp.eval_js("""
+                return {
+                  stepText: document.querySelector('.bench-step-kicker')?.textContent || '',
+                  mirrored: document.getElementById('bench-sheet-canvas')?.classList.contains('mirrored'),
+                  bannerText: document.getElementById('bench-flip-banner')?.textContent || '',
+                  hasFoamRim: Boolean(document.querySelector('.bench-foam-rim-overlay')),
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert "Step 2 of 4" in j10_bench["stepText"] and j10_bench["mirrored"] and "MIRRORED" in j10_bench["bannerText"] and j10_bench["hasFoamRim"] and not j10_bench["overflow"], j10_bench
+            _assert_or_update_golden("18_bench_assembly_flipped_1440_dark.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); document.documentElement.dataset.theme = 'light';")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("19_bench_assembly_flipped_1440_light.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.set_viewport(1024, 768)
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("20_bench_assembly_flipped_1024_light.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); document.documentElement.dataset.theme = 'dark';")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("21_bench_assembly_flipped_1024_dark.png", cdp.screenshot_png(), update_goldens)
+
+            # Verify toggling to Printable Full Blueprint PNG still works cleanly
+            cdp.eval_js("document.querySelector('[data-bench-mode=\"sheet\"]').click();")
+            assert cdp.eval_js("return !document.getElementById('blueprint-stage-wrap').classList.contains('hidden');")
+            print("[PASS] Journey 10: Bench Assembly Choreographer + Face-Down Foam Flip + Z-Rebate/Squint/Mat Queue (1440 & 1024 Dark + Light)")
+
             _collect_errors()
             assert not unexpected_errors, f"Unexpected browser console/network errors: {unexpected_errors}"
         finally:
@@ -1026,7 +1244,7 @@ def run_suite(update_goldens: bool = False) -> int:
             server.should_exit = True
             srv_thread.join(timeout=5)
 
-    print(f"UI E2E & GOLDENS SUITE PASS (7/7 journeys) in {time.perf_counter() - t0:.2f}s.")
+    print(f"UI E2E & GOLDENS SUITE PASS (10/10 journeys) in {time.perf_counter() - t0:.2f}s.")
     return 0
 
 

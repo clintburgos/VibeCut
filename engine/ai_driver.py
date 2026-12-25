@@ -6,12 +6,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple, Union, runtime_checkable
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from contracts import (
     CraftSpec,
     DEFAULT_ZONE_FOAM_MM,
     VALID_STYLE_PROFILES,
+    format_region_annotations_prompt,
+    normalize_region_annotations,
     resolve_env_gemini_api_key,
     validate_and_normalize_spec,
 )
@@ -279,6 +281,80 @@ AI_SCHEMAS: Dict[str, Dict[str, Any]] = {
 # Single-Source Prompt Builders
 # ---------------------------------------------------------------------------
 
+def render_region_callout_image(
+    base_rgb: np.ndarray,
+    region_annotations: Sequence[Dict[str, Any]],
+) -> np.ndarray:
+    """Render a crisp visual-prompting callout overlay image (`region_callout.png`) for Nano Banana / Gemini Image."""
+    arr = np.ascontiguousarray(base_rgb[:, :, :3], dtype=np.uint8)
+    pins = normalize_region_annotations(region_annotations)
+    if not pins:
+        return arr.copy()
+
+    h, w = arr.shape[:2]
+    # Dim unhighlighted background slightly (76%) while keeping highlighted windows at 100% full brightness
+    dimmed = np.clip((arr.astype(np.float32) * 0.76), 0, 255).astype(np.uint8)
+    focus_mask = np.zeros((h, w), dtype=bool)
+    pixel_boxes: List[Tuple[int, int, int, int, Dict[str, Any]]] = []
+    for p in pins:
+        y0_n, x0_n, y1_n, x1_n = p["bbox_1000"]
+        x0 = max(0, min(w - 2, int(round(x0_n * w / 1000.0))))
+        y0 = max(0, min(h - 2, int(round(y0_n * h / 1000.0))))
+        x1 = max(x0 + 2, min(w, int(round(x1_n * w / 1000.0))))
+        y1 = max(y0 + 2, min(h, int(round(y1_n * h / 1000.0))))
+        focus_mask[y0:y1, x0:x1] = True
+        pixel_boxes.append((x0, y0, x1 - 1, y1 - 1, p))
+
+    comp = np.where(focus_mask[:, :, None], arr, dimmed)
+    im = Image.fromarray(comp, mode="RGB")
+    draw = ImageDraw.Draw(im)
+    stroke_w = max(2, int(round(min(w, h) * 0.006)))
+    for x0, y0, x1, y1, p in pixel_boxes:
+        draw.rectangle([x0, y0, x1, y1], outline=(255, 45, 85), width=stroke_w + 2)
+        draw.rectangle(
+            [min(x1, x0 + stroke_w), min(y1, y0 + stroke_w), max(x0, x1 - stroke_w), max(y0, y1 - stroke_w)],
+            outline=(255, 214, 10),
+            width=max(1, stroke_w // 2),
+        )
+        tag = f"#{p['id']}"
+        tag_w = max(22, 10 + 8 * len(tag))
+        tag_h = 20
+        ty0 = y0 - tag_h if y0 >= tag_h + 2 else y0 + 2
+        tx0 = x0
+        draw.rectangle([tx0, ty0, min(w - 1, tx0 + tag_w), min(h - 1, ty0 + tag_h)], fill=(255, 45, 85), outline=(255, 214, 10), width=1)
+        draw.text((tx0 + 5, ty0 + 4), tag, fill=(255, 255, 255))
+    return np.asarray(im, dtype=np.uint8)
+
+
+def build_nano_banana_region_edit_prompt(
+    spec: CraftSpec,
+    region_annotations: Sequence[Dict[str, Any]],
+    *,
+    extra_notes: str = "",
+    style_clause: str = "",
+) -> str:
+    """Build a dual-image visual-prompting edit prompt for Nano Banana (`gemini-nano-banana-3` / `image-generator`)."""
+    reg_block = format_region_annotations_prompt(region_annotations)
+    extra = (extra_notes or "").strip()
+    parts = [
+        "Edit this flat-vector matte gouache paper-craft concept illustration using BOTH reference images:",
+        "- Image 1 is the clean original illustration.",
+        "- Image 2 is the visual region-callout guide highlighting exact numbered target area(s) (#1, #2, ...) to modify.",
+    ]
+    if reg_block:
+        parts.append(reg_block)
+    if extra:
+        parts.append(f"Additional maker direction: {extra}")
+    if style_clause:
+        parts.append(f"Cardstock style invariants: {style_clause}")
+    else:
+        parts.append(
+            f"Keep flat unshaded matte cardstock shapes suitable for {spec.mode.replace('_', ' ')} cutting; "
+            "preserve all unhighlighted areas of Image 1 and render ZERO red/yellow annotation boxes or numbers."
+        )
+    return "\n\n".join(parts)
+
+
 def build_director_prompt(
     spec: CraftSpec,
     *,
@@ -523,6 +599,8 @@ class GeminiApiDriver:
             style_profile=getattr(sp, "style_profile", "classic"),
             api_key=eff_key,
             iterative_notes=iterative_notes or sp.adaptation_notes,
+            region_callout_rgb=kwargs.get("region_callout_rgb"),
+            region_annotations=kwargs.get("region_annotations"),
         )
         return np.ascontiguousarray(adapted_rgb[:, :, :3], dtype=np.uint8)
 

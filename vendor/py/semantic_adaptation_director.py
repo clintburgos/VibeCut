@@ -26,6 +26,7 @@ from contracts import (
     VALID_STYLE_PROFILES,
     VALID_SUB_STACK_BONDINGS,
     UpstreamProviderError,
+    format_region_annotations_prompt,
 )
 from .cardstock_r13_core import rgb_to_true_lab
 from .cardstock_swatches_v2 import CARDSTOCK_72
@@ -3547,6 +3548,8 @@ def realize_adapted_artwork(
     style_profile: Optional[str] = None,
     api_key: Optional[str] = None,
     iterative_notes: str = "",
+    region_callout_rgb: Optional[np.ndarray] = None,
+    region_annotations: Optional[Sequence[Dict[str, Any]]] = None,
     timeout: float = 60.0,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
     """Render a flat, matte, swatch-locked artwork via Gemini Image (or deterministic fallback)."""
@@ -3580,6 +3583,14 @@ def realize_adapted_artwork(
         include_hanging_eyelet=include_hanging_eyelet,
         style_profile=eff_style,
     )
+    if region_annotations:
+        reg_clause = format_region_annotations_prompt(region_annotations)
+        if reg_clause:
+            prompt_text = (
+                f"{prompt_text}\n\n"
+                "VISUAL REGION CALLOUT GUIDE: The second reference image highlights numbered target region(s) (#1..#N). "
+                f"{reg_clause}"
+            )
 
     parts: List[Dict[str, Any]] = [{"text": prompt_text}]
     if img_rgb is not None and img_rgb.ndim == 3 and img_rgb.shape[2] >= 3:
@@ -3587,6 +3598,13 @@ def realize_adapted_artwork(
             "inlineData": {
                 "mimeType": "image/jpeg",
                 "data": _encode_rgb_jpeg_b64(img_rgb[:, :, :3]),
+            }
+        })
+    if region_callout_rgb is not None and region_callout_rgb.ndim == 3 and region_callout_rgb.shape[2] >= 3:
+        parts.append({
+            "inlineData": {
+                "mimeType": "image/jpeg",
+                "data": _encode_rgb_jpeg_b64(region_callout_rgb[:, :, :3]),
             }
         })
 
