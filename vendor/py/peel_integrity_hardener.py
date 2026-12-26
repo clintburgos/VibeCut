@@ -2410,7 +2410,7 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
         """Gently widen ONLY genuinely sub-target thin spoked/snowflake arms without melting crisp arms into hexagon lumps."""
         p_u8 = (piece_b > 0).astype(np.uint8)
         orig_sol = _comp_solidity(p_u8)
-        max_sol = min(0.64, max(orig_sol + 0.14, 0.50)) if orig_sol <= 0.65 else (orig_sol + 0.08)
+        max_sol = min(0.68, max(orig_sol + 0.15, 0.54)) if orig_sol <= 0.65 else (orig_sol + 0.08)
         r_tgt_px = 0.50 * float(target_min_w_mm) * max(float(ppm), 1e-6)
         for _ in range(int(max_iters)):
             dt = cv2.distanceTransform(np.pad(p_u8, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
@@ -2432,25 +2432,24 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
         if float(target_min_w_mm) >= 1.25:
             dt_hub = cv2.distanceTransform(np.pad(p_u8, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
             cur_max_w = 2.0 * float(dt_hub.max()) / max(float(ppm), 1e-6)
-            hub_tgt_r = 0.50 * 1.94 * max(float(ppm), 1e-6)
-            for _ in range(2):
-                if cur_max_w >= 1.92:
-                    break
-                hub_px = (p_u8 > 0) & (dt_hub >= max(0.55 * float(dt_hub.max()), 0.5))
-                if not hub_px.any():
-                    break
-                cand_h_add = (cv2.dilate(hub_px.astype(np.uint8), k_3x3) > 0) & (p_u8 == 0) & allowed_env
-                if excl_other is not None:
-                    cand_h_add &= ~excl_other
-                if not cand_h_add.any():
-                    break
-                cand_h = p_u8.copy()
-                cand_h[cand_h_add] = 1
-                if _comp_solidity(cand_h) > max_sol:
-                    break
-                p_u8 = cand_h
-                dt_hub = cv2.distanceTransform(np.pad(p_u8, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
-                cur_max_w = 2.0 * float(dt_hub.max()) / max(float(ppm), 1e-6)
+            if cur_max_w < 1.92 and dt_hub.max() > 0.5:
+                max_hub_sol = min(0.68, max(orig_sol + 0.14, 0.54)) if orig_sol <= 0.65 else (orig_sol + 0.08)
+                core = (p_u8 > 0) & (dt_hub >= 0.85 * float(dt_hub.max()))
+                if core.any():
+                    d_core = cv2.distanceTransform((~core).astype(np.uint8), cv2.DIST_L2, 5)
+                    hub_tgt_r = 0.50 * 1.94 * max(float(ppm), 1e-6)
+                    for scale_r in (1.0, 0.96, 0.92):
+                        cand_h_add = (d_core <= (hub_tgt_r * scale_r)) & (p_u8 == 0) & allowed_env
+                        if excl_other is not None:
+                            cand_h_add &= ~excl_other
+                        if not cand_h_add.any():
+                            continue
+                        cand_h = p_u8.copy()
+                        cand_h[cand_h_add] = 1
+                        if _comp_solidity(cand_h) > max_hub_sol:
+                            continue
+                        p_u8 = cand_h
+                        break
         return p_u8 > 0
 
     def _has_fragile_pinch_lt_mm(m_bin, thresh_mm=1.26):
@@ -2516,12 +2515,29 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
             add_p = (cv2.dilate(pinch_seed, k_3x3) > 0) & (p_u8 == 0) & allowed_env & (~prot_holes_p)
             if excl_other is not None:
                 add_p &= ~excl_other
+            if not add_p.any() and eff_style == "contour_relief" and nh_ph > 2:
+                # Allow thickening a pinched contour bridge even near >=2.0 mm^2 holes while still protecting >=4.5 mm^2 openings
+                prot_holes_rel = np.zeros_like(p_u8, dtype=bool)
+                min_prot_rel_px = 4.5 * (max(float(ppm), 1e-6) ** 2)
+                for hpi in range(1, nh_ph):
+                    if (
+                        st_ph[hpi, cv2.CC_STAT_LEFT] == 0
+                        or st_ph[hpi, cv2.CC_STAT_TOP] == 0
+                        or (st_ph[hpi, cv2.CC_STAT_LEFT] + st_ph[hpi, cv2.CC_STAT_WIDTH]) >= W
+                        or (st_ph[hpi, cv2.CC_STAT_TOP] + st_ph[hpi, cv2.CC_STAT_HEIGHT]) >= H
+                    ):
+                        continue
+                    if float(st_ph[hpi, cv2.CC_STAT_AREA]) >= min_prot_rel_px:
+                        prot_holes_rel |= (lab_ph == hpi)
+                add_p = (cv2.dilate(pinch_seed, k_3x3) > 0) & (p_u8 == 0) & allowed_env & (~prot_holes_rel)
+                if excl_other is not None:
+                    add_p &= ~excl_other
             if not add_p.any():
                 break
             cand_p = p_u8.copy()
             cand_p[add_p] = 1
             # Reject additions that collapse exterior concavity of compact spoked stars/snowflakes into a solid polygon
-            if orig_sol <= 0.68 and (float(piece_b.sum()) / max(float(ppm) * float(ppm), 1e-6)) <= 350.0 and _comp_solidity(cand_p) > orig_sol + 0.09:
+            if orig_sol <= 0.68 and (float(piece_b.sum()) / max(float(ppm) * float(ppm), 1e-6)) <= 350.0 and _comp_solidity(cand_p) > min(0.69, orig_sol + 0.15):
                 break
             p_u8 = cand_p
         return p_u8 > 0
@@ -2624,7 +2640,7 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                 # WITHOUT running MORPH_CLOSE across exterior V-valleys or erasing delicate arms under MORPH_OPEN!
                 if (is_spoked_motif or (in_hero_c and orig_sol_c <= 0.72 and n_cm_holes_pre == 0)) and max_w_c >= 0.72:
                     excl_o = (cv2.dilate(clean_mp.astype(np.uint8), k_3x3) > 0) if clean_mp.any() else None
-                    spoked_tgt_mm = min(1.32, max(1.22, float(cur_layer_min_neck_mm)))
+                    spoked_tgt_mm = min(1.35, max(1.26, float(cur_layer_min_neck_mm)))
                     spoked_h = _thicken_spoked_arms_safely(
                         cm > 0, base_sheet, excl_other=excl_o, target_min_w_mm=spoked_tgt_mm, max_iters=2
                     )
@@ -3363,13 +3379,13 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                 continue
             is_glitter_k = k in glitter_new_set
             min_erosion_mm = (
-                max(float(GLITTER_MIN_PEEL_NECK_MM), float(min_neck_mm))
+                max(float(GLITTER_MIN_PEEL_NECK_MM) + 0.14, float(min_neck_mm))
                 if is_glitter_k
-                else (1.06 if eff_style == "contour_relief" else 1.08)
+                else (max(float(CONTOUR_MATTE_MIN_PEEL_NECK_MM) + 0.14, float(min_neck_mm)) if eff_style == "contour_relief" else 1.08)
             )
             cur_layer_min_neck_mm = min_erosion_mm
             r_ver = 0.50 * min_erosion_mm * max(float(ppm), 1e-6)
-            er_ver_thr = max(1.5, r_ver) if (eff_style == "contour_relief" and not is_glitter_k) else max(1.5, r_ver + 0.5)
+            er_ver_thr = max(1.5, r_ver + 0.5)
 
             def _fractures_at_ver(comp_u8):
                 dt_v = cv2.distanceTransform(
@@ -3380,6 +3396,17 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                 sig_ev = sum(1 for lb in range(1, n_ev) if int(st_ev[lb, cv2.CC_STAT_AREA]) >= min_ver_lobe_px)
                 if sig_ev > 1:
                     return True
+                if eff_style == "contour_relief":
+                    if n_ev > 2 or sig_ev == 0:
+                        return True
+                    ring_t_v, *_ = _find_bg_void_merges(comp_u8, er_v, ppm, pad=2)
+                    if ring_t_v > 0:
+                        return True
+                    er_f_thr = max(1.0, 0.75 * r_ver + 0.5)
+                    er_fv = (dt_v >= er_f_thr).astype(np.uint8)
+                    n_efv, _, st_efv, _ = cv2.connectedComponentsWithStats(er_fv, connectivity=8)
+                    if sum(1 for lb in range(1, n_efv) if int(st_efv[lb, cv2.CC_STAT_AREA]) >= min_ver_lobe_px) > 1:
+                        return True
                 if _probe_open_or_pinch(comp_u8, "audit_1mm", target_neck_mm=min_erosion_mm)[1] > 2:
                     return True
                 return False
@@ -3461,6 +3488,34 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                         work_u = _thicken_local_hero_pinches(
                             work_u > 0, safe_env, max_iters=6, target_neck_mm=max(1.26, min_erosion_mm + 0.12)
                         ).astype(np.uint8)
+                    if _fractures_at_ver(work_u) and sol_v <= 0.68 and area_cm <= 150.0:
+                        # Radial spoke bridge on thin-armed spoked stars/snowflakes: connect severed arm cores cleanly
+                        # to the central hub on cm_u before trimming so all star points survive mat-peel verification!
+                        base_sp = cm_u if cm_u.any() else work_u
+                        dt_sp = cv2.distanceTransform(
+                            np.pad(base_sp, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5
+                        )[1:-1, 1:-1]
+                        er_sp_thr = max(1.5, min(er_ver_thr, 0.50 * min_erosion_mm * max(float(ppm), 1e-6)))
+                        er_sp = (dt_sp >= er_sp_thr).astype(np.uint8)
+                        n_sp, _, st_sp, cent_sp = cv2.connectedComponentsWithStats(er_sp, connectivity=8)
+                        if n_sp >= 3:
+                            best_sp = 1 + int(np.argmax([int(st_sp[lb, cv2.CC_STAT_AREA]) for lb in range(1, n_sp)]))
+                            cx0_s = int(round(float(cent_sp[best_sp][0])))
+                            cy0_s = int(round(float(cent_sp[best_sp][1])))
+                            thick_sp = max(7, int(math.ceil(2.0 * float(er_ver_thr))))
+                            bridged_sp = np.zeros_like(base_sp)
+                            for lb in range(1, n_sp):
+                                if lb == best_sp:
+                                    continue
+                                cx_s = int(round(float(cent_sp[lb][0])))
+                                cy_s = int(round(float(cent_sp[lb][1])))
+                                cv2.line(bridged_sp, (cx_s, cy_s), (cx0_s, cy0_s), 1, thickness=thick_sp)
+                            cand_sp = ((base_sp > 0) | ((bridged_sp > 0) & safe_env)).astype(np.uint8)
+                            if (
+                                not _fractures_at_ver(cand_sp)
+                                and _comp_solidity(cand_sp) <= 0.86
+                            ):
+                                work_u = cand_sp
                     if _fractures_at_ver(work_u):
                         # Last-resort clean trim: open at verify radius & keep largest valid core (>= 6.3 mm^2),
                         # dropping any detached sub-bridge crumb that would shatter during mat peel!
@@ -3498,8 +3553,71 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                         occ_v |= (mj_v > 0)
                     sup_v = (below_ver | mk_v | occ_v) & base_sheet & (~protect_zone)
                     healed_v = _thicken_local_hero_pinches(
-                        mk_v, sup_v, max_iters=6, target_neck_mm=max(1.26, min_erosion_mm + 0.12)
+                        mk_v, sup_v, max_iters=6, target_neck_mm=max(1.29, min_erosion_mm + 0.12)
                     )
+                    if eff_style == "contour_relief" and healed_v.any() and _fractures_at_ver(healed_v.astype(np.uint8)):
+                        for _rt_it in range(5):
+                            hv_u8 = healed_v.astype(np.uint8)
+                            dt_hv = cv2.distanceTransform(
+                                np.pad(hv_u8, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5
+                            )[1:-1, 1:-1]
+                            er_hv = (dt_hv >= er_ver_thr).astype(np.uint8)
+                            ring_tv, r_merges, cb_rv, ca_rv, ext_rv, _ = _find_bg_void_merges(hv_u8, er_hv, ppm, pad=2)
+                            if ring_tv <= 0:
+                                break
+                            r_web = _extract_local_ring_pinch_web(
+                                hv_u8, er_hv, r_merges, cb_rv[2:-2, 2:-2], ca_rv[2:-2, 2:-2], r_ver * 2.0, ext_rv
+                            )
+                            if not r_web.any():
+                                break
+                            w_dil = (cv2.dilate(r_web.astype(np.uint8), k_3x3) > 0) & sup_v
+                            if not w_dil.any():
+                                break
+                            healed_v = healed_v | w_dil
+                        if _fractures_at_ver(healed_v.astype(np.uint8)):
+                            hv_u8 = healed_v.astype(np.uint8)
+                            dt_hv = cv2.distanceTransform(
+                                np.pad(hv_u8, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5
+                            )[1:-1, 1:-1]
+                            er_hv = (dt_hv >= er_ver_thr).astype(np.uint8)
+                            n_ehv, cc_ehv, st_ehv, _ = cv2.connectedComponentsWithStats(er_hv, connectivity=8)
+                            if n_ehv > 2:
+                                best_ehv = 1 + int(np.argmax([int(st_ehv[lb, cv2.CC_STAT_AREA]) for lb in range(1, n_ehv)]))
+                                min_keep_lobe_px = max(16, int(round(4.0 * p2_ver)))
+                                bridge_w = max(3, int(math.ceil((min_erosion_mm + 0.15) * max(float(ppm), 1e-6))))
+                                bridged_hv = hv_u8.copy()
+                                main_pts_hv = np.argwhere(cc_ehv == best_ehv)
+                                for lb in range(1, n_ehv):
+                                    if lb == best_ehv or int(st_ehv[lb, cv2.CC_STAT_AREA]) < min_keep_lobe_px:
+                                        continue
+                                    sub_pts_hv = np.argwhere(cc_ehv == lb)
+                                    if len(main_pts_hv) == 0 or len(sub_pts_hv) == 0:
+                                        continue
+                                    # Subsample up to 250 points for O(1) ms closest-pair bridge lookup
+                                    m_s = main_pts_hv[::max(1, len(main_pts_hv) // 250)]
+                                    s_s = sub_pts_hv[::max(1, len(sub_pts_hv) // 250)]
+                                    d2 = ((m_s[:, None, :] - s_s[None, :, :]) ** 2).sum(axis=2)
+                                    mi_b, si_b = np.unravel_index(int(np.argmin(d2)), d2.shape)
+                                    p1 = (int(m_s[mi_b, 1]), int(m_s[mi_b, 0]))
+                                    p2 = (int(s_s[si_b, 1]), int(s_s[si_b, 0]))
+                                    if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) <= 6.0 * max(float(ppm), 1e-6):
+                                        cv2.line(bridged_hv, p1, p2, 1, thickness=bridge_w)
+                                hv_u8 = (bridged_hv > 0) & base_sheet & (~protect_zone)
+                                hv_u8 = (hv_u8 | (mk_v & protect_zone)).astype(np.uint8)
+                                dt_hv = cv2.distanceTransform(
+                                    np.pad(hv_u8, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5
+                                )[1:-1, 1:-1]
+                                er_hv = (dt_hv >= er_ver_thr).astype(np.uint8)
+                                n_ehv, cc_ehv, st_ehv, _ = cv2.connectedComponentsWithStats(er_hv, connectivity=8)
+                            if er_hv.any():
+                                best_ehv = 1 + int(np.argmax([int(st_ehv[lb, cv2.CC_STAT_AREA]) for lb in range(1, n_ehv)]))
+                                core_keep = (cc_ehv == best_ehv)
+                                # Also retain any secondary lobe that survived with >= 4 mm^2 if it merged cleanly above
+                                d_hv = cv2.distanceTransform((~core_keep).astype(np.uint8), cv2.DIST_L2, 5)
+                                op_hv = ((d_hv <= (r_ver + 0.55)) & (hv_u8 > 0)) | (mk_v & protect_zone)
+                                cand_trim = _keep_largest_cc(op_hv)
+                                if cand_trim.any() and float(cand_trim.sum()) >= 0.70 * float(mk_v.sum()):
+                                    healed_v = cand_trim
                     if is_stacked_prev[k]:
                         # Keep structural stacking clean (propagate overhang pixels down if stacked, else clamp to below_ver)
                         over_v = healed_v & (~mk_v) & (~(new_masks[k - 1] > 0))
@@ -3522,6 +3640,15 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                                 healed_v = (healed_v & (new_masks[k - 1] > 0)) | mk_v
                     if healed_v.any() and np.any(healed_v ^ (new_masks[k - 1] > 0)):
                         new_masks[k] = _keep_largest_cc(healed_v)
+            if eff_style == "contour_relief" and (k not in mp_new_set) and new_masks[k].any():
+                # Potrace splits 8-connected diagonal pixel touches into tiny < 1.0 mm^2 crumbs; keep 1 clean 4-CC!
+                mk4_u8 = (new_masks[k] > 0).astype(np.uint8)
+                n4_k, cc4_k, st4_k, _ = cv2.connectedComponentsWithStats(mk4_u8, connectivity=4)
+                if n4_k > 2:
+                    best4_k = 1 + int(np.argmax([int(st4_k[lb, cv2.CC_STAT_AREA]) for lb in range(1, n4_k)]))
+                    mk4_clean = (cc4_k == best4_k)
+                    if mk4_clean.any() and float(mk4_clean.sum()) >= 0.96 * float(mk4_u8.sum()):
+                        new_masks[k] = mk4_clean
             mk_upd_v = new_masks[k] > 0
             below_ver |= mk_upd_v
             inter_below_ver |= mk_upd_v
@@ -3600,8 +3727,8 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
         xor_px = int(np.count_nonzero((new_masks[k] > 0) ^ (new_masks[prev_i] > 0)))
         if xor_px >= min_xor_px:
             dedup_idx.append(k)
-        elif prev_i not in pen_host_set and prev_i < new_top_cutoff:
-            # Keep upper visible layer k over nearly-identical buried layer prev_i (including visible L01 over buried L00)
+        elif prev_i > 0 and prev_i not in pen_host_set and prev_i < new_top_cutoff:
+            # Keep upper visible layer k over nearly-identical buried layer prev_i (never delete L00 BASE_SHEET!)
             dedup_idx[-1] = k
         elif k in pen_host_set:
             # Both prev_i and k host distinct pen ink -> retain both rather than dropping ink
@@ -3660,6 +3787,104 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                     pruned_layers += 1
                     changed_dup = True
                     break
+
+    # Preserve contour_relief non-interpenetration and single-step foam clearance (sl == 1) post-hardening
+    if eff_style == "contour_relief" and len(new_masks) >= 4:
+        foam_int_idxs = [
+            fi for fi in range(1, new_top_cutoff)
+            if fi not in mp_new_set and str(new_bondings[fi]).upper() == "FOAM_TAPE"
+        ]
+        glow_cut_cr = (new_masks[0] > 0) & (~(new_masks[1] > 0))
+        r_gap_px = max(2, int(round(0.65 * max(float(ppm), 1.0))))
+        k_gap_cr = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_gap_px + 1, 2 * r_gap_px + 1))
+        if foam_int_idxs:
+            top_f = foam_int_idxs[-1]
+            m_tf = new_masks[top_f] > 0
+            m_tf_dil = cv2.dilate(m_tf.astype(np.uint8), k_gap_cr) > 0
+            tf_area = max(1, int(m_tf.sum()))
+            h_tf = None
+            if top_f == new_top_cutoff - 1:
+                for hj in range(top_f - 1, 0, -1):
+                    if hj in mp_new_set or str(new_bondings[hj]).upper() != "FLAT_GLUE":
+                        continue
+                    mhj = new_masks[hj] > 0
+                    if mhj.any() and float((mhj & m_tf).sum()) / float(tf_area) >= 0.85:
+                        h_tf = hj
+                        break
+            if h_tf is not None:
+                mh_tf = new_masks[h_tf] > 0
+                if (m_tf_dil & (~mh_tf)).any():
+                    fill_tf = mh_tf | (m_tf_dil & (~glow_cut_cr) & (new_masks[0] > 0))
+                    r_tf_chk = 0.50 * (float(CONTOUR_MATTE_MIN_PEEL_NECK_MM) + 0.14) * max(float(ppm), 1e-6)
+                    er_tf_thr = max(1.5, r_tf_chk + 0.5)
+                    sup_tf = (new_masks[0] > 0) & (~glow_cut_cr)
+                    for _ in range(4):
+                        ft_u8 = fill_tf.astype(np.uint8)
+                        dt_ft = cv2.distanceTransform(np.pad(ft_u8, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
+                        er_ft = (dt_ft >= er_tf_thr).astype(np.uint8)
+                        rt_ft, rm_ft, cb_ft, ca_ft, ext_ft, _ = _find_bg_void_merges(ft_u8, er_ft, ppm, pad=2)
+                        if rt_ft <= 0:
+                            break
+                        rw_ft = _extract_local_ring_pinch_web(ft_u8, er_ft, rm_ft, cb_ft[2:-2, 2:-2], ca_ft[2:-2, 2:-2], r_tf_chk * 2.0, ext_ft)
+                        if not rw_ft.any():
+                            break
+                        wd_ft = (cv2.dilate(rw_ft.astype(np.uint8), k_3x3) > 0) & sup_tf
+                        if not wd_ft.any():
+                            break
+                        fill_tf = fill_tf | wd_ft
+                    n4_f, cc4_f, st4_f, _ = cv2.connectedComponentsWithStats(fill_tf.astype(np.uint8), connectivity=4)
+                    if n4_f > 2:
+                        b4_f = 1 + int(np.argmax([int(st4_f[lb, cv2.CC_STAT_AREA]) for lb in range(1, n4_f)]))
+                        fill_tf = (cc4_f == b4_f)
+                    if fill_tf.any():
+                        new_masks[h_tf] = fill_tf
+                for fj in range(h_tf + 1, top_f):
+                    if fj in mp_new_set or str(new_bondings[fj]).upper() != "FLAT_GLUE":
+                        continue
+                    mj = new_masks[fj] > 0
+                    if not mj.any():
+                        continue
+                    ov_tf_frac = float((mj & m_tf).sum()) / float(tf_area)
+                    if ov_tf_frac < 0.45 and (mj & m_tf_dil).any():
+                        cj = _keep_largest_cc(mj & (~m_tf_dil))
+                        if cj.any() and float(cj.sum()) >= 0.45 * float(mj.sum()):
+                            n4_c, cc4_c, st4_c, _ = cv2.connectedComponentsWithStats(cj.astype(np.uint8), connectivity=4)
+                            if n4_c > 2:
+                                b4_c = 1 + int(np.argmax([int(st4_c[lb, cv2.CC_STAT_AREA]) for lb in range(1, n4_c)]))
+                                cj = (cc4_c == b4_c)
+                            new_masks[fj] = cj
+        for fj in range(2, new_top_cutoff):
+            if fj in mp_new_set or str(new_bondings[fj]).upper() != "FLAT_GLUE":
+                continue
+            mj = new_masks[fj] > 0
+            m_prev = new_masks[fj - 1] > 0
+            if not mj.any() or not m_prev.any():
+                continue
+            if str(new_bondings[fj - 1]).upper() == "FLAT_GLUE":
+                ov_p_frac = float((mj & m_prev).sum()) / float(max(1, int(mj.sum())))
+                if ov_p_frac >= 0.95 and (mj & (~m_prev)).any():
+                    clamped_j = _keep_largest_cc(mj & m_prev)
+                    if clamped_j.any() and float(clamped_j.sum()) >= 0.90 * float(mj.sum()):
+                        new_masks[fj] = clamped_j
+                        mj = clamped_j
+                elif (fj - 1) not in mp_new_set and (not _is_frame_anchored_mask(mj)) and int(m_prev.sum()) >= int(1.5 * float(mj.sum())) and (mj & (~m_prev)).any():
+                    m_base_p = new_masks[fj - 2] > 0
+                    ext_p = m_prev | (mj & m_base_p & (~glow_cut_cr))
+                    if ext_p.any():
+                        new_masks[fj - 1] = _keep_largest_cc(ext_p)
+                        m_prev = new_masks[fj - 1] > 0
+            if (
+                (fj - 1) not in mp_new_set
+                and str(new_bondings[fj - 1]).upper() == "FLAT_GLUE"
+                and (not _is_frame_anchored_mask(m_prev))
+                and int(m_prev.sum()) < int(0.45 * float(mj.sum()))
+            ):
+                mj_dil = cv2.dilate(mj.astype(np.uint8), k_gap_cr) > 0
+                ov_prev_d = m_prev & mj_dil
+                if ov_prev_d.any() and float(ov_prev_d.sum()) <= 0.25 * float(m_prev.sum()):
+                    tp = _keep_largest_cc(m_prev & (~mj_dil))
+                    if tp.any() and float(tp.sum()) >= 0.75 * float(m_prev.sum()):
+                        new_masks[fj - 1] = tp
 
     log = {
         "pruned_ghost_layers": pruned_layers,

@@ -1,7 +1,7 @@
-CARDSTOCK STUDIO - CRICUT JOY XTRA BUNDLE (aes_15_retro_camper_coas_57dd52)
-Mode: diecut_ornament | Size: 68.55 x 101.60 mm
+CARDSTOCK STUDIO - CRICUT JOY XTRA BUNDLE (proj_w2_15_camper)
+Mode: diecut_ornament | Size: 82.80 x 97.80 mm
 Layers: 8 | Mats: 7 | Pen Layers: 0
-Est. Cut Time: 6.5 min | Est. Material Cost: $1.37
+Est. Cut Time: 6.6 min | Est. Material Cost: $1.41
 QA Certification: 10/10 PASS
 
 RECOMMENDED MATERIALS:
@@ -25,10 +25,10 @@ PHYSICAL ASSEMBLY ERGONOMICS:
 
 LAYER ASSEMBLY STACK (BACK TO FRONT):
   L00: Marigold (#F2A922) [Medium Cardstock (80 lb)] - BASE_SHEET
-  L01: Terracotta (#C95D3E) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L00] | Strips: 3.0x33.7mm, 3.0x32.7mm
-  L02: Ocean Teal (#227C88) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L01] | Strips: 3.0x61.2mm, 3.0x38mm
-  L03: Meadow Green (#4F9A49) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L02] | Strips: 3.0x41.1mm | Pads: 3.5x3.5mm
-  L04: Espresso Brown (#4E2B18) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L03] | Strips: 3.0x37.4mm
+  L01: Terracotta (#C95D3E) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L00] | Strips: 3.0x32.4mm, 3.0x34.4mm, 3.0x59mm
+  L02: Ocean Teal (#227C88) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L01] | Strips: 3.0x70.8mm, 3.0x48.6mm | Pads: 4.0x4.0mm
+  L03: Meadow Green (#4F9A49) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L02] | Strips: 3.0x48.4mm, 3.0x17.2mm | Pads: 4.0x4.0mm
+  L04: Espresso Brown (#4E2B18) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L03] | Strips: 3.0x43.8mm
   L05: Warm Ivory (#F6F1E3) [Medium Cardstock (80 lb)] - FLAT_GLUE [Mount on L04]
-  L06: Slate Navy (#28374E) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L00] | Strips: 3.0x37.3mm
+  L06: Slate Navy (#28374E) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L00] | Strips: 3.0x72mm
   L07: Warm Ivory (#F6F1E3) [Medium Cardstock (80 lb)] - FLAT_GLUE [Mount on L06]

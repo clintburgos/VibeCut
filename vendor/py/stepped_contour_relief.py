@@ -531,6 +531,7 @@ def apply_selective_stepped_relief(
 
     H, W = out_masks[0].shape
     ppm_f = max(float(ppm), 1e-3)
+    glow_cut_sr = (out_masks[0] & (~out_masks[1])) if len(out_masks) >= 2 else np.zeros((H, W), dtype=bool)
     src_aligned = (
         source_rgb
         if source_rgb.shape[:2] == (H, W)
@@ -601,6 +602,8 @@ def apply_selective_stepped_relief(
                 # 0.85 mm cusp filleting keeps zero <45 deg concave hairpins, clipped strictly to M_{k-2} & frame_clip
                 trial_fil = cv2.morphologyEx(trial.astype(np.uint8), cv2.MORPH_CLOSE, k_cusp) > 0
                 trial = (trial | (trial_fil & out_masks[k - 2] & v_ok_base)) & out_masks[k - 2] & frame_clip
+                if glow_cut_sr.any():
+                    trial &= ~glow_cut_sr
                 trial |= out_masks[k]  # Preserve strict monotone nesting M_{k-1} >= M_k
                 if _is_peel_safe_single_cc(trial, ppm_f, k_open_peel, check_edt=False):
                     out_masks[k - 1] = trial
@@ -636,6 +639,8 @@ def apply_selective_stepped_relief(
             m_step = ((cv2.dilate(comp.astype(np.uint8), k_step) > 0) & out_masks[k_orig - 1] & v_ok_base) | out_masks[k_orig]
             m_step_fil = cv2.morphologyEx(m_step.astype(np.uint8), cv2.MORPH_CLOSE, k_cusp) > 0
             m_step = ((m_step | (m_step_fil & out_masks[k_orig - 1] & v_ok_base)) & out_masks[k_orig - 1] & frame_clip) | out_masks[k_orig]
+            if glow_cut_sr.any():
+                m_step &= ~glow_cut_sr
             if _is_peel_safe_single_cc(m_step, ppm_f, k_open_peel, check_edt=False):
                 inserts.append((k_orig, m_step, mid_hex))
                 used_ks.add(k_orig)
@@ -706,6 +711,7 @@ def apply_tonal_ramp_relief(
         else out_masks[0].copy()
     )
 
+    glow_cut_tr = (out_masks[0] & (~out_masks[1])) if len(out_masks) >= 2 else np.zeros((H, W), dtype=bool)
     ramp_peels = 0
     if ramp_groups_b2f and len(ramp_groups_b2f) == len(masks_b2f) and len(out_masks) == len(masks_b2f):
         for k in range(len(out_masks) - 1, 1, -1):
@@ -720,6 +726,8 @@ def apply_tonal_ramp_relief(
             cand = (out_masks[k - 1] | echo) & out_masks[k - 2] & frame_clip
             cand_fil = cv2.morphologyEx(cand.astype(np.uint8), cv2.MORPH_CLOSE, k_cusp) > 0
             cand = ((cand | (cand_fil & out_masks[k - 2] & frame_clip)) & out_masks[k - 2] & frame_clip) | vis_k
+            if glow_cut_tr.any():
+                cand &= ~glow_cut_tr
             if np.any(cand ^ out_masks[k - 1]) and _is_peel_safe_single_cc(cand, ppm_f, k_open, check_edt=False):
                 out_masks[k - 1] = cand
                 ramp_peels += 1

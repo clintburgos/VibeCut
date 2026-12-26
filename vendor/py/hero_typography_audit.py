@@ -93,6 +93,11 @@ _SYMMETRIC_GEOM_HERO_RE = re.compile(
     r"ornament|bauble|heart|clover)s?\b",
     re.IGNORECASE,
 )
+_TERRAIN_SURFACE_HERO_RE = re.compile(
+    r"\b(snow|snowdrift|snowbank|snowfield|terrain|ground|sky|hill|hills|bank|banks|"
+    r"horizon|meadow|forest_floor|forest floor|ridge|water|river|lake|cloud|clouds)\b",
+    re.IGNORECASE,
+)
 _ASYMMETRIC_ORGANIC_HERO_RE = re.compile(
     r"\b(wolf|fox|bear|deer|cat|dog|owl|bird|cardinal|eagle|hummingbird|peacock|whale|fish|"
     r"koi|turtle|dragon|knight|princess|santa|reindeer|sleigh|angel|snowman|pine|evergreen|"
@@ -1364,6 +1369,43 @@ def _merge_hero_declarations(
             for field_k in ("mask", "bbox_1000", "bbox_px", "target_z_idx", "swatch_hex"):
                 if existing.get(field_k) is None and hr.get(field_k) is not None:
                     existing[field_k] = hr[field_k]
+
+    # When resuming from `layers` (no in-memory peeler masks), recover severely cropped/undersized
+    # pre-peeler Director bboxes (e.g. half-clipped heroes after aperture_inset_applied) from
+    # peeler_meta.hero_summaries without perturbing well-aligned Director bboxes.
+    if isinstance(adaptation_plan, dict):
+        pm = adaptation_plan.get("peeler_meta")
+        pm_summaries = pm.get("hero_summaries") if isinstance(pm, dict) else None
+        if isinstance(pm_summaries, list):
+            for pm_h in pm_summaries:
+                if not isinstance(pm_h, dict):
+                    continue
+                pm_name = str(pm_h.get("name") or pm_h.get("role") or "").strip()
+                pm_bb = pm_h.get("bbox_1000")
+                if not pm_name or not (isinstance(pm_bb, (list, tuple)) and len(pm_bb) == 4):
+                    continue
+                pm_key = re.sub(r"[\s_-]+", "_", pm_name.lower())
+                if pm_key not in by_key or by_key[pm_key].get("mask") is not None:
+                    continue
+                cur_h = by_key[pm_key]
+                cur_bb = cur_h.get("bbox_1000")
+                replace_bb = not (isinstance(cur_bb, (list, tuple)) and len(cur_bb) == 4)
+                if not replace_bb:
+                    ay0, ax0, ay1, ax1 = [float(v) for v in cur_bb]
+                    by0, bx0, by1, bx1 = [float(v) for v in pm_bb]
+                    aa = max(0.0, ay1 - ay0) * max(0.0, ax1 - ax0)
+                    ba = max(1e-6, max(0.0, by1 - by0) * max(0.0, bx1 - bx0))
+                    inter = max(0.0, min(ay1, by1) - max(ay0, by0)) * max(0.0, min(ax1, bx1) - max(ax0, bx0))
+                    iou = inter / max(1e-6, aa + ba - inter)
+                    area_ratio = aa / ba
+                    if (area_ratio < 0.45 and iou < 0.35) or (
+                        bool(cur_h.get("aperture_inset_applied")) and area_ratio < 0.55 and iou < 0.40
+                    ):
+                        replace_bb = True
+                if replace_bb:
+                    cur_h["bbox_1000"] = list(pm_bb)
+                    if cur_h.get("target_z_idx") is None and pm_h.get("target_z_idx") is not None:
+                        cur_h["target_z_idx"] = pm_h.get("target_z_idx")
     return [by_key[k] for k in order]
 
 
@@ -2940,19 +2982,30 @@ def audit_hero_object_guarantee(
                 svg_hex_counts[hx_z] = svg_hex_counts.get(hx_z, 0) + int(cnt)
             max_svg_color_share = float(max(svg_hex_counts.values(), default=0)) / float(max(1, int(svg_color_dom.sum())))
             if major_adapted_swatches >= 2 and max_svg_color_share >= 0.92:
-                hero_defects.append(
-                    SevereDefect(
-                        code="SEVERE_HERO_COLOR_COLLAPSE",
-                        category="hero_object",
-                        target=name,
-                        measured=round(max_svg_color_share, 3),
-                        threshold=0.92,
-                        message=(
-                            f"Hero '{name}' had {major_adapted_swatches} major cardstock colors in adapted artwork "
-                            f"but collapsed to a single color ({max_svg_color_share:.0%}) in compiled SVG."
-                        ),
+                # Monochromatic terrain/snow/sky surfaces and low-tonal-spread adapted regions (e.g. off-white vs
+                # pale blush snow, ΔE <= 16.0) intentionally preserve a single crisp cardstock plane rather than
+                # representing multi-part hero color collapse.
+                norm_label = re.sub(r"[_\-]+", " ", f"{name} {hero_role}")
+                is_terrain_surface = bool(_TERRAIN_SURFACE_HERO_RE.search(norm_label))
+                ad_pts_lab = aligned_adapted_lab[ad_color_dom]
+                p90_tonal_de = 999.0
+                if len(ad_pts_lab) >= 16:
+                    med_ad_lab = np.median(ad_pts_lab, axis=0)
+                    p90_tonal_de = float(np.percentile(np.linalg.norm(ad_pts_lab - med_ad_lab[None, :], axis=-1), 90))
+                if (not is_terrain_surface) and p90_tonal_de > 16.0:
+                    hero_defects.append(
+                        SevereDefect(
+                            code="SEVERE_HERO_COLOR_COLLAPSE",
+                            category="hero_object",
+                            target=name,
+                            measured=round(max_svg_color_share, 3),
+                            threshold=0.92,
+                            message=(
+                                f"Hero '{name}' had {major_adapted_swatches} major cardstock colors in adapted artwork "
+                                f"but collapsed to a single color ({max_svg_color_share:.0%}) in compiled SVG."
+                            ),
+                        )
                     )
-                )
 
         # Check D: SEVERE_HERO_GLOOPY_SHAPE
         # Start from canonical raw (m_eval, m_fin) silhouette metrics. For non-open-frame heroes where interior

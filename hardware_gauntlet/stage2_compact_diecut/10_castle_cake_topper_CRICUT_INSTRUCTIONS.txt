@@ -1,7 +1,7 @@
-CARDSTOCK STUDIO - CRICUT JOY XTRA BUNDLE (str_10_castle_birthday_c_4d21de)
-Mode: diecut_cake_topper | Size: 92.80 x 115.20 mm
+CARDSTOCK STUDIO - CRICUT JOY XTRA BUNDLE (proj_w2_10_castle)
+Mode: diecut_cake_topper | Size: 92.80 x 114.40 mm
 Layers: 8 | Mats: 7 | Pen Layers: 0
-Est. Cut Time: 7.5 min | Est. Material Cost: $1.31
+Est. Cut Time: 7.4 min | Est. Material Cost: $1.35
 QA Certification: 10/10 PASS
 
 RECOMMENDED MATERIALS:
@@ -25,10 +25,10 @@ PHYSICAL ASSEMBLY ERGONOMICS:
 
 LAYER ASSEMBLY STACK (BACK TO FRONT):
   L00: Honey Gold (#E5B44B) [Medium Cardstock (80 lb)] - BASE_SHEET
-  L01: Soft Eucalyptus (#779F8A) [Medium Cardstock (80 lb)] - FLAT_GLUE [Mount on L00]
+  L01: Soft Eucalyptus (#779F8A) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L00] | Strips: 3.0x76.6mm, 3.0x32mm, 3.0x35.8mm
   L02: Warm Ivory (#F6F1E3) [Medium Cardstock (80 lb)] - FLAT_GLUE [Mount on L01]
   L03: Midnight Navy (#1B2A4A) [Medium Cardstock (80 lb)] - FLAT_GLUE [Mount on L02]
-  L04: Soft Coral (#E87A70) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L03] | Strips: 3.0x12.8mm, 3.0x12.8mm | Pads: 4.0x4.0mm
+  L04: Soft Coral (#E87A70) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L03] | Strips: 3.0x14.2mm, 3.0x14.2mm | Pads: 4.0x4.0mm
   L05: Soft Lavender (#B49AC9) [Medium Cardstock (80 lb)] - FLAT_GLUE [Mount on L04]
-  L06: Slate Navy (#28374E) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L02] | Strips: 3.0x69.8mm
+  L06: Slate Navy (#28374E) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L02] | Strips: 3.0x76mm
   L07: Warm Ivory (#F6F1E3) [Medium Cardstock (80 lb)] - FLAT_GLUE [Mount on L06]

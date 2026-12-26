@@ -1,6 +1,6 @@
 # r/CardstockShadowbox — Red-Pen Critique & Revision Visual Gallery
 
-Automated red-pen marker annotations pinpointing exact visual/structural defects across all 7 hero & typography arcs, paired with their latest revised renders.
+Automated red-pen marker annotations pinpointing exact visual/structural defects across all 10 hero, typography & contour-relief arcs, paired with their latest revised or flagship renders.
 
 ## 20 — Merry Christmas Baubles (5x7" Scalloped)
 
@@ -19,7 +19,7 @@ Automated red-pen marker annotations pinpointing exact visual/structural defects
 | Stage | Project ID | Annotated Render | Key Callouts / Status |
 | :--- | :--- | :--- | :--- |
 | BEFORE (Baseline) | `str_10_castle_birthday_c_11a97c` | [`10_castle_cake_topper_before.png`](critique_annotations/10_castle_cake_topper_before.png) | center battlements half swallowed behind the yellow gate wall; bro really shipped 'HAPPY 7TH' with a missing '!' dot smh (oof) |
-| REVISED (CERTIFIED PASS 10/10) | `str_10_castle_birthday_c_4d21de` | [`10_castle_cake_topper_revised.png`](critique_annotations/10_castle_cake_topper_revised.png) | CERTIFIED PASS 10/10: Unmistakable '!' dot aperture + un-occluded multi-window castle & cloud stars |
+| REVISED (CERTIFIED PASS 10/10) | `proj_w2_10_castle` | [`10_castle_cake_topper_revised.png`](critique_annotations/10_castle_cake_topper_revised.png) | CERTIFIED PASS 10/10 (Wave 3 storybook_display): Unmistakable '!' dot aperture + crisp castle turrets & cloud stars |
 
 ## 15 — Retro Camper Ornament ('ROAD TRIP')
 
@@ -29,7 +29,7 @@ Automated red-pen marker annotations pinpointing exact visual/structural defects
 | :--- | :--- | :--- | :--- |
 | BEFORE (Baseline) | `aes_15_retro_camper_coas_b5c556` | [`15_retro_camper_ornament_before.png`](critique_annotations/15_retro_camper_ornament_before.png) | VW nose melted flat into one white blob — zero bumper crispness; glued micro-dots inside 'O A D R P' — instant weeding nightmare |
 | CRITIQUE ROUND | `aes_15_retro_camper_coas_2b5ef0` | [`15_retro_camper_ornament_critique.png`](critique_annotations/15_retro_camper_ornament_critique.png) | turquoise MST bridge straight across the VW bumper = melted duck-beak mod; over-wide stencil gaps chewing up 'O A R' |
-| REVISED (CERTIFIED PASS 10/10) | `aes_15_retro_camper_coas_57dd52` | [`15_retro_camper_ornament_revised.png`](critique_annotations/15_retro_camper_ornament_revised.png) | CERTIFIED PASS 10/10: Crisp VW headlight & V-nose bumper + coral sunset + 1-piece 'ROAD TRIP' plaque |
+| REVISED (CERTIFIED PASS 10/10) | `proj_w2_15_camper` | [`15_retro_camper_ornament_revised.png`](critique_annotations/15_retro_camper_ornament_revised.png) | CERTIFIED PASS 10/10 (Wave 3 retro_rounded): Crisp VW headlight & V-nose bumper + coral wave sunset + 1-piece 'ROAD TRIP' plaque |
 
 ## 13 — Canyon Hot Air Balloons (5x7" Arch)
 
@@ -70,4 +70,30 @@ Automated red-pen marker annotations pinpointing exact visual/structural defects
 | BEFORE (Baseline) | `hol_16_christmas_firepla_f2b869` | [`16_fireplace_stockings_before.png`](critique_annotations/16_fireplace_stockings_before.png) | where are the candles?? just two sad meringue lumps & zero flames; muddy cardboard fireplace hiding a squinting flame — zero brick masonry |
 | CRITIQUE ROUND (ee7e3b) | `hol_16_christmas_firepla_ee7e3b` | [`16_fireplace_stockings_critique.png`](critique_annotations/16_fireplace_stockings_critique.png) | still zero brick texture on the hearth — looks like wet brown clay; who invited the random yellow sleeping cat blob to hearth night?? |
 | REVISED (CERTIFIED PASS 10/10) | `hol_16_christmas_firepla_2af388` | [`16_fireplace_stockings_revised.png`](critique_annotations/16_fireplace_stockings_revised.png) | CERTIFIED PASS 10/10 (BlindEye 8.5): 4 glowing mantel candles, holly/bow garland, 3 stockings, stone masonry & hearth flame (zero stray cat) |
+
+## 21 — Sleigh & Reindeer ('BELIEVE', 5x7" Arch)
+
+![21 — Sleigh & Reindeer ('BELIEVE', 5x7" Arch) Comparison](critique_annotations/21_sleigh_reindeer_believe_comparison.png)
+
+| Stage | Project ID | Annotated Render | Key Callouts / Status |
+| :--- | :--- | :--- | :--- |
+| BEFORE (CRITIQUE R5) | `hol_21_sleigh_reindeer_r5` | [`21_sleigh_reindeer_believe_before.png`](critique_annotations/21_sleigh_reindeer_believe_before.png) | antlerless reindeer head?! zero rack or crown; brick sleigh slab + zero 'BELIEVE' plaque |
+| REVISED (CERTIFIED PASS 10/10) | `hol_21_sleigh_reindeer_r3` | [`21_sleigh_reindeer_believe_revised.png`](critique_annotations/21_sleigh_reindeer_believe_revised.png) | CERTIFIED PASS 10/10 (BlindEye 7.6): Leaping reindeer with crisp antlers, full yellow moon & classic_serif 'BELIEVE' stencil |
+
+## 22 — Winter Gingerbread Lantern (5x7" Arch LED)
+
+![22 — Winter Gingerbread Lantern (5x7" Arch LED) Comparison](critique_annotations/22_winter_gingerbread_lantern_comparison.png)
+
+| Stage | Project ID | Annotated Render | Key Callouts / Status |
+| :--- | :--- | :--- | :--- |
+| CRITIQUE ROUND (r3) | `hol_22_winter_gingerbread_r3` | [`22_winter_gingerbread_lantern_critique.png`](critique_annotations/22_winter_gingerbread_lantern_critique.png) | melted crimson candy splatters on gable; shredded crimson peppermint swirls |
+| REVISED (CERTIFIED PASS 10/10) | `hol_22_winter_gingerbread_lantern` | [`22_winter_gingerbread_lantern_revised.png`](critique_annotations/22_winter_gingerbread_lantern_revised.png) | CERTIFIED PASS 10/10 (BlindEye 7.5): 8L warm monochrome backlit arch LED lantern with clean roof/window silhouettes |
+
+## 23 — Aurora Cabin Contour-Relief (8x8" Arch, 15L)
+
+![23 — Aurora Cabin Contour-Relief (8x8" Arch, 15L) Comparison](critique_annotations/23_aurora_cabin_contour_relief_8x8_comparison.png)
+
+| Stage | Project ID | Annotated Render | Key Callouts / Status |
+| :--- | :--- | :--- | :--- |
+| WAVE 3 FLAGSHIP (15L CONTOUR-RELIEF) | `flagship_8x8_aurora_cabin` | [`23_aurora_cabin_contour_relief_8x8_critique.png`](critique_annotations/23_aurora_cabin_contour_relief_8x8_critique.png) | left window cutout caught a dark green blob; why is the foreground snow drift Petal Blush pink?!; green spot in the river bend |
 

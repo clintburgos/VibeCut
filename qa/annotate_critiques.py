@@ -292,7 +292,7 @@ def render_annotated_panel(
     pad_l = 270 if has_left else 44
     pad_r = 270 if has_right else 44
     pad_t = 128 if has_top else 76
-    pad_b = 160 if (has_bottom or spec.is_revised) else 56
+    pad_b = 160 if (has_bottom or spec.is_revised or spec.revised_note) else 56
     bw, bh = pad_l + cw + pad_r, pad_t + ch + pad_b
 
     board = Image.new("RGB", (bw, bh), BOARD_BG)
@@ -314,7 +314,7 @@ def render_annotated_panel(
     badge_font = _load_sans_font(18, bold=True)
     sub_font = _load_sans_font(14, bold=False)
     dr_b = ImageDraw.Draw(board_rgba)
-    is_pending = spec.is_revised and ("Pending" in spec.stage_label or "pending" in spec.revised_note.lower())
+    is_pending = (spec.is_revised and ("Pending" in spec.stage_label or "pending" in spec.revised_note.lower())) or (not spec.is_revised and bool(spec.revised_note))
     pill_col = PENDING_TEAL if is_pending else (REVISED_GREEN if spec.is_revised else CRITIQUE_AMBER)
     pill_bg = (234, 245, 248, 245) if is_pending else (234, 248, 239, 245)
     dr_b.rounded_rectangle(
@@ -336,7 +336,7 @@ def render_annotated_panel(
     overlay = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
     marker_font = _load_marker_font(22)
 
-    if spec.is_revised and spec.revised_note:
+    if (spec.is_revised or not has_bottom) and spec.revised_note:
         note_font = _load_sans_font(16, bold=True)
         max_nw = max(cw + 36, bw - 28)
         words = spec.revised_note.split()
@@ -467,7 +467,11 @@ def stitch_comparison_board(
     sub_font = _load_sans_font(16, bold=False)
     dr.rectangle((0, 0, total_w, header_h - 6), fill=(36, 33, 30))
     dr.text((margin_x, 16), f"r/CardstockShadowbox Critique & Revision — {arc.title}", font=title_font, fill=(247, 243, 234))
-    right_lbl = "Before -> Critique -> Revised" if len(panel_images) >= 3 else "Before -> Revised"
+    right_lbl = (
+        "Before -> Critique -> Revised"
+        if len(panel_images) >= 3
+        else ("Annotated Flagship Build" if len(panel_images) == 1 else "Before -> Revised")
+    )
     rbb = dr.textbbox((0, 0), right_lbl, font=sub_font)
     dr.text((total_w - margin_x - (rbb[2] - rbb[0]), 23), right_lbl, font=sub_font, fill=(214, 196, 168))
 
@@ -489,7 +493,7 @@ def build_default_arcs(
     revised_overrides: Optional[Dict[str, str]] = None,
     auto_latest: bool = False,
 ) -> List[CraftArcSpec]:
-    """Return the 7 curated Cardstock Studio critique-to-revision arcs."""
+    """Return the 10 curated Cardstock Studio critique-to-revision arcs."""
     ov = dict(revised_overrides or {})
 
     def _rev(arc_id: str, prefix: str, default_pid: str) -> str:
@@ -593,9 +597,9 @@ def build_default_arcs(
                 AnnotatedPanelSpec(
                     slug="revised",
                     stage_label="REVISED (CERTIFIED PASS 10/10)",
-                    project_id=_rev("10_castle_cake_topper", "str_10_castle_birthday", "str_10_castle_birthday_c_4d21de"),
+                    project_id=_rev("10_castle_cake_topper", "proj_w2_10_castle", "proj_w2_10_castle"),
                     is_revised=True,
-                    revised_note="CERTIFIED PASS 10/10: Unmistakable '!' dot aperture + un-occluded multi-window castle & cloud stars",
+                    revised_note="CERTIFIED PASS 10/10 (Wave 3 storybook_display): Unmistakable '!' dot aperture + crisp castle turrets & cloud stars",
                 ),
             ),
         ),
@@ -641,9 +645,9 @@ def build_default_arcs(
                 AnnotatedPanelSpec(
                     slug="revised",
                     stage_label="REVISED (CERTIFIED PASS 10/10)",
-                    project_id=_rev("15_retro_camper_ornament", "aes_15_retro_camper", "aes_15_retro_camper_coas_57dd52"),
+                    project_id=_rev("15_retro_camper_ornament", "proj_w2_15_camper", "proj_w2_15_camper"),
                     is_revised=True,
-                    revised_note="CERTIFIED PASS 10/10: Crisp VW headlight & V-nose bumper + coral sunset + 1-piece 'ROAD TRIP' plaque",
+                    revised_note="CERTIFIED PASS 10/10 (Wave 3 retro_rounded): Crisp VW headlight & V-nose bumper + coral wave sunset + 1-piece 'ROAD TRIP' plaque",
                 ),
             ),
         ),
@@ -849,6 +853,147 @@ def build_default_arcs(
                 ),
             ),
         ),
+        CraftArcSpec(
+            arc_id="21_sleigh_reindeer_believe",
+            title="21 — Sleigh & Reindeer ('BELIEVE', 5x7\" Arch)",
+            project_prefix="hol_21_sleigh_reindeer",
+            panels=(
+                AnnotatedPanelSpec(
+                    slug="before",
+                    stage_label="BEFORE (CRITIQUE R5)",
+                    project_id="hol_21_sleigh_reindeer_r5",
+                    callouts=(
+                        DefectCallout(
+                            cx_norm=0.77,
+                            cy_norm=0.33,
+                            rx_norm=0.08,
+                            ry_norm=0.07,
+                            text="antlerless reindeer head?!\nzero rack or crown",
+                            side="right",
+                            anchor_norm=0.33,
+                            tilt_deg=1.8,
+                            bend=0.14,
+                            seed=211,
+                        ),
+                        DefectCallout(
+                            cx_norm=0.35,
+                            cy_norm=0.44,
+                            rx_norm=0.20,
+                            ry_norm=0.11,
+                            text="brick sleigh slab\n+ zero 'BELIEVE' plaque",
+                            side="left",
+                            anchor_norm=0.45,
+                            tilt_deg=-2.0,
+                            bend=-0.16,
+                            seed=212,
+                        ),
+                    ),
+                ),
+                AnnotatedPanelSpec(
+                    slug="revised",
+                    stage_label="REVISED (CERTIFIED PASS 10/10)",
+                    project_id=_rev("21_sleigh_reindeer_believe", "hol_21_sleigh_reindeer_r3", "hol_21_sleigh_reindeer_r3"),
+                    is_revised=True,
+                    revised_note="CERTIFIED PASS 10/10 (BlindEye 7.6): Leaping reindeer with crisp antlers, full yellow moon & classic_serif 'BELIEVE' stencil",
+                ),
+            ),
+        ),
+        CraftArcSpec(
+            arc_id="22_winter_gingerbread_lantern",
+            title="22 — Winter Gingerbread Lantern (5x7\" Arch LED)",
+            project_prefix="hol_22_winter_gingerbread",
+            panels=(
+                AnnotatedPanelSpec(
+                    slug="critique",
+                    stage_label="CRITIQUE ROUND (r3)",
+                    project_id="hol_22_winter_gingerbread_r3",
+                    callouts=(
+                        DefectCallout(
+                            cx_norm=0.41,
+                            cy_norm=0.55,
+                            rx_norm=0.06,
+                            ry_norm=0.05,
+                            text="melted crimson candy\nsplatters on gable",
+                            side="left",
+                            anchor_norm=0.54,
+                            tilt_deg=-1.8,
+                            bend=0.14,
+                            seed=221,
+                        ),
+                        DefectCallout(
+                            cx_norm=0.69,
+                            cy_norm=0.77,
+                            rx_norm=0.09,
+                            ry_norm=0.06,
+                            text="shredded crimson\npeppermint swirls",
+                            side="right",
+                            anchor_norm=0.76,
+                            tilt_deg=1.6,
+                            bend=-0.15,
+                            seed=222,
+                        ),
+                    ),
+                ),
+                AnnotatedPanelSpec(
+                    slug="revised",
+                    stage_label="REVISED (CERTIFIED PASS 10/10)",
+                    project_id=_rev("22_winter_gingerbread_lantern", "hol_22_winter_gingerbread_lantern", "hol_22_winter_gingerbread_lantern"),
+                    is_revised=True,
+                    revised_note="CERTIFIED PASS 10/10 (BlindEye 7.5): 8L warm monochrome backlit arch LED lantern with clean roof/window silhouettes",
+                ),
+            ),
+        ),
+        CraftArcSpec(
+            arc_id="23_aurora_cabin_contour_relief_8x8",
+            title="23 — Aurora Cabin Contour-Relief (8x8\" Arch, 15L)",
+            project_prefix="flagship_8x8_aurora_cabin",
+            panels=(
+                AnnotatedPanelSpec(
+                    slug="critique",
+                    stage_label="WAVE 3 FLAGSHIP (15L CONTOUR-RELIEF)",
+                    project_id="flagship_8x8_aurora_cabin",
+                    revised_note="Braided aurora/river wave lattice + warm backlit windows (0.000mm WASM, 0 VM err, 149.07 KB, Gate 11 PASS, BlindEye 7.8; 3 snow/spot polish items flagged)",
+                    callouts=(
+                        DefectCallout(
+                            cx_norm=0.23,
+                            cy_norm=0.61,
+                            rx_norm=0.045,
+                            ry_norm=0.045,
+                            text="left window cutout caught\na dark green blob",
+                            side="left",
+                            anchor_norm=0.54,
+                            tilt_deg=-1.8,
+                            bend=0.14,
+                            seed=231,
+                        ),
+                        DefectCallout(
+                            cx_norm=0.22,
+                            cy_norm=0.74,
+                            rx_norm=0.14,
+                            ry_norm=0.09,
+                            text="why is the foreground snow\ndrift Petal Blush pink?!",
+                            side="left",
+                            anchor_norm=0.76,
+                            tilt_deg=1.5,
+                            bend=-0.16,
+                            seed=232,
+                        ),
+                        DefectCallout(
+                            cx_norm=0.73,
+                            cy_norm=0.85,
+                            rx_norm=0.06,
+                            ry_norm=0.05,
+                            text="green spot in the\nriver bend",
+                            side="right",
+                            anchor_norm=0.83,
+                            tilt_deg=1.8,
+                            bend=0.15,
+                            seed=233,
+                        ),
+                    ),
+                ),
+            ),
+        ),
     ]
 
 
@@ -882,7 +1027,7 @@ def generate_gallery(
     md_lines: List[str] = [
         "# r/CardstockShadowbox — Red-Pen Critique & Revision Visual Gallery",
         "",
-        "Automated red-pen marker annotations pinpointing exact visual/structural defects across all 7 hero & typography arcs, paired with their latest revised renders.",
+        "Automated red-pen marker annotations pinpointing exact visual/structural defects across all 10 hero, typography & contour-relief arcs, paired with their latest revised or flagship renders.",
         "",
     ]
 

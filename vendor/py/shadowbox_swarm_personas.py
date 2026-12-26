@@ -641,9 +641,12 @@ def synthesize_hybrid_interior_planes(
 
     plane_roles_hyb = list((sem.get("adaptation_metrics") or {}).get("plane_roles") or [])
     eff_style_hyb = str(
-        (plan or {}).get("style_profile") or getattr(spec, "style_profile", "classic") or "classic"
+        sem.get("style_profile") or (plan or {}).get("style_profile") or getattr(spec, "style_profile", "classic") or "classic"
     ).strip().lower()
     zp_list_hyb = list((plan or {}).get("z_planes") or [])
+    sem_meta_hyb = list(sem.get("layer_metadata") or [])
+    sem_sub_hyb = list(sem.get("sub_stack_bondings") or []) if sem.get("sub_stack_bondings") is not None else []
+    sem_rings_hyb = list(sem.get("vector_rings_mm") or [])
     raw_meta_by_old: Dict[int, Dict[str, Any]] = {}
     spec_finishes_hyb = {
         str(hx).strip().upper(): str(fn).strip().lower()
@@ -665,9 +668,13 @@ def synthesize_hybrid_interior_planes(
                     matched_zp = zp
                     break
         row_meta: Dict[str, Any] = {}
+        if old_idx_m < len(sem_meta_hyb) and isinstance(sem_meta_hyb[old_idx_m], dict):
+            row_meta.update({k: v for k, v in sem_meta_hyb[old_idx_m].items() if v is not None})
+        if old_idx_m < len(sem_sub_hyb) and sem_sub_hyb[old_idx_m] and not row_meta.get("sub_stack_bonding"):
+            row_meta["sub_stack_bonding"] = str(sem_sub_hyb[old_idx_m])
         if isinstance(matched_zp, dict):
             for mk in ("ramp_group", "texture_op", "depth_zone_id", "sub_stack_bonding", "layer_thickness_mm", "paper_finish"):
-                if matched_zp.get(mk) is not None:
+                if mk not in row_meta and matched_zp.get(mk) is not None:
                     row_meta[mk] = matched_zp[mk]
         if "paper_finish" not in row_meta and col_m in spec_finishes_hyb:
             row_meta["paper_finish"] = spec_finishes_hyb[col_m]
@@ -689,6 +696,7 @@ def synthesize_hybrid_interior_planes(
         meta_old = dict(raw_meta_by_old.get(old_i) or {})
         tex_op_i = meta_old.get("texture_op") if eff_style_hyb == "contour_relief" else None
         fin_i = meta_old.get("paper_finish") or "matte"
+        rings_i = list(sem_rings_hyb[old_i]) if old_i < len(sem_rings_hyb) and sem_rings_hyb[old_i] else None
         m_b = m > 0
         role_i = str(plane_roles_hyb[old_i]) if old_i < len(plane_roles_hyb) else ""
         if _crisp_role_re.search(role_i) and m_b.any():
@@ -742,7 +750,8 @@ def synthesize_hybrid_interior_planes(
                 fill_hex=col,
                 name=f"L{new_i:02d}_Hybrid_Organic",
                 crisp_hero_mask=crisp_mask_i,
-                texture_op=tex_op_i,
+                rings_mm_override=rings_i,
+                texture_op=None if rings_i else tex_op_i,
                 paper_finish=fin_i,
             )
             pl["bonding"] = bond
@@ -879,11 +888,13 @@ def synthesize_hybrid_interior_planes(
                 )
             plaque_plane["bonding"] = "FOAM_TAPE"
             planes.append(plaque_plane)
+            out_layer_metadata.append({"sub_stack_bonding": "FOAM_SPACER"})
             host_idx = len(planes) - 1
             letters_plane = plaque_res.get("letters")
             if letters_plane is not None and not getattr(letters_plane.get("geom_mm"), "is_empty", True):
                 letters_plane["bonding"] = "FLAT_GLUE"
                 planes.append(letters_plane)
+                out_layer_metadata.append({"sub_stack_bonding": "FLAT_GLUE"})
                 mp_indices.append(len(planes) - 1)
             for pp in plaque_res.get("pen_draw_paths") or []:
                 p_copy = dict(pp)
@@ -907,6 +918,24 @@ def synthesize_hybrid_interior_planes(
         if p.get("host_layer_idx") is not None and 0 <= int(p["host_layer_idx"]) < len(planes)
     ]
 
+    out_meta_trimmed = list(out_layer_metadata[:len(planes)])
+    while len(out_meta_trimmed) < len(planes):
+        out_meta_trimmed.append({})
+    has_sub_stack_hyb = bool(
+        eff_style_hyb == "contour_relief"
+        or sem.get("sub_stack_bondings") is not None
+        or any(isinstance(m, dict) and m.get("sub_stack_bonding") is not None for m in out_meta_trimmed)
+    )
+    out_sub_stack_bondings: Optional[List[str]] = None
+    if has_sub_stack_hyb and planes:
+        out_sub_stack_bondings = [
+            str(
+                (out_meta_trimmed[i] if isinstance(out_meta_trimmed[i], dict) else {}).get("sub_stack_bonding")
+                or ("FOAM_SPACER" if out_bondings[i] == "FOAM_TAPE" else ("ADHESIVE_SHEET" if i == 0 else "FLAT_GLUE"))
+            )
+            for i in range(len(planes))
+        ]
+
     return {
         "planes": planes,
         "masks": out_masks,
@@ -921,7 +950,8 @@ def synthesize_hybrid_interior_planes(
         "vector_layer_paths_pt": out_d_pt,
         "vector_rings_mm": out_rings_mm,
         "style_profile": eff_style_hyb,
-        "layer_metadata": out_layer_metadata[:len(planes)],
+        "layer_metadata": out_meta_trimmed,
+        "sub_stack_bondings": out_sub_stack_bondings,
         "text_boxes": list(sem.get("text_boxes") or []),
         "peeler_result": sem.get("peeler_result"),
     }

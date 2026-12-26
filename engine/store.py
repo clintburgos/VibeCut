@@ -471,6 +471,25 @@ def load_editable_state(project_dir: Path) -> Dict[str, Any]:
             ),
             "interior_pens": list(payload.get("interior_pens", [])),
             "interior_multipiece_layers": list(payload.get("interior_multipiece_layers", [])),
+            "interior_sub_stack_bondings": (
+                list(payload["interior_sub_stack_bondings"])
+                if isinstance(payload.get("interior_sub_stack_bondings"), list)
+                else None
+            ),
+            "interior_layer_meta": (
+                list(payload["interior_layer_meta"])
+                if isinstance(payload.get("interior_layer_meta"), list)
+                else (
+                    list(payload["interior_layer_metadata"])
+                    if isinstance(payload.get("interior_layer_metadata"), list)
+                    else None
+                )
+            ),
+            "interior_vector_rings_mm": (
+                list(payload["interior_vector_rings_mm"])
+                if isinstance(payload.get("interior_vector_rings_mm"), list)
+                else None
+            ),
             "text_boxes": list(payload.get("text_boxes", [])),
             "pad_px": int(payload.get("pad_px", 25)),
             "ppm": ppm_val,
@@ -670,6 +689,13 @@ def persist_project(
         "interior_bondings": int_bondings,
         "interior_pens": json_safe(ctx.get("interior_pens", [])),
         "interior_multipiece_layers": json_safe(ctx.get("interior_multipiece_layers", [])),
+        "interior_sub_stack_bondings": json_safe(ctx.get("interior_sub_stack_bondings")),
+        "interior_layer_meta": json_safe(
+            ctx.get("interior_layer_metadata")
+            if ctx.get("interior_layer_metadata") is not None
+            else ctx.get("interior_layer_meta")
+        ),
+        "interior_vector_rings_mm": json_safe(ctx.get("interior_vector_rings_mm")),
         "text_boxes": json_safe(_compact_text_boxes(ctx.get("text_boxes", []))),
         "pad_px": int(ctx.get("pad_px", 25)),
         "ppm": float(ctx["ppm"]),

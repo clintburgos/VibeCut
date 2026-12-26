@@ -150,6 +150,7 @@ from engine.progress import ProgressReporter
 from engine.store import json_safe
 from syncs.studio_syncs import (
     STUDIO_BUS,
+    _derive_sub_stack_bondings_from_meta,
     _get_layer_metadata,
     _normalize_vector_rings_mm,
     _preserve_unmodified_vector_state,
@@ -2179,13 +2180,18 @@ def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) 
         for idx, b in enumerate(hyb["bondings"])
     ]
     ctx["interior_pens"] = [dict(p) for p in (hyb.get("pen_draw_paths") or [])]
+    hyb_lm = hyb.get("layer_metadata") if hyb.get("layer_metadata") is not None else hyb.get("layer_meta")
+    if isinstance(hyb_lm, list) and len(hyb_lm) == len(hyb["masks"]):
+        _set_layer_metadata(ctx, hyb_lm, interior=True)
     hyb_ssb = hyb.get("sub_stack_bondings")
     if isinstance(hyb_ssb, list) and len(hyb_ssb) == len(hyb["masks"]):
         ctx["sub_stack_bondings"] = [str(b) for b in hyb_ssb]
         ctx["interior_sub_stack_bondings"] = list(ctx["sub_stack_bondings"])
-    hyb_lm = hyb.get("layer_metadata") if hyb.get("layer_metadata") is not None else hyb.get("layer_meta")
-    if isinstance(hyb_lm, list) and len(hyb_lm) == len(hyb["masks"]):
-        _set_layer_metadata(ctx, hyb_lm, interior=True)
+    else:
+        derived_hyb_ssb = _derive_sub_stack_bondings_from_meta(hyb_lm, len(hyb["masks"]))
+        if derived_hyb_ssb is not None:
+            ctx["sub_stack_bondings"] = derived_hyb_ssb
+            ctx["interior_sub_stack_bondings"] = list(derived_hyb_ssb)
     hyb_vr_norm = _normalize_vector_rings_mm(hyb.get("vector_rings_mm"), len(hyb["masks"]))
     if hyb_vr_norm is not None:
         ctx["interior_vector_rings_mm"] = list(hyb_vr_norm)

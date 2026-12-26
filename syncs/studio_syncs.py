@@ -177,6 +177,71 @@ def _remap_layer_seq(seq: Any, mapped_old_idxs: Sequence[Optional[int]], *, pad_
     return out
 
 
+def _derive_sub_stack_bondings_from_meta(raw_meta: Any, n_layers: int) -> Optional[List[str]]:
+    """Derive per-layer sub_stack_bondings from layer_metadata when explicit sub_stack_bondings are absent."""
+    if not isinstance(raw_meta, list) or len(raw_meta) != int(n_layers) or int(n_layers) <= 0:
+        return None
+    out: List[str] = []
+    for idx, entry in enumerate(raw_meta):
+        if isinstance(entry, dict):
+            raw_v = entry.get("sub_stack_bonding") or ("BASE" if idx == 0 else entry.get("bonding") or "FLAT_GLUE")
+            out.append(str(raw_v).strip().upper() or ("BASE" if idx == 0 else "FLAT_GLUE"))
+        else:
+            out.append("BASE" if idx == 0 else "FLAT_GLUE")
+    return out
+
+
+def _apply_layer_color_overrides_to_plan(plan: Any, overrides: Any) -> Any:
+    """Return a shallow-copied adaptation_plan with z_planes/layer_roles updated for explicit layer_color_overrides."""
+    if not isinstance(plan, dict) or not isinstance(overrides, dict) or not overrides:
+        return plan
+    ov_norm: Dict[int, str] = {}
+    for raw_k, raw_v in overrides.items():
+        k_str = str(raw_k).strip().upper()
+        if k_str.startswith("L"):
+            k_str = k_str[1:]
+        try:
+            k_idx = int(k_str)
+            ov_norm[k_idx] = normalize_hex_color(str(raw_v))
+        except (TypeError, ValueError):
+            continue
+    if not ov_norm:
+        return plan
+
+    def _patch_planes(planes: Any) -> Any:
+        if not isinstance(planes, list):
+            return planes
+        patched: List[Any] = []
+        for entry in planes:
+            if isinstance(entry, dict) and entry.get("z_idx") is not None:
+                try:
+                    zi = int(entry["z_idx"])
+                except (TypeError, ValueError):
+                    zi = -1
+                if zi in ov_norm:
+                    ec = dict(entry)
+                    ec["swatch_hex"] = ov_norm[zi]
+                    ec["swatch_name"] = ov_norm[zi]
+                    patched.append(ec)
+                    continue
+            patched.append(entry)
+        return patched
+
+    out = dict(plan)
+    if "z_planes" in out:
+        out["z_planes"] = _patch_planes(out.get("z_planes"))
+    if "layer_roles" in out:
+        out["layer_roles"] = _patch_planes(out.get("layer_roles"))
+    if isinstance(out.get("raw_plan"), dict):
+        rp = dict(out["raw_plan"])
+        if "z_planes" in rp:
+            rp["z_planes"] = _patch_planes(rp.get("z_planes"))
+        if "layer_roles" in rp:
+            rp["layer_roles"] = _patch_planes(rp.get("layer_roles"))
+        out["raw_plan"] = rp
+    return out
+
+
 def _remap_frame_sub_stack_bondings(
     cur_ssb: Any,
     mapped_old_idxs: Sequence[Optional[int]],
@@ -848,15 +913,16 @@ def _on_decompose(ctx: Dict[str, Any]) -> str:
         ctx["spec"] = sp
     ctx.update(dec)
     n_dec = len(dec["masks"])
+    raw_dec_lm = dec.get("layer_metadata") if dec.get("layer_metadata") is not None else dec.get("layer_meta")
+    _set_layer_metadata(ctx, raw_dec_lm if isinstance(raw_dec_lm, list) else None, interior=True)
     raw_ssb = dec.get("sub_stack_bondings")
     if isinstance(raw_ssb, list) and len(raw_ssb) == n_dec:
         ctx["sub_stack_bondings"] = [str(b) for b in raw_ssb]
         ctx["interior_sub_stack_bondings"] = list(ctx["sub_stack_bondings"])
     else:
-        ctx["sub_stack_bondings"] = None
-        ctx["interior_sub_stack_bondings"] = None
-    raw_dec_lm = dec.get("layer_metadata") if dec.get("layer_metadata") is not None else dec.get("layer_meta")
-    _set_layer_metadata(ctx, raw_dec_lm if isinstance(raw_dec_lm, list) else None, interior=True)
+        derived_ssb = _derive_sub_stack_bondings_from_meta(raw_dec_lm, n_dec)
+        ctx["sub_stack_bondings"] = derived_ssb
+        ctx["interior_sub_stack_bondings"] = list(derived_ssb) if derived_ssb is not None else None
     norm_dec_vr = _normalize_vector_rings_mm(dec.get("vector_rings_mm"), n_dec)
     ctx["vector_rings_mm"] = norm_dec_vr
     ctx["interior_vector_rings_mm"] = list(norm_dec_vr) if isinstance(norm_dec_vr, list) else None
@@ -963,15 +1029,21 @@ def _on_prepare_edit_stack(ctx: Dict[str, Any]) -> str:
     ctx["pen_draw_paths"] = pens
     ctx["bondings"] = bondings
     ctx["desired_bondings"] = list(bondings)
-    int_ssb = ctx.get("interior_sub_stack_bondings")
-    ctx["sub_stack_bondings"] = (
-        list(int_ssb) if (not compressed and isinstance(int_ssb, list) and len(int_ssb) == len(masks)) else None
-    )
     int_lm = ctx.get("interior_layer_metadata") if ctx.get("interior_layer_metadata") is not None else ctx.get("interior_layer_meta")
     _set_layer_metadata(
         ctx,
         int_lm if (not compressed and isinstance(int_lm, list) and len(int_lm) == len(masks)) else None,
     )
+    int_ssb = ctx.get("interior_sub_stack_bondings")
+    if not compressed and isinstance(int_ssb, list) and len(int_ssb) == len(masks):
+        ctx["sub_stack_bondings"] = list(int_ssb)
+    elif not compressed:
+        derived_edit_ssb = _derive_sub_stack_bondings_from_meta(int_lm, len(masks))
+        ctx["sub_stack_bondings"] = derived_edit_ssb
+        if derived_edit_ssb is not None:
+            ctx["interior_sub_stack_bondings"] = list(derived_edit_ssb)
+    else:
+        ctx["sub_stack_bondings"] = None
     int_vr = _normalize_vector_rings_mm(ctx.get("interior_vector_rings_mm"), len(masks))
     ctx["vector_rings_mm"] = list(int_vr) if (not compressed and isinstance(int_vr, list)) else None
     ctx["vector_layer_paths_pt"] = None
@@ -1462,6 +1534,13 @@ def _on_apply_frame(ctx: Dict[str, Any]) -> str:
         if isinstance(cur_lm, list):
             _set_layer_metadata(ctx, _remap_layer_seq(cur_lm, mapped_old, pad_value={}))
         cur_ssb = ctx.get("sub_stack_bondings")
+        if not isinstance(cur_ssb, list) and str(getattr(sp, "style_profile", "classic") or "classic").strip().lower() == "contour_relief":
+            cur_ssb = _derive_sub_stack_bondings_from_meta(cur_lm, len(old_masks))
+            if not isinstance(cur_ssb, list) and len(ctx.get("bondings") or []) >= len(old_masks):
+                cur_ssb = [
+                    "BASE" if idx == 0 else ("FOAM_SPACER" if str(b).upper() == "FOAM_TAPE" else "ADHESIVE_SHEET")
+                    for idx, b in enumerate(list(ctx.get("bondings") or [])[:len(old_masks)])
+                ]
         if isinstance(cur_ssb, list):
             ctx["sub_stack_bondings"] = _remap_frame_sub_stack_bondings(
                 cur_ssb, mapped_old, getattr(sp, "style_profile", "classic")
@@ -1745,7 +1824,9 @@ def _on_certify(ctx: Dict[str, Any]) -> str:
         allow_multipiece_applique=bool(sp.allow_multipiece_applique),
         multipiece_layer_indices=mp_idxs,
         custom_text=sp.custom_text,
-        adaptation_plan=ctx.get("adaptation_plan"),
+        adaptation_plan=_apply_layer_color_overrides_to_plan(
+            ctx.get("adaptation_plan"), getattr(sp, "layer_color_overrides", None)
+        ),
         focal_heroes=focal_heroes,
         text_layer_idx=_resolve_text_layer_idx(ctx),
         text_style=ctx.get("text_style"),

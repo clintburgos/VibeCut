@@ -7,6 +7,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import hashlib
 import io
@@ -540,6 +541,73 @@ def _create_deterministic_mock_app() -> Tuple[FastAPI, Dict[str, Any]]:
                 {"label": "Build Cricut Cut Files", "message": "Build Cricut Cut Files", "run_tool": "build_and_validate_shadowbox"}
             ],
         }
+        if state_box.get("hold_stage_stream"):
+            state_box["hold_stage_stream"] = False
+            state_box["release_held_stream"] = False
+            thumb_b64 = base64.b64encode(png_adapted).decode("ascii")
+            thumb_url = f"data:image/png;base64,{thumb_b64}"
+
+            async def _held_gen() -> Any:
+                plan_ev = {
+                    "type": "plan",
+                    "stages": [
+                        {"id": "artwork", "label": "Concept Art"},
+                        {"id": "adapt", "label": "Director Plan"},
+                        {"id": "decompose", "label": "Layer CSG"},
+                        {"id": "shape", "label": "Peel & Frame"},
+                        {"id": "certify", "label": "Joy Xtra QA"},
+                    ],
+                    "elapsed_ms": 120,
+                }
+                yield f"data: {json.dumps(plan_ev)}\n\n"
+                adapt_ev = {
+                    "type": "stage",
+                    "stage_id": "adapt",
+                    "status": "active",
+                    "message": "Directing flat cardstock adaptation (balanced)…",
+                    "detail": "Gemini Director • 6 swatches",
+                    "elapsed_ms": 400,
+                    "progress_pct": 42,
+                    "adaptation_plan": {
+                        "subject_essence": "Hero reindeer silhouette over layered pine ridge",
+                        "director_notes": "Elevated sleigh contrast on crimson glitter plane",
+                    },
+                    "preview": {
+                        "slot": "adapted",
+                        "label": "Adapted Art",
+                        "data_url": thumb_url,
+                    },
+                }
+                yield f"data: {json.dumps(adapt_ev)}\n\n"
+                orch_ev = {
+                    "type": "orchestration",
+                    "round_idx": 1,
+                    "message": "Verifying mat peel necks & foam spacers",
+                    "detail": "All necks >= 1.35 mm",
+                    "elapsed_ms": 900,
+                    "progress_pct": 78,
+                    "metadata": {
+                        "qa_score": "10/10",
+                        "foam": {"distinct_foam_z_levels": 3},
+                        "peel": {"min_neck_mm": 1.4},
+                        "cut": {"est_cut_min": 11.2},
+                    },
+                }
+                yield f"data: {json.dumps(orch_ev)}\n\n"
+                state_box["stream_holding"] = True
+                try:
+                    for _ in range(400):
+                        if state_box.get("release_held_stream"):
+                            break
+                        if await request.is_disconnected():
+                            state_box["aborted_streams"] = int(state_box.get("aborted_streams", 0)) + 1
+                            return
+                        await asyncio.sleep(0.025)
+                    yield f"data: {json.dumps(payload)}\n\n"
+                finally:
+                    state_box["stream_holding"] = False
+
+            return StreamingResponse(_held_gen(), media_type="text/event-stream")
         return StreamingResponse(iter([f"data: {json.dumps(payload)}\n\n"]), media_type="text/event-stream")
 
     @app.get("/api/projects/{pid}/files/{fname}")
@@ -1014,6 +1082,112 @@ def run_suite(update_goldens: bool = False) -> int:
             _assert_or_update_golden("11_limited_palette_finishes_1440_light.png", cdp.screenshot_png(), update_goldens)
             print("[PASS] Journey 7: Limited Palette & Paper Finish Indicators (Dark & Light)")
 
+            # ---------------------------------------------------------------
+            # Journey 8: Message Queue, Send Now (Steer) & Live Thinking Traces
+            # ---------------------------------------------------------------
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            mock_state["hold_stage_stream"] = True
+            cdp.eval_js("""
+                const inp = document.getElementById('chat-input');
+                inp.value = 'A winter sleigh flying over snowy pine trees with golden stars and reindeer';
+                document.getElementById('chat-send-btn').click();
+            """)
+            deadline_hold = time.monotonic() + 8.0
+            while time.monotonic() < deadline_hold and not mock_state.get("stream_holding"):
+                time.sleep(0.03)
+            assert mock_state.get("stream_holding"), "Expected SSE stage stream to enter held in-flight state"
+
+            cdp.wait_for(
+                "!document.getElementById('chat-tool-activity').classList.contains('hidden') && "
+                "document.querySelectorAll('#tool-trace-log .tool-trace-item').length >= 4"
+            )
+            # Queue two follow-up messages while in-flight
+            cdp.eval_js("""
+                const inp = document.getElementById('chat-input');
+                inp.value = 'Add MERRY CHRISTMAS stencil plaque';
+                document.getElementById('chat-send-btn').click();
+                inp.value = 'Switch frame to scalloped';
+                document.getElementById('chat-send-btn').click();
+            """)
+            cdp.wait_for("document.querySelectorAll('#chat-queue-list .chat-queue-item').length === 2")
+            # Freeze the elapsed timer labels deterministically for golden screenshot capture
+            cdp.eval_js("""
+                document.getElementById('tool-activity-elapsed').textContent = '1s';
+                document.querySelectorAll('#tool-trace-log .tool-trace-time').forEach((el, idx) => {
+                  el.textContent = `+0.${idx + 1}s`;
+                });
+            """)
+
+            j8_live = cdp.eval_js("""
+                return {
+                  sendBtnText: document.getElementById('chat-send-btn').textContent.trim(),
+                  sendBtnDisabled: document.getElementById('chat-send-btn').disabled,
+                  sendNowVisible: !document.getElementById('chat-send-now-btn').classList.contains('hidden'),
+                  queueTitle: document.getElementById('chat-queue-title').textContent.trim(),
+                  queueCount: document.querySelectorAll('#chat-queue-list .chat-queue-item').length,
+                  stagePills: Array.from(document.querySelectorAll('#tool-stage-pills .tool-stage-pill')).map(el => el.textContent.trim()),
+                  traceText: document.getElementById('tool-trace-log').textContent,
+                  livePreviewVisible: !document.getElementById('tool-live-preview-wrap').classList.contains('hidden'),
+                  physicsText: document.getElementById('tool-activity-physics').textContent,
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert not j8_live["sendBtnDisabled"] and j8_live["sendBtnText"] == "Queue (3)", f"Expected enabled Queue (3) button, got {j8_live}"
+            assert j8_live["sendNowVisible"], f"Expected Send Now button while busy: {j8_live}"
+            assert j8_live["queueTitle"] == "Queued (2)" and j8_live["queueCount"] == 2, f"Queue tray mismatch: {j8_live}"
+            assert len(j8_live["stagePills"]) >= 5 and any("Director Plan" in s for s in j8_live["stagePills"]), f"Missing stage pills: {j8_live}"
+            assert "Hero reindeer silhouette" in j8_live["traceText"] and "crimson glitter" in j8_live["traceText"], f"Missing Director thoughts: {j8_live}"
+            assert j8_live["livePreviewVisible"] and "3 foam Z-levels" in j8_live["physicsText"], f"Missing live preview or physics: {j8_live}"
+            assert not j8_live["overflow"]
+            _assert_or_update_golden("12_queue_and_live_thinking_trace_1440_dark.png", cdp.screenshot_png(), update_goldens)
+
+            # Remove item #2 from queue, then release stream and verify item #1 auto-drains & runs!
+            cdp.eval_js("document.querySelectorAll('#chat-queue-list .chat-queue-item')[1].querySelector('button[aria-label^=\"Remove\"]').click();")
+            assert cdp.eval_js("return document.querySelectorAll('#chat-queue-list .chat-queue-item').length === 1;")
+            mock_state["release_held_stream"] = True
+            cdp.wait_for(
+                "document.getElementById('chat-queue-tray').classList.contains('hidden') && "
+                "document.getElementById('chat-tool-activity').classList.contains('hidden') && "
+                "Array.from(document.querySelectorAll('.msg-bubble--user')).some(el => el.textContent.includes('Add MERRY CHRISTMAS stencil plaque'))"
+            )
+
+            # Now test immediate steering ("Send Now") interrupting an in-flight stream
+            mock_state["hold_stage_stream"] = True
+            cdp.eval_js("""
+                const inp = document.getElementById('chat-input');
+                inp.value = 'Build another winter lantern scene with snowy pines and glowing windows';
+                document.getElementById('chat-send-btn').click();
+            """)
+            deadline_hold2 = time.monotonic() + 8.0
+            while time.monotonic() < deadline_hold2 and not mock_state.get("stream_holding"):
+                time.sleep(0.03)
+            assert mock_state.get("stream_holding"), "Expected second stream to hold before Send Now steer"
+            cdp.eval_js("""
+                const inp = document.getElementById('chat-input');
+                inp.value = 'What size options work best for a card?';
+                document.getElementById('chat-send-now-btn').click();
+            """)
+            cdp.wait_for(
+                "document.getElementById('chat-tool-activity').classList.contains('hidden') && "
+                "Array.from(document.querySelectorAll('.thinking-trace-summary')).some(el => el.textContent.includes('Steered Mid-Run')) && "
+                "Array.from(document.querySelectorAll('.msg-bubble--user')).some(el => el.textContent.includes('What size options work best for a card?'))"
+            )
+            j8_done = cdp.eval_js("""
+                const traces = Array.from(document.querySelectorAll('.thinking-trace-details'));
+                if (traces.length) traces[traces.length - 1].open = true;
+                return {
+                  traceDisclosures: traces.length,
+                  hasSteeredSummary: traces.some(d => d.textContent.includes('Steered Mid-Run')),
+                  lastTraceRows: traces.length ? traces[traces.length - 1].querySelectorAll('.thinking-trace-row').length : 0,
+                  sendBtnIdleText: document.getElementById('chat-send-btn').textContent.trim(),
+                  sendNowHiddenIdle: document.getElementById('chat-send-now-btn').classList.contains('hidden'),
+                };
+            """)
+            assert j8_done["traceDisclosures"] >= 3 and j8_done["hasSteeredSummary"] and j8_done["lastTraceRows"] >= 2, f"Persisted trace check failed: {j8_done}"
+            assert j8_done["sendBtnIdleText"] == "Send" and j8_done["sendNowHiddenIdle"], f"Idle composer reset failed: {j8_done}"
+            print("[PASS] Journey 8: Message Queue Auto-Drain, Send Now Immediate Steer & Live/Persisted Thinking Traces")
+
             _collect_errors()
             assert not unexpected_errors, f"Unexpected browser console/network errors: {unexpected_errors}"
         finally:
@@ -1026,7 +1200,7 @@ def run_suite(update_goldens: bool = False) -> int:
             server.should_exit = True
             srv_thread.join(timeout=5)
 
-    print(f"UI E2E & GOLDENS SUITE PASS (7/7 journeys) in {time.perf_counter() - t0:.2f}s.")
+    print(f"UI E2E & GOLDENS SUITE PASS (8/8 journeys) in {time.perf_counter() - t0:.2f}s.")
     return 0
 
 

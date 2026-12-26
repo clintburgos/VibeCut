@@ -1,0 +1,34 @@
+CARDSTOCK STUDIO - CRICUT JOY XTRA BUNDLE (hol_22_winter_gingerbread_lantern)
+Mode: led_lightbox | Size: 127.00 x 177.80 mm
+Layers: 8 | Mats: 8 | Pen Layers: 0
+Est. Cut Time: 11.0 min | Est. Material Cost: $1.86
+QA Certification: 10/10 PASS
+
+RECOMMENDED MATERIALS:
+- Cardstock: 65-80 lb (176-216 gsm) Medium Cardstock (80 lb) (solid-core matte)
+- Mat: Cricut Joy Xtra LightGrip Mat (8.5 x 11 in) + Fine-Point Blade
+- Adhesive: 0.8 mm double-sided foam tape (2.5-3.0 mm perimeter strips only; 0 interior micro-dots in backlit window)
+- LED Lightbox: Cut all sheets from 65 lb Warm Ivory cardstock; SVG layers are tinted back-to-front strictly for visual depth preview.
+- Included Guides: preview_25d.png (front view), assembly_blueprint.png (back-side foam map), 3d_explorer.html
+
+CRICUT DESIGN SPACE IMPORT (4 STEPS):
+1. Upload cricut_joy_xtra.svg to Cricut Design Space (auto-sized 1:1 mm for Joy Xtra).
+2. Select the imported design and click Ungroup (all layers are Basic Cut).
+3. Confirm every layer is set to Basic Cut on its assigned cardstock color.
+   Pen Layers Detected: none (all layers are Basic Cut).
+4. Click Make It -> On Mat -> 8.5 x 11 in LightGrip Mat.
+- Design Space Layer Order: The Canvas Layers Panel displays front-to-back (top layer -> L00), and Make It groups mats alphabetically by hex color. Always assemble back-to-front (L00 -> top layer).
+
+PHYSICAL ASSEMBLY ERGONOMICS:
+- Alignment Pins: Thread two 1.8 mm toothpicks/dowels through the corner registration pinholes across all layers while stacking.
+- Foam Blueprint Orientation: assembly_blueprint.png shows the BACK side of each layer MIRRORED HORIZONTALLY (flip each cutout left-to-right face-down). CYAN = human-sized foam strips & 4 mm square pads (exact dimensions listed below); FLAT GLUE layers glue flush onto their listed host.
+
+LAYER ASSEMBLY STACK (BACK TO FRONT):
+  L00: Warm Ivory (65 lb LED) (#FAF7F0) [Medium Cardstock (80 lb)] - BASE_SHEET
+  L01: Warm Ivory (65 lb LED) (#FAF7F0) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L00] | Strips: 3.0x122.2mm, 3.0x122.2mm, 3.0x155.8mm, 3.0x155.8mm
+  L02: Warm Ivory (65 lb LED) (#FAF7F0) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L01] | Strips: 3.0x122.2mm, 3.0x122.2mm, 3.0x155.8mm, 3.0x155.8mm
+  L03: Warm Ivory (65 lb LED) (#FAF7F0) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L02] | Strips: 3.0x122.2mm, 3.0x122.2mm, 3.0x155.8mm, 3.0x155.8mm
+  L04: Warm Ivory (65 lb LED) (#FAF7F0) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L03] | Strips: 3.0x122.2mm, 3.0x122.2mm, 3.0x155.8mm, 3.0x155.8mm
+  L05: Warm Ivory (65 lb LED) (#FAF7F0) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L04] | Strips: 3.0x122.2mm, 3.0x122.2mm, 3.0x155.8mm, 3.0x155.8mm
+  L06: Warm Ivory (65 lb LED) (#FAF7F0) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L05] | Strips: 3.0x122.2mm, 3.0x122.2mm, 3.0x155.8mm, 3.0x155.8mm
+  L07: Warm Ivory (65 lb LED) (#FAF7F0) [Medium Cardstock (80 lb)] - FOAM_TAPE [Mount on L06] | Strips: 3.0x122.2mm, 3.0x122.2mm, 3.0x155.8mm, 3.0x155.8mm

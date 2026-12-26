@@ -17,7 +17,7 @@
       } catch (_e) {}
     })();
   </script>
-  <link rel="stylesheet" href="styles.css?v=20261225a" />
+  <link rel="stylesheet" href="styles.css?v=20261225b" />
 </head>
 <body>
   <div class="atelier-shell">
@@ -446,7 +446,7 @@
           <!-- Active Conversational Stream -->
           <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
 
-          <!-- Inline Working / Tool Activity Indicator -->
+          <!-- Inline Working / Tool Activity & Live Thinking Trace Indicator -->
           <div id="chat-tool-activity" class="tool-activity-card hidden" aria-live="polite">
             <div class="tool-activity-top">
               <span class="tool-spinner" aria-hidden="true"></span>
@@ -455,10 +455,18 @@
                 <span id="tool-activity-detail">Preparing cardstock procedure</span>
               </div>
               <span id="tool-activity-elapsed" class="tool-activity-elapsed">0s</span>
+              <button id="tool-trace-toggle-btn" type="button" class="btn btn-ghost btn-xs" aria-expanded="true" aria-controls="tool-thinking-drawer">
+                Trace &#9662;
+              </button>
               <button id="progress-cancel-btn" type="button" class="btn btn-ghost btn-xs">Cancel</button>
             </div>
             <div class="tool-progress-track">
               <div id="tool-progress-fill" class="tool-progress-fill" style="width: 12%"></div>
+            </div>
+            <div id="tool-stage-pills" class="tool-stage-pills hidden" aria-label="Pipeline stages"></div>
+            <div id="tool-thinking-drawer" class="tool-thinking-drawer">
+              <ol id="tool-trace-log" class="tool-trace-log" aria-label="Live thinking and pipeline trace"></ol>
+              <div id="tool-live-preview-wrap" class="tool-live-preview-wrap hidden"></div>
             </div>
             <div id="tool-activity-physics" class="tool-physics-strip hidden"></div>
           </div>
@@ -473,6 +481,14 @@
             <span id="composer-brief-summary" class="composer-brief-summary">5&times;7&Prime; Card &middot; Arch Frame &middot; 10 layers &middot; Cut-Only</span>
             <button id="composer-controls-link" type="button" class="link-btn">Show all controls</button>
           </div>
+          <div id="chat-queue-tray" class="chat-queue-tray hidden" role="region" aria-label="Queued messages">
+            <div class="chat-queue-header">
+              <span id="chat-queue-title" class="chat-queue-title">Queued (0)</span>
+              <span class="chat-queue-hint">Runs next automatically &middot; &#8984;/Ctrl+Enter sends immediately</span>
+              <button id="chat-queue-clear-btn" type="button" class="link-btn">Clear</button>
+            </div>
+            <div id="chat-queue-list" class="chat-queue-list"></div>
+          </div>
           <form id="chat-form" class="chat-composer" novalidate>
             <input id="chat-file-input" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" class="sr-only" />
             <button id="chat-upload-btn" type="button" class="composer-icon-btn" title="Attach or drop a reference image (PNG, JPG, WebP)" aria-label="Upload artwork">
@@ -486,6 +502,12 @@
               placeholder="Describe what your cardstock shadow box should depict..."
               aria-label="Message Cardstock Studio assistant"
             ></textarea>
+            <button id="chat-agent-send-btn" type="button" class="btn btn-ghost btn-sm composer-agent-btn hidden" title="Send message directly to the Antigravity host agent">
+              To Agent
+            </button>
+            <button id="chat-send-now-btn" type="button" class="btn btn-secondary composer-send-now-btn hidden" title="Interrupt current step and send immediately (Cmd/Ctrl+Enter)">
+              Send Now
+            </button>
             <button id="chat-send-btn" type="submit" class="btn btn-primary composer-send-btn">
               Send
             </button>
@@ -906,6 +928,6 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=20261225a"></script>
+  <script src="app.js?v=20261225b"></script>
 </body>
 </html>

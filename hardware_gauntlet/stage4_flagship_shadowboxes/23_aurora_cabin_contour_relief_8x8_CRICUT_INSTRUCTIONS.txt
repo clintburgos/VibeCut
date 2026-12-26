@@ -1,0 +1,59 @@
+CARDSTOCK STUDIO - CRICUT JOY XTRA BUNDLE (flagship_8x8_aurora_cabin)
+Mode: shadowbox_framed | Size: 203.20 x 203.20 mm
+Layers: 15 | Mats: 15 | Pen Layers: 0
+Est. Cut Time: 23.0 min | Est. Material Cost: $4.06
+QA Certification: 9/10 FAIL
+
+RECOMMENDED MATERIALS:
+- Cardstock Finishes & Cricut Joy Xtra Material Settings (Per Mat):
+  * Mat 01: Marigold (#F2A922) [matte] -> Medium Cardstock (80 lb)
+  * Mat 02: Midnight Navy (#1B2A4A) [matte] -> Medium Cardstock (80 lb)
+  * Mat 03: Deep Teal (#156B70) [matte] -> Medium Cardstock (80 lb)
+  * Mat 04: Seafoam (#92CFC5) [matte] -> Medium Cardstock (80 lb)
+  * Mat 05: Deep Ocean Blue (#154360) [matte] -> Medium Cardstock (80 lb)
+  * Mat 06: Ice Blue (#CDE4F2) [matte] -> Medium Cardstock (80 lb)
+  * Mat 07: Forest Pine (#1B432C) [matte] -> Medium Cardstock (80 lb)
+  * Mat 08: Turquoise (#2BA8A5) [matte] -> Medium Cardstock (80 lb)
+  * Mat 09: Warm Ivory (#F6F1E3) [glitter] -> Glitter Cardstock
+  * Mat 10: Cinnamon Bark (#864D2A) [matte] -> Medium Cardstock (80 lb)
+  * Mat 11: Petal Blush (#F5D9DE) [matte] -> Medium Cardstock (80 lb)
+  * Mat 12: Charcoal (#3A3F45) [matte] -> Medium Cardstock (80 lb)
+  * Mat 13: Cream Parchment (#EFE3C8) [matte] -> Medium Cardstock (80 lb)
+  * Mat 14: Oatmeal Cream (#DDD0B8) [matte] -> Medium Cardstock (80 lb)
+  * Mat 15: Warm Linen (#EDE4D3) [matte] -> Medium Cardstock (80 lb)
+- Glitter Peel Guard: Glitter cardstock mats require structural peel necks >= 1.35 mm; peel slowly after cut.
+- Mat: Cricut Joy Xtra LightGrip Mat (8.5 x 11 in) + Fine-Point Blade
+- Adhesive: 2.0 mm double-sided foam tape (2.5-3.0 mm strips & 4.0 mm mini foam squares) + double-sided adhesive sheets (ADHESIVE SHEET • FLUSH, 0.05 mm) + precision tacky glue (for FLAT_GLUE layers)
+- Included Guides: preview_25d.png (front view), assembly_blueprint.png (back-side foam map), 3d_explorer.html
+
+CRICUT DESIGN SPACE IMPORT (4 STEPS):
+1. Upload cricut_joy_xtra.svg to Cricut Design Space (auto-sized 1:1 mm for Joy Xtra).
+2. Select the imported design and click Ungroup (all layers are Basic Cut).
+3. Confirm every layer is set to Basic Cut on its assigned cardstock color.
+   Pen Layers Detected: none (all layers are Basic Cut).
+4. Click Make It -> On Mat -> 8.5 x 11 in LightGrip Mat.
+- Design Space Layer Order: The Canvas Layers Panel displays front-to-back (top layer -> L00), and Make It groups mats alphabetically by hex color. Always assemble back-to-front (L00 -> top layer).
+
+PHYSICAL ASSEMBLY ERGONOMICS:
+- Alignment Pins: Thread two 1.8 mm toothpicks/dowels through the corner registration pinholes across all layers while stacking.
+- Foam Blueprint Orientation: assembly_blueprint.png shows the BACK side of each layer MIRRORED HORIZONTALLY (flip each cutout left-to-right face-down). CYAN = human-sized foam strips & 4 mm square pads (exact dimensions listed below); FLAT GLUE layers glue flush onto their listed host.
+- Foam Spacer Block (L12): Use a ~2.0 mm thick craft-foam strip (or 1x stacked 2.0 mm foam-tape squares) along the marked back zones so L12 sits level above adjacent foreground layers.
+- Foam Spacer Block (L13): Use a ~2.0 mm thick craft-foam strip (or 1x stacked 2.0 mm foam-tape squares) along the marked back zones so L13 sits level above adjacent foreground layers.
+- Foam Spacer Block (L14): Use a ~2.0 mm thick craft-foam strip (or 1x stacked 2.0 mm foam-tape squares) along the marked back zones so L14 sits level above adjacent foreground layers.
+
+LAYER ASSEMBLY STACK (BACK TO FRONT):
+  L00: Marigold (#F2A922) [Medium Cardstock (80 lb)] - BASE_SHEET [Zone zone_0_glow]
+  L01: Midnight Navy (#1B2A4A) [Medium Cardstock (80 lb)] - FLAT_GLUE (ADHESIVE SHEET • FLUSH) [Zone zone_1_sky] [Mount on L00]
+  L02: Deep Teal (#156B70) [Medium Cardstock (80 lb)] - FLAT_GLUE (ADHESIVE SHEET • FLUSH) [Zone zone_1_sky] [Mount on L01]
+  L03: Seafoam (#92CFC5) [Medium Cardstock (80 lb)] - FLAT_GLUE (ADHESIVE SHEET • FLUSH) [Zone zone_1_sky] [Mount on L02]
+  L04: Deep Ocean Blue (#154360) [Medium Cardstock (80 lb)] - FLAT_GLUE [Zone zone_2_mountains] [Mount on L03]
+  L05: Ice Blue (#CDE4F2) [Medium Cardstock (80 lb)] - FLAT_GLUE [Zone zone_2_mountains] [Mount on L04]
+  L06: Forest Pine (#1B432C) [Medium Cardstock (80 lb)] - FLAT_GLUE [Zone zone_3_midground] [Mount on L05]
+  L07: Turquoise (#2BA8A5) [Medium Cardstock (80 lb)] - FLAT_GLUE [Zone zone_4_river] [Mount on L06]
+  L08: Warm Ivory (#F6F1E3) [Glitter Cardstock] - FLAT_GLUE [Zone zone_4_river] [Mount on L07]
+  L09: Cinnamon Bark (#864D2A) [Medium Cardstock (80 lb)] - FLAT_GLUE [Zone zone_5_hero] [Mount on L07]
+  L10: Petal Blush (#F5D9DE) [Medium Cardstock (80 lb)] - FLAT_GLUE [Zone zone_6_foreground] [Mount on L08]
+  L11: Charcoal (#3A3F45) [Medium Cardstock (80 lb)] - FLAT_GLUE (ADHESIVE SHEET • FLUSH) [Zone zone_6_foreground] [Mount on L10]
+  L12: Cream Parchment (#EFE3C8) [Medium Cardstock (80 lb)] - FOAM_TAPE (1x2.0mm spacer) [Mount on L11] | Strips: 3.0x103.8mm, 3.0x13.2mm, 3.0x112mm, 3.0x22.6mm
+  L13: Oatmeal Cream (#DDD0B8) [Medium Cardstock (80 lb)] - FOAM_TAPE (1x2.0mm spacer) [Mount on L12] | Strips: 3.0x197.4mm, 3.0x196.8mm, 3.0x181.4mm, 3.0x71.2mm, 3.0x62.4mm
+  L14: Warm Linen (#EDE4D3) [Medium Cardstock (80 lb)] - FOAM_TAPE (1x2.0mm spacer) [Mount on L13] | Strips: 3.0x195.4mm, 3.0x195mm, 3.0x187mm, 3.0x88.4mm, 3.0x62mm

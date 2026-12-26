@@ -1437,6 +1437,8 @@ def _validate_and_enforce_plan(
     for nm, hx in catalog:
         cat_by_norm_name.setdefault(re.sub(r"[\s_-]+", " ", nm.strip().lower()), (nm, hx))
 
+    _pink_blush_hexes = frozenset({"#F5D9DE", "#F8D7DA", "#EFA1B0", "#F2B5C4", "#E89EB8", "#D98A9C"})
+
     def _pick_catalog_swatch(
         target_hex: Optional[str],
         used_hexes: set[str],
@@ -1444,9 +1446,14 @@ def _validate_and_enforce_plan(
         enforce_prev_de: bool = True,
         min_pairwise_de: float = 0.0,
         min_adj_de: float = MIN_ADJACENT_DE,
+        avoid_pink: bool = False,
     ) -> Optional[Tuple[str, str]]:
         target_lab = _hex_to_lab(target_hex) if target_hex else np.array([50.0, 0.0, 0.0], dtype=np.float32)
         dists = np.linalg.norm(cat_labs - target_lab[None, :], axis=1)
+        if avoid_pink:
+            for i_cat, (_nm_c, hx_c) in enumerate(catalog):
+                if hx_c in _pink_blush_hexes:
+                    dists[i_cat] += 60.0
         order = np.argsort(dists)
         prev_lab = _hex_to_lab(prev_hex) if (enforce_prev_de and prev_hex) else None
         used_labs = [_hex_to_lab(uh) for uh in used_hexes] if (min_pairwise_de > 0.0 and used_hexes) else []
@@ -1468,6 +1475,20 @@ def _validate_and_enforce_plan(
                         continue
                 return nm, hx
         return None
+
+    def _canonical_ramp_family(ramp_val: Optional[str], role_txt: str) -> Optional[str]:
+        if eff_style != "contour_relief":
+            return ramp_val
+        r_l = f"{ramp_val or ''} {role_txt or ''}".lower()
+        if any(tok in r_l for tok in ("snow", "frost", "drift", "glacier")):
+            return "snow_terrace"
+        if any(tok in r_l for tok in ("pine", "evergreen", "spruce", "bough", "forest")):
+            return "evergreen_depth"
+        if any(tok in r_l for tok in ("aurora", "sky")):
+            return "aurora_sky"
+        if any(tok in r_l for tok in ("mountain", "peak", "ridge", "alpine")):
+            return "alpine_mountains"
+        return ramp_val
 
     raw_planes = raw_plan.get("z_planes") if isinstance(raw_plan.get("z_planes"), list) else []
     enforced: List[Dict[str, Any]] = []
@@ -1491,9 +1512,17 @@ def _validate_and_enforce_plan(
             if nm_key in cat_by_norm_name:
                 req_hex = cat_by_norm_name[nm_key][1]
         prev_hex = enforced[-1]["swatch_hex"] if enforced else None
-        item_ramp = str(item.get("ramp_group") or "").strip()[:48] or None
+        role_raw = str(item.get("role") or f"plane_{idx}").strip()[:64]
+        role_low = role_raw.lower()
+        item_ramp = _canonical_ramp_family(str(item.get("ramp_group") or "").strip()[:48] or None, role_low)
         prev_ramp = enforced[-1].get("ramp_group") if enforced else None
         in_shared_ramp = bool(eff_style == "contour_relief" and item_ramp and prev_ramp and item_ramp == prev_ramp)
+        shares_any_ramp = bool(
+            eff_style == "contour_relief"
+            and item_ramp
+            and any(e.get("ramp_group") == item_ramp for e in enforced)
+        )
+        avoid_pink_snow = bool(any(tok in role_low for tok in ("snow", "frost", "drift", "glacier", "ice", "pine", "evergreen", "cabin", "aurora")))
         eff_adj_de = float(RAMP_INTRA_MIN_DE) if in_shared_ramp else float(MIN_ADJACENT_DE)
 
         chosen: Optional[Tuple[str, str]] = None
@@ -1522,18 +1551,26 @@ def _validate_and_enforce_plan(
                             chosen = (nm_r, hx_r)
                             break
         else:
-            if in_shared_ramp:
+            if in_shared_ramp or shares_any_ramp:
                 min_pw_target = float(RAMP_INTRA_MIN_DE)
             else:
                 min_pw_target = MIN_PAIRWISE_DE if len(catalog) >= 12 and eff_style != "contour_relief" else eff_adj_de
             if req_hex and req_hex in cat_by_hex and req_hex not in used:
                 adj_ok = prev_hex is None or delta_e_hex(prev_hex, req_hex) >= eff_adj_de
-                pw_ok = all(delta_e_hex(u, req_hex) >= min_pw_target for u in used)
+                pw_ok = all(
+                    delta_e_hex(e_p["swatch_hex"], req_hex) >= (
+                        float(RAMP_INTRA_MIN_DE)
+                        if (shares_any_ramp and e_p.get("ramp_group") == item_ramp)
+                        else min_pw_target
+                    )
+                    for e_p in enforced
+                )
                 if adj_ok and pw_ok:
                     chosen = (cat_by_hex[req_hex], req_hex)
             if chosen is None:
                 chosen = _pick_catalog_swatch(
-                    req_hex, used, prev_hex, enforce_prev_de=True, min_pairwise_de=min_pw_target, min_adj_de=eff_adj_de
+                    req_hex, used, prev_hex, enforce_prev_de=True, min_pairwise_de=min_pw_target, min_adj_de=eff_adj_de,
+                    avoid_pink=avoid_pink_snow,
                 )
         if chosen is None:
             continue
@@ -2677,13 +2714,15 @@ def _build_director_prompt(
         "- CONTOUR-RELIEF 14-16 LAYER VALUE-RAMP MODE (ACTIVE): You are designing a luxury museum-grade stepped "
         "contour-relief paper sculpture (up to 16 layers). Assign tonal value-ramp sub-stacks via `ramp_group` "
         "(allowing subtle 4.5-10 Delta-E adjacent tonal steps inside a shared ramp_group for aurora sky, mountain "
-        "ridges, snow terraces, and evergreen depth), `depth_zone_id`, `sub_stack_bonding` ('FOAM_SPACER' between "
-        "major depth zones, 'ADHESIVE_SHEET'/'FLAT_GLUE' inside tight stepped value ramps), `paper_finish` "
-        "('matte', 'glitter', 'metallic', 'vellum'), and optional procedural `texture_op` from "
-        "['wave_lattice', 'aurora_comb', 'evergreen_bough', 'snow_terrace', 'arch_logs', 'arch_mullions', "
-        "'arch_pickets', 'smoke_curl'] for continuous single-piece braided river wave ripples, combed aurora "
-        "curtains, notched cabin logs, paned cabin windows, or tiered evergreen boughs! Never clip webs below "
-        "1.15 mm matte / 1.35 mm glitter.\n"
+        "ridges, snow terraces, and evergreen depth), `depth_zone_id`, `sub_stack_bonding` (ONLY 1-2 major 'FOAM_SPACER' "
+        "transitions across interior planes so MatFrame + stack stays <= 9.0 mm, and 'ADHESIVE_SHEET'/'FLAT_GLUE' for all "
+        "flush stepped layers inside each zone), `paper_finish` ('matte', 'glitter', 'metallic', 'vellum'), and optional "
+        "procedural `texture_op` from ['wave_lattice', 'aurora_comb', 'evergreen_bough', 'snow_terrace', 'arch_logs', "
+        "'arch_mullions', 'arch_pickets', 'smoke_curl'] for continuous single-piece braided river wave ripples, combed "
+        "aurora curtains, notched cabin logs, paned cabin windows, or tiered evergreen boughs! Never clip webs below "
+        "1.15 mm matte / 1.35 mm glitter. For winter snow/frost drifts, ALWAYS use Pure White (#FFFFFF), Warm Ivory (#F6F1E3), "
+        "and Ice Blue (#CDE4F2) inside shared ramp_group='snow_terrace' — STRICTLY NEVER use Petal Blush (#F5D9DE) or pink! "
+        "For foreground pines over Deep Pine/Forest Pine, share ramp_group='evergreen_depth' rather than Charcoal gray.\n"
         if eff_style == "contour_relief"
         else ""
     )

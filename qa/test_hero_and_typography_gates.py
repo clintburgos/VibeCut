@@ -2089,6 +2089,139 @@ def test_20_challenger_12fold_wheel_submotif_rosette_and_wolf_exemption() -> Non
     print("[PASS] Test 20 Challenger 12-spoke wheel, L02 bauble rosette §12-C & wolf exemption verified")
 
 
+def test_21_layers_resume_peeler_meta_bbox_recovery() -> None:
+    """Test 21: resume_from='layers' (no live peeler masks) uses peeler_meta.hero_summaries over stale focal_heroes."""
+    from vendor.py.hero_typography_audit import _merge_hero_declarations, audit_hero_object_guarantee
+
+    plan_with_peeler = {
+        "focal_heroes": [
+            {"name": "right_tiered_bauble", "target_z_idx": 1, "bbox_1000": [390, 568, 643, 711]},
+        ],
+        "peeler_meta": {
+            "hero_summaries": [
+                {"name": "right_tiered_bauble", "target_z_idx": 1, "bbox_1000": [401, 602, 720, 929]},
+            ],
+        },
+    }
+    merged_no_mask = _merge_hero_declarations(plan_with_peeler["focal_heroes"], plan_with_peeler)
+    assert len(merged_no_mask) == 1
+    assert merged_no_mask[0]["bbox_1000"] == [401, 602, 720, 929], merged_no_mask
+
+    # Explicit live mask from peeler_result must remain authoritative
+    dummy_mask = np.ones((8, 8), dtype=bool)
+    merged_with_mask = _merge_hero_declarations(
+        [{"name": "right_tiered_bauble", "target_z_idx": 1, "bbox_1000": [390, 568, 643, 711], "mask": dummy_mask}],
+        plan_with_peeler,
+    )
+    assert merged_with_mask[0].get("mask") is dummy_mask
+    assert merged_with_mask[0]["bbox_1000"] == [390, 568, 643, 711]
+
+    # Verify on certified R3 projects/hol_20_merry_christmas_b_102205 (simulating resume_from='layers')
+    p20 = ROOT / "projects" / "hol_20_merry_christmas_b_102205"
+    if (p20 / "cricut_joy_xtra.svg").exists() and (p20 / "adapted.png").exists():
+        m20 = json.loads((p20 / "manifest.json").read_text(encoding="utf-8"))
+        ap20 = json.loads((p20 / "adaptation_plan.json").read_text(encoding="utf-8"))
+        ad20 = cv2.cvtColor(cv2.imread(str(p20 / "adapted.png")), cv2.COLOR_BGR2RGB)
+        res20 = audit_hero_object_guarantee(
+            (p20 / "cricut_joy_xtra.svg").read_text(encoding="utf-8"),
+            float(m20["compiled_w_mm"]),
+            float(m20["compiled_h_mm"]),
+            ad20,
+            ap20,
+            focal_heroes=None,
+            mode=m20["spec"]["mode"],
+        )
+        assert res20["passed"] is True, f"hol_20_102205 should pass under peeler_meta recovery: {res20}"
+        r_bauble = [h for h in res20["heroes"] if h["name"] == "right_tiered_bauble"][0]
+        assert r_bauble["largest_cc_share"] >= 0.90 and r_bauble["iou"] >= 0.85, r_bauble
+
+    # Broken project must still fail Gate 11
+    p_bad = ROOT / "projects" / "hol_20_merry_christmas_b_ba0f7a"
+    if (p_bad / "cricut_joy_xtra.svg").exists() and (p_bad / "adapted.png").exists():
+        mb = json.loads((p_bad / "manifest.json").read_text(encoding="utf-8"))
+        apb = json.loads((p_bad / "adaptation_plan.json").read_text(encoding="utf-8"))
+        adb = cv2.cvtColor(cv2.imread(str(p_bad / "adapted.png")), cv2.COLOR_BGR2RGB)
+        res_bad = audit_hero_object_guarantee(
+            (p_bad / "cricut_joy_xtra.svg").read_text(encoding="utf-8"),
+            float(mb["compiled_w_mm"]),
+            float(mb["compiled_h_mm"]),
+            adb,
+            apb,
+            focal_heroes=None,
+            mode=mb["spec"]["mode"],
+        )
+        assert res_bad["passed"] is False, "Broken hol_20_ba0f7a must continue to fail Gate 11"
+
+    print("[PASS] Test 21 resume_from='layers' peeler_meta.hero_summaries bbox recovery verified")
+
+
+def test_22_monochromatic_terrain_color_collapse_waiver_and_ssb_derivation() -> None:
+    """Test 22: Monochromatic snow/terrain & low-tonal-spread regions don't trip Check C, while multi-part heroes do; _derive_sub_stack_bondings_from_meta works."""
+    from vendor.py.hero_typography_audit import audit_hero_object_guarantee
+    from syncs.studio_syncs import _derive_sub_stack_bondings_from_meta
+
+    w_mm, h_mm = 120.0, 120.0
+    s_pt = 72.0 / 25.4
+    vw, vh = w_mm * s_pt, h_mm * s_pt
+
+    def _rect(x0_mm: float, y0_mm: float, x1_mm: float, y1_mm: float) -> str:
+        x0, y0, x1, y1 = x0_mm * s_pt, y0_mm * s_pt, x1_mm * s_pt, y1_mm * s_pt
+        return f"M {x0:.2f} {y0:.2f} L {x1:.2f} {y0:.2f} L {x1:.2f} {y1:.2f} L {x0:.2f} {y1:.2f} Z"
+
+    # A. Snow drift with two subtle off-white/blush tints (ΔE ~ 14) where 98.5% is consolidated onto #F6F1E3
+    svg_snow = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w_mm:.3f}mm" height="{h_mm:.3f}mm" viewBox="0 0 {vw:.3f} {vh:.3f}">'
+        f'<g id="L00_Base_Navy" fill="#1B2A4A"><path d="{_rect(0, 0, w_mm, h_mm)}"/></g>'
+        f'<g id="L01_Foam_Snow_Drift" fill="#F6F1E3"><path d="{_rect(5, 70, 115, 115)}"/></g>'
+        f'<g id="L02_FlatGlue_Snow_Shadow" fill="#F5D9DE"><path d="{_rect(5, 110, 20, 115)}"/></g>'
+        "</svg>"
+    )
+    ad_snow = np.full((480, 480, 3), (27, 42, 74), dtype=np.uint8)
+    ad_snow[280:370, 20:460] = (246, 241, 227)  # #F6F1E3 Warm Ivory
+    ad_snow[370:460, 20:460] = (245, 217, 222)  # #F5D9DE Petal Blush (ΔE ~ 14)
+    plan_snow = {
+        "layer_roles": [
+            {"z_idx": 0, "swatch_hex": "#1B2A4A"},
+            {"z_idx": 1, "swatch_hex": "#F6F1E3"},
+            {"z_idx": 2, "swatch_hex": "#F5D9DE"},
+        ],
+        "focal_heroes": [{"name": "foreground_glitter_snow_drift", "role": "snow_drift", "target_z_idx": 1, "bbox_1000": [583, 42, 958, 958]}],
+    }
+    res_snow = audit_hero_object_guarantee(svg_snow, w_mm, h_mm, ad_snow, plan_snow, mode="shadowbox_framed")
+    assert res_snow["passed"] is True, f"Snow drift falsely flagged: {res_snow}"
+
+    # B. Multi-part hero (Crimson + Honey Gold, ΔE >> 16) collapsing onto 1 color MUST still fail Check C
+    svg_bauble = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w_mm:.3f}mm" height="{h_mm:.3f}mm" viewBox="0 0 {vw:.3f} {vh:.3f}">'
+        f'<g id="L00_Base_Navy" fill="#1B2A4A"><path d="{_rect(0, 0, w_mm, h_mm)}"/></g>'
+        f'<g id="L01_Foam_Crimson" fill="#C8232C"><path d="{_rect(30, 30, 90, 90)}"/></g>'
+        "</svg>"
+    )
+    ad_bauble = np.full((480, 480, 3), (27, 42, 74), dtype=np.uint8)
+    ad_bauble[120:240, 120:360] = (200, 35, 44)   # Crimson
+    ad_bauble[240:360, 120:360] = (229, 180, 75)  # Honey Gold
+    plan_bauble = {
+        "layer_roles": [
+            {"z_idx": 0, "swatch_hex": "#1B2A4A"},
+            {"z_idx": 1, "swatch_hex": "#C8232C"},
+            {"z_idx": 2, "swatch_hex": "#E5B44B"},
+        ],
+        "focal_heroes": [{"name": "ornate_holiday_bauble", "role": "focal_ornament", "target_z_idx": 1, "bbox_1000": [250, 250, 750, 750]}],
+    }
+    res_bauble = audit_hero_object_guarantee(svg_bauble, w_mm, h_mm, ad_bauble, plan_bauble, mode="shadowbox_framed")
+    assert res_bauble["passed"] is False
+    assert any(d["code"] == "SEVERE_HERO_COLOR_COLLAPSE" for d in res_bauble["severe_defects"]), res_bauble
+
+    # C. _derive_sub_stack_bondings_from_meta derivation
+    ssb = _derive_sub_stack_bondings_from_meta(
+        [{"bonding": "BASE_SHEET"}, {"sub_stack_bonding": "ADHESIVE_SHEET"}, {"sub_stack_bonding": "FOAM_SPACER"}],
+        3,
+    )
+    assert ssb == ["BASE", "ADHESIVE_SHEET", "FOAM_SPACER"], ssb
+
+    print("[PASS] Test 22 monochromatic terrain Check C waiver & sub_stack_bondings derivation verified")
+
+
 def main() -> None:
     tests = [
         test_1_legacy_broken_svgs_on_disk,
@@ -2111,6 +2244,8 @@ def main() -> None:
         test_18_selective_unoccluded_per_layer_symmetry_audit,
         test_19_expressive_fonts_script_bold_and_applique_letters,
         test_20_challenger_12fold_wheel_submotif_rosette_and_wolf_exemption,
+        test_21_layers_resume_peeler_meta_bbox_recovery,
+        test_22_monochromatic_terrain_color_collapse_waiver_and_ssb_derivation,
     ]
     for fn in tests:
         fn()

@@ -6,6 +6,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
+from shapely import set_precision
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.ops import unary_union
 
@@ -58,6 +59,58 @@ def min_web_mm_for_finish(paper_finish: Optional[str] = None) -> float:
     return 1.16
 
 
+def _count_vertices(geom_mm: Any) -> int:
+    """Count total exterior and interior ring vertices in a Shapely geometry."""
+    if geom_mm is None or geom_mm.is_empty:
+        return 0
+    polys = [geom_mm] if isinstance(geom_mm, Polygon) else [g for g in getattr(geom_mm, "geoms", ()) if isinstance(g, Polygon)]
+    total = 0
+    for p in polys:
+        total += len(p.exterior.coords)
+        for h in p.interiors:
+            total += len(h.coords)
+    return total
+
+
+def _simplify_and_snap(geom_mm: Any, tol_mm: float = 0.14, grid_mm: float = 0.02) -> Any:
+    """Simplify and precision-snap a Shapely geometry cleanly to prevent GEOS IntersectionAdder stalls."""
+    if geom_mm is None or geom_mm.is_empty:
+        return Polygon()
+    g = geom_mm.simplify(float(tol_mm), preserve_topology=True) if float(tol_mm) > 0.0 else geom_mm
+    if not g.is_valid:
+        g = g.buffer(0)
+    try:
+        g = set_precision(g, float(grid_mm))
+    except Exception:
+        pass
+    if not g.is_valid:
+        g = g.buffer(0)
+    return g
+
+
+def _rasterize_geom_u8(geom_mm: Any, w_mm: float, h_mm: float, ppm: float) -> np.ndarray:
+    """Rasterize a Shapely Polygon/MultiPolygon cleanly onto a (H, W) uint8 mask at ppm."""
+    W = max(16, int(round(float(w_mm) * float(ppm))))
+    H = max(16, int(round(float(h_mm) * float(ppm))))
+    canvas = np.zeros((H, W), dtype=np.uint8)
+    if geom_mm is None or geom_mm.is_empty:
+        return canvas
+    polys = [geom_mm] if isinstance(geom_mm, Polygon) else [g for g in getattr(geom_mm, "geoms", ()) if isinstance(g, Polygon)]
+    sx = float(W) / max(float(w_mm), 1e-6)
+    sy = float(H) / max(float(h_mm), 1e-6)
+    for p in polys:
+        if p.is_empty:
+            continue
+        ext_pts = np.rint(np.asarray(p.exterior.coords, dtype=np.float64) * np.array([sx, sy])).astype(np.int32)
+        if len(ext_pts) >= 3:
+            cv2.fillPoly(canvas, [ext_pts], 1)
+        for h in p.interiors:
+            h_pts = np.rint(np.asarray(h.coords, dtype=np.float64) * np.array([sx, sy])).astype(np.int32)
+            if len(h_pts) >= 3:
+                cv2.fillPoly(canvas, [h_pts], 0)
+    return canvas
+
+
 def mask_to_shapely_geom_mm(
     mask_bool: np.ndarray,
     w_mm: float,
@@ -100,10 +153,7 @@ def mask_to_shapely_geom_mm(
             parts = [p] if isinstance(p, Polygon) else [g for g in getattr(p, "geoms", ()) if isinstance(g, Polygon)]
             for gp in parts:
                 if gp.area >= min_area_mm2:
-                    if simplify_mm > 0.0:
-                        gp = gp.simplify(float(simplify_mm), preserve_topology=True)
-                        if not gp.is_valid:
-                            gp = gp.buffer(0)
+                    gp = _simplify_and_snap(gp, tol_mm=max(float(simplify_mm), 0.16), grid_mm=0.02)
                     if isinstance(gp, Polygon) and not gp.is_empty and gp.area >= min_area_mm2:
                         polys.append(gp)
         except Exception:
@@ -177,7 +227,8 @@ def _round_cusps_mm(geom_mm: Any, fillet_r_mm: float = 0.38) -> Any:
         return Polygon()
     r = max(0.35, float(fillet_r_mm))
     try:
-        g = geom_mm.buffer(-r, join_style=1, quad_segs=6).buffer(r, join_style=1, quad_segs=6)
+        g_in = _simplify_and_snap(geom_mm, tol_mm=0.14) if _count_vertices(geom_mm) > 500 else geom_mm
+        g = g_in.buffer(-r, join_style=1, quad_segs=2).buffer(r, join_style=1, quad_segs=2)
         if not g.is_valid:
             g = g.buffer(0)
         return g
@@ -220,7 +271,7 @@ def _build_wave_lattice_cutouts(
             for xv in xs
         ]
         line = LineString(pts)
-        strand_geoms.append(line.buffer(ribbon_half_w, cap_style=1, join_style=1, quad_segs=3))
+        strand_geoms.append(line.buffer(ribbon_half_w, cap_style=1, join_style=1, quad_segs=2))
 
     # Add staggered vertical/diagonal bridge tie-bars so wave ribbons braid into a 1-piece mesh
     bridge_half_w = max(0.58 * min_web_mm, 0.68)
@@ -231,16 +282,16 @@ def _build_wave_lattice_cutouts(
         xv = x_start
         while xv < x1 - 4.0:
             line = LineString([(float(xv), float(yc0)), (float(xv), float(yc1))])
-            strand_geoms.append(line.buffer(bridge_half_w, cap_style=1, join_style=1, quad_segs=3))
+            strand_geoms.append(line.buffer(bridge_half_w, cap_style=1, join_style=1, quad_segs=2))
             xv += wavelength
 
-    web_union = unary_union(strand_geoms)
-    inset_box = Polygon([(x0, y0), (x1, y0), (x1, y1), (x0, y1)]).buffer(-max(1.8, 1.4 * min_web_mm), join_style=1)
+    web_union = _simplify_and_snap(unary_union(strand_geoms), tol_mm=0.06)
+    inset_box = Polygon([(x0, y0), (x1, y0), (x1, y1), (x0, y1)]).buffer(-max(1.8, 1.4 * min_web_mm), join_style=1, quad_segs=2)
     if inset_box.is_empty:
         return Polygon()
     raw_holes = inset_box.difference(web_union)
     # Round cusp corners >= 0.35 mm and drop tiny specks < 7.5 mm^2
-    filleted = raw_holes.buffer(-0.42, join_style=1, quad_segs=3).buffer(0.42, join_style=1, quad_segs=3)
+    filleted = raw_holes.buffer(-0.42, join_style=1, quad_segs=2).buffer(0.42, join_style=1, quad_segs=2)
     parts = [filleted] if isinstance(filleted, Polygon) else list(getattr(filleted, "geoms", ()))
     clean_holes = [p for p in parts if isinstance(p, Polygon) and not p.is_empty and p.area >= 7.5]
     return unary_union(clean_holes) if clean_holes else Polygon()
@@ -274,13 +325,14 @@ def _build_aurora_comb_cutouts(
     xv = x0 + 0.55 * pitch_x
     idx = 0
     max_lean = 0.20 * pitch_x
+    max_slot_h = 14.0
     while xv < x1 - 0.55 * pitch_x:
         t = (xv - x0) / max(bw, 1.0)
-        wave_y = 0.14 * bh * math.sin(2.0 * math.pi * t + float(phase_offset))
-        cy_top = y0 + 0.22 * bh + wave_y
-        cy_bot = y1 - 0.22 * bh + wave_y * 0.6
+        wave_y = 0.10 * min(bh, 40.0) * math.sin(2.0 * math.pi * t + float(phase_offset))
+        cy_top = y0 + 0.22 * min(bh, 40.0) + wave_y
+        cy_bot = min(y1 - 0.22 * min(bh, 40.0) + wave_y * 0.6, cy_top + max_slot_h)
         if cy_bot - cy_top >= 3.5:
-            raw_lean = 0.06 * bh * math.cos(2.0 * math.pi * t + float(phase_offset))
+            raw_lean = 0.06 * min(bh, 40.0) * math.cos(2.0 * math.pi * t + float(phase_offset))
             lean = max(-max_lean, min(max_lean, raw_lean))
             mid_y = 0.5 * (cy_top + cy_bot)
             spine = LineString([(xv, cy_top), (xv + lean, mid_y), (xv + 0.4 * lean, cy_bot)])
@@ -350,14 +402,18 @@ def _build_arch_logs_cutouts(
     if (x1 - x0) <= 2.0 * margin_x + 4.0 or (y1 - y0) <= 2.0 * margin_y + 3.0:
         return Polygon()
 
-    slot_half_h = 0.62
+    slot_half_h = 0.55
+    body_y0 = y0 + max(margin_y, 0.44 * bh)
+    avail_h = y1 - margin_y - body_y0
+    if avail_h < 3.5:
+        return Polygon()
     pitch_y = max(2.6 * min_web_mm + 2.0 * slot_half_h, 3.6 * float(pitch_scale))
-    n_logs = max(2, min(7, int((bh - 2.0 * margin_y) / pitch_y)))
+    n_logs = max(2, min(5, int(avail_h / pitch_y)))
     slots: List[Any] = []
     for i in range(n_logs):
-        yc = y0 + margin_y + (i + 0.5) * (bh - 2.0 * margin_y) / float(n_logs)
+        yc = body_y0 + (i + 0.5) * avail_h / float(n_logs)
         line = LineString([(x0 + margin_x, yc), (x1 - margin_x, yc)])
-        slots.append(line.buffer(slot_half_h, cap_style=1, join_style=1, quad_segs=4))
+        slots.append(line.buffer(slot_half_h, cap_style=1, join_style=1, quad_segs=3))
     return unary_union(slots) if slots else Polygon()
 
 
@@ -491,18 +547,24 @@ def synthesize_contour_lattice_overlay(
     else:
         region_geom = host_geom_mm
 
-    target_geom = region_geom.intersection(host_geom_mm)
+    host_work = _simplify_and_snap(host_geom_mm, tol_mm=0.16) if _count_vertices(host_geom_mm) > 350 else host_geom_mm
+    reg_work = _simplify_and_snap(region_geom, tol_mm=0.16) if _count_vertices(region_geom) > 350 else region_geom
+    target_geom = reg_work if (reg_work is host_work or reg_work is host_geom_mm) else reg_work.intersection(host_work)
     if target_geom.is_empty:
-        target_geom = host_geom_mm
+        target_geom = host_work
     bounds = tuple(float(v) for v in target_geom.bounds)
 
+    # Precompute 8-ppm fast raster host & inner safe margin to avoid C++ GEOS IntersectionAdder hangs on >2,500 vertices
+    use_raster_bool = _count_vertices(host_work) > 1200
+    host_8_u8 = _rasterize_geom_u8(host_work, w_mm, h_mm, 8.0) if use_raster_bool else None
+
     # Try normal pitch, then auto-coarsen when hole_count > max_holes, est_svg_kb > max_svg_kb, or 5-ppm raster breaks single-CC
-    best_geom = host_geom_mm
+    best_geom = host_work
     coarsened = False
     r5_w = max(16, int(round(float(w_mm) * 5.0)))
     r5_h = max(16, int(round(float(h_mm) * 5.0)))
     for pass_idx, pitch_scale in enumerate((1.0, 1.42, 1.85, 2.35)):
-        min_web_build = max(float(min_web), 1.32 if float(min_web) < 1.30 else 1.46)
+        min_web_build = max(float(min_web), 1.42 if float(min_web) < 1.30 else 1.54)
         if norm_op == "wave_lattice":
             cut_raw = _build_wave_lattice_cutouts(bounds, min_web_build, pitch_scale=pitch_scale, phase_offset=phase_offset)
         elif norm_op == "aurora_comb":
@@ -516,50 +578,96 @@ def synthesize_contour_lattice_overlay(
         elif norm_op == "arch_pickets":
             cut_raw = _build_arch_pickets_cutouts(bounds, min_web_build, pitch_scale=pitch_scale)
         else:  # smoke_curl
-            smoke_rib = _build_smoke_curl_ribbon(bounds, min_web_build)
-            cand_smoke = unary_union([host_geom_mm, smoke_rib]).intersection(
-                Polygon([(0.0, 0.0), (w_mm, 0.0), (w_mm, h_mm), (0.0, h_mm)])
-            )
-            best_geom = _keep_largest_single_polygon(_round_cusps_mm(cand_smoke, 0.36))
+            bx0, by0, bx1, by1 = bounds
+            # Only add a smoke ribbon when target bounds represent a compact localized chimney smoke motif
+            if (bx1 - bx0) <= 0.35 * float(w_mm) and (by1 - by0) <= 0.35 * float(h_mm):
+                smoke_rib = _build_smoke_curl_ribbon(bounds, min_web_build)
+                cand_smoke = unary_union([host_work, smoke_rib]).intersection(
+                    Polygon([(0.0, 0.0), (w_mm, 0.0), (w_mm, h_mm), (0.0, h_mm)])
+                )
+                best_geom = _keep_largest_single_polygon(_round_cusps_mm(cand_smoke, 0.36))
+            else:
+                best_geom = _keep_largest_single_polygon(host_work)
             break
 
-        # Keep an unbroken outer structural margin inside host_geom_mm (and curved region_mask) so cuts never sever the piece!
-        safe_inner = host_geom_mm.buffer(-max(1.85, 1.50 * min_web_build), join_style=1)
-        if region_mask is not None and np.any(region_mask):
-            reg_safe = target_geom.buffer(-1.0, join_style=1)
-            if not reg_safe.is_empty:
-                safe_inner = safe_inner.intersection(reg_safe)
-        if safe_inner.is_empty or cut_raw.is_empty:
-            best_geom = _keep_largest_single_polygon(host_geom_mm)
+        # Preserve organic multi-ribbon aurora curves and cabins/pines with existing cutouts
+        if norm_op == "aurora_comb":
+            conv_a = float(getattr(host_work.convex_hull, "area", 0.0) or 0.0)
+            host_sol = float(host_work.area) / max(conv_a, 1e-6)
+            if host_sol < 0.58 or (bounds[3] - bounds[1]) > 0.45 * float(h_mm):
+                best_geom = _keep_largest_single_polygon(host_work)
+                break
+        host_polys = [host_work] if isinstance(host_work, Polygon) else list(getattr(host_work, "geoms", ()))
+        large_holes = [
+            Polygon(h_ring)
+            for hp in host_polys if isinstance(hp, Polygon)
+            for h_ring in hp.interiors
+            if Polygon(h_ring).area >= 10.0
+        ]
+        if (norm_op == "evergreen_bough" and len(large_holes) >= 2) or (norm_op == "arch_logs" and len(large_holes) >= 1):
+            best_geom = _keep_largest_single_polygon(host_work)
+            break
+        if norm_op == "snow_terrace":
+            conv_s = float(getattr(host_work.convex_hull, "area", 0.0) or 0.0)
+            snow_sol = float(host_work.area) / max(conv_s, 1e-6)
+            if snow_sol < 0.68 or len(large_holes) >= 1:
+                best_geom = _keep_largest_single_polygon(host_work)
+                break
+        if cut_raw.is_empty:
+            best_geom = _keep_largest_single_polygon(host_work)
             break
 
-        cuts = cut_raw.intersection(safe_inner)
-        if cuts.is_empty:
-            best_geom = _keep_largest_single_polygon(host_geom_mm)
-            break
-        # Drop tiny < 4.5 mm^2 cut slivers that leave sub-cuttable confetti webs or Potrace fragments
-        cut_parts = [cuts] if isinstance(cuts, Polygon) else list(getattr(cuts, "geoms", ()))
-        clean_cuts = [cp for cp in cut_parts if isinstance(cp, Polygon) and not cp.is_empty and cp.area >= 4.5]
-        if not clean_cuts:
-            best_geom = _keep_largest_single_polygon(host_geom_mm)
-            break
-        cuts = unary_union(clean_cuts)
+        total_v = _count_vertices(host_work) + _count_vertices(cut_raw)
+        if use_raster_bool or total_v > 2500:
+            h8 = host_8_u8 if host_8_u8 is not None else _rasterize_geom_u8(host_work, w_mm, h_mm, 8.0)
+            margin_8 = max(2, int(round(max(1.85, 1.50 * min_web_build) * 8.0)))
+            k_m8 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * margin_8 + 1, 2 * margin_8 + 1))
+            safe_8 = cv2.erode(h8, k_m8, borderType=cv2.BORDER_CONSTANT, borderValue=0) > 0
+            if region_mask is not None and np.any(region_mask):
+                reg_8 = cv2.resize(region_mask.astype(np.uint8), (h8.shape[1], h8.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+                safe_8 &= (cv2.erode(reg_8.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))) > 0)
+            if large_holes and norm_op in ("arch_logs", "evergreen_bough"):
+                hole_8 = _rasterize_geom_u8(unary_union(large_holes), w_mm, h_mm, 8.0)
+                k_h8 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (37, 37))
+                safe_8 &= ~(cv2.dilate(hole_8, k_h8) > 0)
+            cuts_8 = (_rasterize_geom_u8(cut_raw, w_mm, h_mm, 8.0) > 0) & safe_8
+            if not cuts_8.any():
+                best_geom = _keep_largest_single_polygon(host_work)
+                break
+            carved_8 = (h8 > 0) & (~cuts_8)
+            cand = mask_to_shapely_geom_mm(carved_8, w_mm, h_mm, simplify_mm=0.16, min_area_mm2=8.0)
+        else:
+            # Keep an unbroken outer structural margin using fast quad_segs=2 boolean ops on small simplified polygons
+            safe_inner = host_work.buffer(-max(1.85, 1.50 * min_web_build), join_style=1, quad_segs=2)
+            if region_mask is not None and np.any(region_mask):
+                reg_safe = target_geom.buffer(-1.0, join_style=1, quad_segs=2)
+                if not reg_safe.is_empty:
+                    safe_inner = safe_inner.intersection(reg_safe)
+            if large_holes and norm_op in ("arch_logs", "evergreen_bough"):
+                hole_keepouts = [lh.buffer(2.2, join_style=1, quad_segs=2) for lh in large_holes]
+                if hole_keepouts:
+                    safe_inner = safe_inner.difference(unary_union(hole_keepouts))
+            if safe_inner.is_empty:
+                best_geom = _keep_largest_single_polygon(host_work)
+                break
+            cut_simp = _simplify_and_snap(cut_raw, tol_mm=0.10) if _count_vertices(cut_raw) > 500 else cut_raw
+            cuts = cut_simp.intersection(safe_inner)
+            if cuts.is_empty:
+                best_geom = _keep_largest_single_polygon(host_work)
+                break
+            cut_parts = [cuts] if isinstance(cuts, Polygon) else list(getattr(cuts, "geoms", ()))
+            clean_cuts = [cp for cp in cut_parts if isinstance(cp, Polygon) and not cp.is_empty and cp.area >= 4.5]
+            if not clean_cuts:
+                best_geom = _keep_largest_single_polygon(host_work)
+                break
+            cuts = _simplify_and_snap(unary_union(clean_cuts), tol_mm=0.08)
+            cand = host_work.difference(cuts)
+            if not cand.is_valid:
+                cand = cand.buffer(0)
 
-        cand = host_geom_mm.difference(cuts)
-        if not cand.is_valid:
-            cand = cand.buffer(0)
-        # Ensure min_web_mm structural webs via smooth open/re-dilate check
-        r_half = 0.50 * min_web
-        er = cand.buffer(-r_half, join_style=1)
-        if er.is_empty:
-            continue
-        er_polys = [er] if isinstance(er, Polygon) else [g for g in getattr(er, "geoms", ()) if isinstance(g, Polygon) and g.area >= 0.35]
-        if len(er_polys) > 1 and pass_idx < 3:
-            coarsened = True
-            continue
         cand_single = _keep_largest_single_polygon(cand)
         rings_c = geom_to_rings_mm(cand_single)
-        # Also verify 5-ppm raster single-CC integrity so downstream Potrace/mat-peel never creates micro confetti
+        # Fast 5-ppm raster single-CC + EDT min_web check (avoids slow GEOS negative buffer on complex meshes!)
         mc5 = np.zeros((r5_h, r5_w), dtype=np.uint8)
         for rd5 in rings_c:
             e5 = np.rint(np.array(rd5["exterior"], dtype=np.float64) * 5.0).astype(np.int32)
@@ -573,6 +681,13 @@ def synthesize_contour_lattice_overlay(
         if n_cc5 > 1 and pass_idx < 3:
             coarsened = True
             continue
+        dt5 = cv2.distanceTransform(np.pad(mc5, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1] if mc5.any() else None
+        if dt5 is not None:
+            er5 = (dt5 >= (0.50 * (float(min_web) + 0.14) * 5.0)).astype(np.uint8)
+            n_er5 = int(cv2.connectedComponents(er5, connectivity=8)[0] - 1) if er5.any() else 0
+            if n_er5 > 1 and pass_idx < 3:
+                coarsened = True
+                continue
         hc, kb = _estimate_svg_kb_and_holes(rings_c)
         best_geom = cand_single
         if hc <= int(max_holes) and kb <= float(max_svg_kb) and n_cc5 <= 1:

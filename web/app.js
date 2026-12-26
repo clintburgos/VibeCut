@@ -83,16 +83,27 @@
     toolActivityLabel: $("tool-activity-label"),
     toolActivityDetail: $("tool-activity-detail"),
     toolActivityElapsed: $("tool-activity-elapsed"),
+    toolTraceToggleBtn: $("tool-trace-toggle-btn"),
     toolProgressFill: $("tool-progress-fill"),
+    toolStagePills: $("tool-stage-pills"),
+    toolThinkingDrawer: $("tool-thinking-drawer"),
+    toolTraceLog: $("tool-trace-log"),
+    toolLivePreviewWrap: $("tool-live-preview-wrap"),
     toolActivityPhysics: $("tool-activity-physics"),
     progressCancelBtn: $("progress-cancel-btn"),
     chatDropHint: $("chat-drop-hint"),
     composerBriefSummary: $("composer-brief-summary"),
     composerControlsLink: $("composer-controls-link"),
+    chatQueueTray: $("chat-queue-tray"),
+    chatQueueTitle: $("chat-queue-title"),
+    chatQueueClearBtn: $("chat-queue-clear-btn"),
+    chatQueueList: $("chat-queue-list"),
     chatForm: $("chat-form"),
     chatFileInput: $("chat-file-input"),
     chatUploadBtn: $("chat-upload-btn"),
     chatInput: $("chat-input"),
+    chatAgentSendBtn: $("chat-agent-send-btn"),
+    chatSendNowBtn: $("chat-send-now-btn"),
     chatSendBtn: $("chat-send-btn"),
 
     // Visual workbench (right pane)
@@ -413,6 +424,13 @@
     activeResumeCheckpoint: null,
     busy: false,
     abortController: null,
+    chatTurnAbortController: null,
+    messageQueue: [],
+    nextQueueId: 1,
+    immediateSteerMessage: null,
+    queueDrainTimer: null,
+    activeTrace: null,
+    traceExpanded: true,
     elapsedTimer: null,
     elapsedStartMs: 0,
     requestSeq: 0,
@@ -780,6 +798,7 @@
       mcpBridge.initialized = true;
       mcpBridge.hostCapabilities = (res && res.hostCapabilities) || {};
       applyMcpHostContext((res && res.hostContext) || {});
+      syncComposerBusyAndQueueUi();
       mcpSendRaw({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
       return res;
     });
@@ -2386,12 +2405,489 @@
   }
 
   /* ------------------------------------------------------------------
-   * Inline Tool Activity Indicator (Human-Readable, Non-Mechanical)
+   * Inline Tool Activity, Live Thinking Traces & Agentic Message Queue
    * ------------------------------------------------------------------ */
 
+  const TRACE_STAGE_LABELS = {
+    brief: "Brief",
+    artwork: "Concept Art",
+    adapt: "Director Plan",
+    parse: "Layer Stack",
+    decompose: "Layer CSG",
+    shape: "Peel & Frame",
+    compile: "Foam & SVG",
+    certify: "Joy Xtra QA",
+    render: "Bundle",
+    swarm: "Critique",
+  };
+
+  function ensureActiveTrace(initialLabel = "", initialDetail = "") {
+    if (!state.activeTrace) {
+      state.activeTrace = {
+        startedAtMs: Date.now(),
+        stages: [],
+        stageMap: {},
+        steps: [],
+        latestPreview: null,
+      };
+    }
+    if (initialLabel) {
+      recordTraceStep("Studio", initialLabel, { detail: initialDetail });
+    }
+    return state.activeTrace;
+  }
+
+  function upsertTraceStage(stageId, label, status = "pending") {
+    const tr = ensureActiveTrace();
+    const id = String(stageId || "").trim();
+    if (!id) return;
+    if (!tr.stageMap[id]) {
+      const entry = {
+        id,
+        label: label || TRACE_STAGE_LABELS[id] || id,
+        status: status || "pending",
+      };
+      tr.stageMap[id] = entry;
+      tr.stages.push(entry);
+    } else {
+      if (label) tr.stageMap[id].label = label;
+      if (status) tr.stageMap[id].status = status;
+    }
+  }
+
+  function recordTraceStep(tag, message, { detail = "", elapsedMs = null } = {}) {
+    const msg = String(message || "").trim();
+    if (!msg) return;
+    const tr = ensureActiveTrace();
+    const cleanTag = String(tag || "Studio").trim();
+    const cleanDetail = String(detail || "").trim();
+    const combined = cleanDetail && cleanDetail !== msg && !msg.includes(cleanDetail)
+      ? `${msg} — ${cleanDetail}`
+      : msg;
+    const prev = tr.steps.length ? tr.steps[tr.steps.length - 1] : null;
+    const relMs = elapsedMs != null ? Math.max(0, Number(elapsedMs)) : Math.max(0, Date.now() - tr.startedAtMs);
+    if (prev && prev.tag === cleanTag && prev.text === combined) {
+      prev.elapsedMs = relMs;
+      return;
+    }
+    tr.steps.push({
+      tag: cleanTag,
+      text: combined,
+      elapsedMs: relMs,
+    });
+    if (tr.steps.length > 36) {
+      tr.steps.splice(0, tr.steps.length - 36);
+    }
+    renderLiveTraceUi();
+  }
+
+  function updateTraceLivePreview(preview) {
+    if (!preview || typeof preview !== "object" || !preview.data_url) return;
+    const tr = ensureActiveTrace();
+    tr.latestPreview = {
+      dataUrl: String(preview.data_url),
+      label: String(preview.label || preview.slot || "Live stack"),
+      caption: String(preview.caption || ""),
+    };
+    renderLiveTraceUi();
+  }
+
+  function renderLiveTraceUi() {
+    const tr = state.activeTrace;
+    if (els.toolThinkingDrawer) {
+      els.toolThinkingDrawer.classList.toggle("hidden", !state.traceExpanded || !tr || !tr.steps.length);
+    }
+    if (els.toolTraceToggleBtn) {
+      els.toolTraceToggleBtn.setAttribute("aria-expanded", state.traceExpanded ? "true" : "false");
+      const cnt = tr && tr.steps ? tr.steps.length : 0;
+      els.toolTraceToggleBtn.textContent = `${state.traceExpanded ? "Trace ▾" : "Trace ▸"}${cnt ? ` (${cnt})` : ""}`;
+    }
+    if (els.toolStagePills) {
+      if (!tr || !tr.stages.length) {
+        els.toolStagePills.innerHTML = "";
+        els.toolStagePills.classList.add("hidden");
+      } else {
+        els.toolStagePills.innerHTML = "";
+        tr.stages.forEach((st) => {
+          const pill = document.createElement("span");
+          const mod =
+            st.status === "done"
+              ? " tool-stage-pill--done"
+              : st.status === "retrying"
+                ? " tool-stage-pill--retrying"
+                : st.status === "active"
+                  ? " tool-stage-pill--active"
+                  : "";
+          pill.className = `tool-stage-pill${mod}`;
+          const prefix = st.status === "done" ? "✓ " : st.status === "active" ? "● " : st.status === "retrying" ? "↻ " : "";
+          pill.textContent = `${prefix}${st.label}`;
+          els.toolStagePills.appendChild(pill);
+        });
+        els.toolStagePills.classList.remove("hidden");
+      }
+    }
+    if (els.toolTraceLog) {
+      els.toolTraceLog.innerHTML = "";
+      const recent = tr && Array.isArray(tr.steps) ? tr.steps.slice(-7) : [];
+      recent.forEach((step) => {
+        const li = document.createElement("li");
+        li.className = "tool-trace-item";
+        const tagEl = document.createElement("span");
+        tagEl.className = "tool-trace-tag";
+        tagEl.textContent = step.tag;
+        const txtEl = document.createElement("span");
+        txtEl.className = "tool-trace-text";
+        txtEl.textContent = step.text;
+        const tmEl = document.createElement("span");
+        tmEl.className = "tool-trace-time";
+        tmEl.textContent = `+${(Number(step.elapsedMs || 0) / 1000).toFixed(1)}s`;
+        li.appendChild(tagEl);
+        li.appendChild(txtEl);
+        li.appendChild(tmEl);
+        els.toolTraceLog.appendChild(li);
+      });
+      els.toolTraceLog.scrollTop = els.toolTraceLog.scrollHeight;
+    }
+    if (els.toolLivePreviewWrap) {
+      if (state.busy && tr && tr.latestPreview && tr.latestPreview.dataUrl) {
+        let imgEl = typeof els.toolLivePreviewWrap.querySelector === "function"
+          ? els.toolLivePreviewWrap.querySelector("img.tool-live-preview-img")
+          : null;
+        let capEl = typeof els.toolLivePreviewWrap.querySelector === "function"
+          ? els.toolLivePreviewWrap.querySelector("span.tool-live-preview-caption")
+          : null;
+        if (!imgEl) {
+          els.toolLivePreviewWrap.innerHTML = "";
+          imgEl = document.createElement("img");
+          imgEl.className = "tool-live-preview-img";
+          imgEl.alt = "Live cardstock stage preview";
+          capEl = document.createElement("span");
+          capEl.className = "tool-live-preview-caption";
+          els.toolLivePreviewWrap.appendChild(imgEl);
+          els.toolLivePreviewWrap.appendChild(capEl);
+        }
+        imgEl.src = tr.latestPreview.dataUrl;
+        if (capEl) capEl.textContent = tr.latestPreview.label || "Live";
+        els.toolLivePreviewWrap.classList.remove("hidden");
+      } else {
+        els.toolLivePreviewWrap.innerHTML = "";
+        els.toolLivePreviewWrap.classList.add("hidden");
+      }
+    }
+  }
+
+  function consumeActiveTraceSnapshot(project = null) {
+    const tr = state.activeTrace;
+    state.activeTrace = null;
+    const steps = tr && Array.isArray(tr.steps) ? tr.steps.slice() : [];
+    if (project && Array.isArray(project.orchestration_trace) && project.orchestration_trace.length) {
+      project.orchestration_trace.slice(0, 4).forEach((rd, idx) => {
+        if (!rd || typeof rd !== "object") return;
+        const rNum = rd.round != null ? rd.round : idx + 1;
+        const qa = rd.qa_score || "";
+        const note = rd.summary || rd.critique_summary || rd.decision || "";
+        if (qa || note) {
+          const summaryTxt = [qa ? `QA ${qa}` : "", note].filter(Boolean).join(" · ");
+          if (summaryTxt && !steps.some((s) => s.text.includes(summaryTxt))) {
+            steps.push({ tag: `Round ${rNum}`, text: summaryTxt, elapsedMs: 0 });
+          }
+        }
+      });
+    }
+    return steps.length ? { steps } : null;
+  }
+
+  function buildThinkingTraceDisclosureEl(snapshot) {
+    if (!snapshot || !Array.isArray(snapshot.steps) || !snapshot.steps.length) return null;
+    const details = document.createElement("details");
+    details.className = "thinking-trace-details";
+    const summary = document.createElement("summary");
+    summary.className = "thinking-trace-summary";
+    const stepCount = snapshot.steps.length;
+    summary.textContent = `Studio Thinking & Trace · ${stepCount} step${stepCount === 1 ? "" : "s"}`;
+    details.appendChild(summary);
+
+    const list = document.createElement("ol");
+    list.className = "thinking-trace-list";
+    snapshot.steps.forEach((step) => {
+      const li = document.createElement("li");
+      li.className = "thinking-trace-row";
+      const tag = document.createElement("span");
+      tag.className = "tool-trace-tag";
+      tag.textContent = step.tag || "Studio";
+      const txt = document.createElement("span");
+      txt.className = "tool-trace-text";
+      txt.textContent = step.text || "";
+      li.appendChild(tag);
+      li.appendChild(txt);
+      if (step.elapsedMs != null && Number(step.elapsedMs) > 0) {
+        const tm = document.createElement("span");
+        tm.className = "tool-trace-time";
+        tm.textContent = `+${(Number(step.elapsedMs) / 1000).toFixed(1)}s`;
+        li.appendChild(tm);
+      }
+      list.appendChild(li);
+    });
+    details.appendChild(list);
+    return details;
+  }
+
+  function syncMcpQueuedContext() {
+    if (!IS_MCP_APP_HOST || !getHostCapabilities().updateModelContext) return;
+    const blocks = state.messageQueue.map((item, idx) => ({
+      type: "text",
+      text: `[Queued VibeCut Instruction #${idx + 1}] ${item.text}`,
+      _meta: {
+        "com.google.antigravity/ui": {
+          label: `Queued #${idx + 1}: ${item.text.slice(0, 32)}${item.text.length > 32 ? "…" : ""}`,
+          group: { label: `VibeCut Queue (${state.messageQueue.length})` },
+        },
+      },
+    }));
+    mcpUpdateModelContext(blocks).catch(() => {});
+  }
+
+  function renderMessageQueueTray() {
+    if (!els.chatQueueTray || !els.chatQueueList) return;
+    const q = state.messageQueue;
+    els.chatQueueTray.classList.toggle("hidden", q.length === 0);
+    if (els.chatQueueTitle) {
+      els.chatQueueTitle.textContent = `Queued (${q.length})`;
+    }
+    els.chatQueueList.innerHTML = "";
+    q.forEach((item, idx) => {
+      const row = document.createElement("div");
+      row.className = "chat-queue-item";
+      row.dataset.queueId = String(item.id);
+
+      const badge = document.createElement("span");
+      badge.className = "chat-queue-badge";
+      badge.textContent = `#${idx + 1}`;
+
+      const txt = document.createElement("span");
+      txt.className = "chat-queue-text";
+      txt.textContent = item.text;
+      txt.title = item.text;
+
+      const actions = document.createElement("div");
+      actions.className = "chat-queue-actions";
+
+      const nowBtn = document.createElement("button");
+      nowBtn.type = "button";
+      nowBtn.className = "btn btn-secondary btn-xs";
+      nowBtn.textContent = "Send Now";
+      nowBtn.title = "Interrupt current step and run this instruction immediately";
+      nowBtn.addEventListener("click", () => {
+        sendImmediatelyAndSteer(item.text, { fromQueueId: item.id });
+      });
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn btn-ghost btn-xs";
+      editBtn.textContent = "Edit";
+      editBtn.addEventListener("click", () => {
+        removeQueuedMessage(item.id);
+        if (els.chatInput) {
+          els.chatInput.value = item.text;
+          autoResizeChatInput();
+          els.chatInput.focus();
+        }
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-ghost btn-xs";
+      delBtn.textContent = "×";
+      delBtn.title = "Remove queued message";
+      delBtn.setAttribute("aria-label", `Remove queued message ${idx + 1}`);
+      delBtn.addEventListener("click", () => removeQueuedMessage(item.id));
+
+      actions.appendChild(nowBtn);
+      actions.appendChild(editBtn);
+      actions.appendChild(delBtn);
+
+      row.appendChild(badge);
+      row.appendChild(txt);
+      row.appendChild(actions);
+      els.chatQueueList.appendChild(row);
+    });
+    syncMcpQueuedContext();
+  }
+
+  function syncComposerBusyAndQueueUi() {
+    // Keep #chat-send-btn ALWAYS enabled so users can queue thoughts while a build is running
+    if (els.chatSendBtn) {
+      els.chatSendBtn.disabled = false;
+      if (state.busy) {
+        els.chatSendBtn.textContent = state.messageQueue.length ? `Queue (${state.messageQueue.length + 1})` : "Queue";
+        els.chatSendBtn.title = "Add to message queue — runs automatically after current step (Enter)";
+      } else {
+        els.chatSendBtn.textContent = "Send";
+        els.chatSendBtn.title = "Send message (Enter)";
+      }
+    }
+    if (els.chatSendNowBtn) {
+      els.chatSendNowBtn.classList.toggle("hidden", !state.busy);
+    }
+    if (els.chatAgentSendBtn) {
+      const canMessageHost = Boolean(IS_MCP_APP_HOST && getHostCapabilities().message);
+      els.chatAgentSendBtn.classList.toggle("hidden", !canMessageHost);
+    }
+  }
+
+  function enqueueUserMessage(rawText) {
+    const text = String(rawText != null ? rawText : (els.chatInput ? els.chatInput.value : "")).trim();
+    if (!text) return null;
+    if (els.chatInput && rawText == null) {
+      els.chatInput.value = "";
+      autoResizeChatInput();
+    }
+    hideWelcome();
+    const item = {
+      id: state.nextQueueId++,
+      text,
+      createdAt: Date.now(),
+    };
+    state.messageQueue.push(item);
+    renderMessageQueueTray();
+    syncComposerBusyAndQueueUi();
+    if (!state.busy) {
+      scheduleQueueDrain();
+    }
+    return item;
+  }
+
+  function removeQueuedMessage(queueId) {
+    const idx = state.messageQueue.findIndex((m) => m.id === queueId);
+    if (idx === -1) return null;
+    const [removed] = state.messageQueue.splice(idx, 1);
+    renderMessageQueueTray();
+    syncComposerBusyAndQueueUi();
+    return removed;
+  }
+
+  function clearMessageQueue() {
+    if (!state.messageQueue.length) return;
+    state.messageQueue = [];
+    renderMessageQueueTray();
+    syncComposerBusyAndQueueUi();
+  }
+
+  function abortActiveInFlightWork(reason = "Steered by immediate user instruction") {
+    state.requestSeq += 1;
+    if (state.activeTrace) {
+      recordTraceStep("Steer", reason);
+    }
+    if (state.chatTurnAbortController) {
+      try {
+        state.chatTurnAbortController.abort();
+      } catch (_e) {}
+      state.chatTurnAbortController = null;
+    }
+    if (state.abortController) {
+      try {
+        state.abortController.abort();
+      } catch (_e) {}
+      state.abortController = null;
+    }
+  }
+
+  function sendImmediatelyAndSteer(rawText = null, { fromQueueId = null } = {}) {
+    let text = "";
+    if (fromQueueId != null) {
+      const removed = removeQueuedMessage(fromQueueId);
+      text = String(rawText != null ? rawText : (removed ? removed.text : "")).trim();
+    } else if (rawText != null) {
+      text = String(rawText).trim();
+    } else {
+      const typed = els.chatInput ? String(els.chatInput.value || "").trim() : "";
+      if (typed) {
+        text = typed;
+        els.chatInput.value = "";
+        autoResizeChatInput();
+      } else if (state.messageQueue.length > 0) {
+        const first = state.messageQueue.shift();
+        renderMessageQueueTray();
+        text = first ? first.text : "";
+      }
+    }
+    if (!text) return;
+
+    if (!state.busy) {
+      handleChatSend(text);
+      return;
+    }
+
+    state.immediateSteerMessage = text;
+    abortActiveInFlightWork(`Interrupted active run to apply immediate instruction: "${text.slice(0, 72)}"`);
+    const interruptedTrace = consumeActiveTraceSnapshot();
+    if (interruptedTrace && els.chatMessages) {
+      const noteRow = document.createElement("div");
+      noteRow.className = "msg-row msg-row--assistant";
+      const det = buildThinkingTraceDisclosureEl(interruptedTrace);
+      if (det) {
+        const sum = det.querySelector(".thinking-trace-summary");
+        if (sum) sum.textContent = `Steered Mid-Run · ${interruptedTrace.steps.length} step${interruptedTrace.steps.length === 1 ? "" : "s"} before interrupt`;
+        noteRow.appendChild(det);
+        els.chatMessages.appendChild(noteRow);
+      }
+    }
+    setBusy(false);
+  }
+
+  async function handleSendToHostAgent() {
+    const typed = els.chatInput ? String(els.chatInput.value || "").trim() : "";
+    const queuedTexts = state.messageQueue.map((m) => m.text);
+    const parts = [];
+    if (typed) parts.push(typed);
+    if (queuedTexts.length) parts.push(...queuedTexts);
+    const payloadText = parts.join("\n").trim();
+    if (!payloadText) {
+      showToast("Type or queue an instruction to send to the host agent.", "info");
+      return;
+    }
+    if (els.chatInput) {
+      els.chatInput.value = "";
+      autoResizeChatInput();
+    }
+    clearMessageQueue();
+    appendUserMessage(`[Sent to Host Agent] ${payloadText}`);
+    try {
+      await mcpSendHostMessage(payloadText);
+      showToast("Dispatched instruction directly to host agent.", "success");
+    } catch (err) {
+      showToast((err && err.message) || "Could not message host agent.", "error");
+    }
+  }
+
+  function scheduleQueueDrain() {
+    if (state.busy) return;
+    if (state.queueDrainTimer) clearTimeout(state.queueDrainTimer);
+    if (!state.immediateSteerMessage && state.messageQueue.length === 0) return;
+    state.queueDrainTimer = setTimeout(() => {
+      state.queueDrainTimer = null;
+      if (state.busy) return;
+      if (state.immediateSteerMessage) {
+        const msg = state.immediateSteerMessage;
+        state.immediateSteerMessage = null;
+        handleChatSend(msg);
+        return;
+      }
+      if (state.messageQueue.length > 0) {
+        const nextItem = state.messageQueue.shift();
+        renderMessageQueueTray();
+        syncComposerBusyAndQueueUi();
+        if (nextItem && nextItem.text) {
+          handleChatSend(nextItem.text);
+        }
+      }
+    }, 10);
+  }
+
   function setBusy(busy, label = "Working in studio…", detail = "") {
+    const wasBusy = state.busy;
     state.busy = Boolean(busy);
-    if (els.chatSendBtn) els.chatSendBtn.disabled = state.busy;
+    syncComposerBusyAndQueueUi();
     if (els.draftSketchBtn) els.draftSketchBtn.disabled = state.busy;
     if (els.draftBuildBtn) els.draftBuildBtn.disabled = state.busy;
     if (els.generateBtn) els.generateBtn.disabled = state.busy;
@@ -2405,36 +2901,76 @@
       els.chatToolActivity.classList.toggle("hidden", !state.busy);
     }
     if (state.busy) {
+      if (!wasBusy) {
+        state.activeTrace = null;
+        ensureActiveTrace(label, detail);
+        state.elapsedStartMs = Date.now();
+        if (els.toolProgressFill && els.toolProgressFill.style) els.toolProgressFill.style.width = "14%";
+        if (els.toolActivityPhysics) {
+          els.toolActivityPhysics.innerHTML = "";
+          els.toolActivityPhysics.classList.add("hidden");
+        }
+        if (els.toolActivityElapsed) els.toolActivityElapsed.textContent = "0s";
+        if (state.elapsedTimer) clearInterval(state.elapsedTimer);
+        state.elapsedTimer = setInterval(() => {
+          if (els.toolActivityElapsed) {
+            els.toolActivityElapsed.textContent = `${Math.floor((Date.now() - state.elapsedStartMs) / 1000)}s`;
+          }
+        }, 1000);
+      } else {
+        recordTraceStep("Stage", label, { detail });
+      }
       if (els.toolActivityLabel) els.toolActivityLabel.textContent = label;
       if (els.toolActivityDetail) els.toolActivityDetail.textContent = detail;
-      if (els.toolProgressFill && els.toolProgressFill.style) els.toolProgressFill.style.width = "14%";
-      if (els.toolActivityPhysics) {
-        els.toolActivityPhysics.innerHTML = "";
-        els.toolActivityPhysics.classList.add("hidden");
-      }
-      state.elapsedStartMs = Date.now();
-      if (els.toolActivityElapsed) els.toolActivityElapsed.textContent = "0s";
-      if (state.elapsedTimer) clearInterval(state.elapsedTimer);
-      state.elapsedTimer = setInterval(() => {
-        if (els.toolActivityElapsed) {
-          els.toolActivityElapsed.textContent = `${Math.floor((Date.now() - state.elapsedStartMs) / 1000)}s`;
-        }
-      }, 1000);
+      renderLiveTraceUi();
       scrollChatToBottom();
-    } else if (state.elapsedTimer) {
-      clearInterval(state.elapsedTimer);
-      state.elapsedTimer = null;
+    } else {
+      if (state.elapsedTimer) {
+        clearInterval(state.elapsedTimer);
+        state.elapsedTimer = null;
+      }
+      if (els.toolLivePreviewWrap) {
+        els.toolLivePreviewWrap.innerHTML = "";
+        els.toolLivePreviewWrap.classList.add("hidden");
+      }
+      scheduleQueueDrain();
     }
   }
 
   function handleStreamActivityEvent(ev) {
     if (!ev || typeof ev !== "object") return;
+    if (ev.type === "plan") {
+      ensureActiveTrace();
+      if (Array.isArray(ev.stages)) {
+        ev.stages.forEach((st) => {
+          if (st && st.id) {
+            upsertTraceStage(st.id, st.label || TRACE_STAGE_LABELS[st.id] || st.id, "pending");
+          }
+        });
+      }
+      if (ev.initial_adapted_preview) updateTraceLivePreview(ev.initial_adapted_preview);
+      else if (ev.initial_preview) updateTraceLivePreview(ev.initial_preview);
+      const stageNames = Array.isArray(ev.stages) ? ev.stages.map((s) => s.label).filter(Boolean).join(" → ") : "";
+      if (stageNames) {
+        recordTraceStep("Plan", `Pipeline roadmap: ${stageNames}`, { elapsedMs: ev.elapsed_ms });
+      }
+      renderLiveTraceUi();
+      return;
+    }
+    if (ev.type === "preview" && ev.preview) {
+      updateTraceLivePreview(ev.preview);
+      return;
+    }
     if (ev.type === "tool_status") {
       if (els.toolActivityLabel && ev.label) els.toolActivityLabel.textContent = ev.label;
       if (els.toolActivityDetail && ev.detail) els.toolActivityDetail.textContent = ev.detail;
       if (els.toolProgressFill && els.toolProgressFill.style && ev.progress_pct != null) {
         els.toolProgressFill.style.width = `${Math.max(8, Math.min(98, Number(ev.progress_pct)))}%`;
       }
+      recordTraceStep("Tool", ev.label || "Running studio tool", {
+        detail: ev.detail || "",
+        elapsedMs: ev.elapsed_ms,
+      });
     } else if (ev.type === "stage") {
       const msg = ev.message || ev.label || "Shaping cardstock layers…";
       if (els.toolActivityLabel) els.toolActivityLabel.textContent = msg;
@@ -2442,12 +2978,33 @@
       if (els.toolProgressFill && els.toolProgressFill.style && ev.progress_pct != null) {
         els.toolProgressFill.style.width = `${Math.max(10, Math.min(98, Number(ev.progress_pct)))}%`;
       }
+      if (ev.stage_id) {
+        upsertTraceStage(ev.stage_id, TRACE_STAGE_LABELS[ev.stage_id] || null, ev.status || "active");
+      }
+      if (ev.preview) {
+        updateTraceLivePreview(ev.preview);
+      }
+      const tag = TRACE_STAGE_LABELS[ev.stage_id] || ev.rule || "Stage";
+      if (ev.status !== "done" || ev.detail) {
+        recordTraceStep(tag, ev.status === "done" && ev.detail ? ev.detail : msg, {
+          detail: ev.status === "done" ? "" : (ev.detail || ""),
+          elapsedMs: ev.elapsed_ms,
+        });
+      }
+      if (ev.adaptation_plan && typeof ev.adaptation_plan === "object") {
+        const essence = String(ev.adaptation_plan.subject_essence || "").trim();
+        const dNotes = String(ev.adaptation_plan.director_notes || "").trim();
+        if (essence) recordTraceStep("Director", essence, { elapsedMs: ev.elapsed_ms });
+        if (dNotes) recordTraceStep("Director", dNotes, { elapsedMs: ev.elapsed_ms });
+      }
+      renderLiveTraceUi();
     } else if (ev.type === "orchestration") {
       if (els.toolActivityLabel && ev.message) els.toolActivityLabel.textContent = ev.message;
       if (els.toolActivityDetail && ev.detail) els.toolActivityDetail.textContent = ev.detail;
       if (els.toolProgressFill && els.toolProgressFill.style && ev.progress_pct != null) {
         els.toolProgressFill.style.width = `${Math.max(55, Math.min(98, Number(ev.progress_pct)))}%`;
       }
+      if (ev.preview) updateTraceLivePreview(ev.preview);
       const md = ev.metadata || {};
       const badges = [];
       if (md.qa_score) badges.push(`QA ${md.qa_score}`);
@@ -2458,7 +3015,13 @@
         els.toolActivityPhysics.textContent = badges.join("  ·  ");
         els.toolActivityPhysics.classList.remove("hidden");
       }
+      const rTag = ev.round_idx ? `Round ${ev.round_idx}` : "Swarm";
+      recordTraceStep(rTag, ev.message || ev.detail || "Critique & refinement", {
+        detail: badges.join(" · "),
+        elapsedMs: ev.elapsed_ms,
+      });
     }
+    scrollChatToBottom();
   }
 
   /* ------------------------------------------------------------------
@@ -2585,7 +3148,10 @@
       btn.textContent = qr.label;
       if (qr.control_key) btn.dataset.controlKey = String(qr.control_key);
       btn.addEventListener("click", () => {
-        if (state.busy) return;
+        if (state.busy) {
+          enqueueUserMessage(qr.message || qr.label);
+          return;
+        }
         if (qr.control_key) revealControls([qr.control_key]);
         if (qr.spec_patch && typeof qr.spec_patch === "object") {
           state.draftSpec = { ...state.draftSpec, ...qr.spec_patch };
@@ -2603,11 +3169,19 @@
     container.appendChild(wrap);
   }
 
-  function appendAssistantMessage(text, { meta = "", briefSpec = null, suggestedAction = null, quickReplies = null, readiness = null } = {}) {
+  function appendAssistantMessage(
+    text,
+    { meta = "", briefSpec = null, suggestedAction = null, quickReplies = null, readiness = null, traceSnapshot = null } = {}
+  ) {
     hideWelcome();
     if (!els.chatMessages) return null;
     const row = document.createElement("div");
     row.className = "msg-row msg-row--assistant";
+
+    const traceEl = buildThinkingTraceDisclosureEl(traceSnapshot);
+    if (traceEl) {
+      row.appendChild(traceEl);
+    }
 
     const bubble = document.createElement("div");
     bubble.className = "msg-bubble msg-bubble--assistant";
@@ -2748,13 +3322,19 @@
     return row;
   }
 
-  function appendStageMockupCard(stage, project, { summary = "", quickReplies = null } = {}) {
+  function appendStageMockupCard(stage, project, { summary = "", quickReplies = null, traceSnapshot = null } = {}) {
     hideWelcome();
     if (!els.chatMessages || !project) return;
     const files = project.files || {};
     const ver = project.version || 1;
     const row = document.createElement("div");
     row.className = "msg-row msg-row--assistant";
+
+    const resolvedTrace = traceSnapshot || consumeActiveTraceSnapshot(project);
+    const traceEl = buildThinkingTraceDisclosureEl(resolvedTrace);
+    if (traceEl) {
+      row.appendChild(traceEl);
+    }
 
     if (summary) {
       const bubble = document.createElement("div");
@@ -3056,7 +3636,15 @@
 
   async function handleChatSend(rawMessage) {
     const message = String(rawMessage != null ? rawMessage : (els.chatInput ? els.chatInput.value : "")).trim();
-    if (!message || state.busy) return;
+    if (!message) return;
+    if (state.busy) {
+      enqueueUserMessage(message);
+      if (els.chatInput && rawMessage == null) {
+        els.chatInput.value = "";
+        autoResizeChatInput();
+      }
+      return;
+    }
     if (els.chatInput && rawMessage == null) {
       els.chatInput.value = "";
       autoResizeChatInput();
@@ -3064,13 +3652,17 @@
 
     appendUserMessage(message);
     setBusy(true, "Thinking through your craft brief…", "Consulting paper-craft & Cricut Joy Xtra studio rules");
+    upsertTraceStage("brief", "Brief", "active");
 
     const seq = ++state.requestSeq;
+    const turnController = typeof AbortController === "function" ? new AbortController() : null;
+    state.chatTurnAbortController = turnController;
     const apiKey = (els.geminiKeyInput && els.geminiKeyInput.value.trim()) || null;
     try {
       const resp = await apiFetch("/api/chat/turn", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        ...(turnController ? { signal: turnController.signal } : {}),
         body: JSON.stringify({
           message,
           project_id: state.currentProject ? state.currentProject.project_id : null,
@@ -3082,8 +3674,11 @@
           revealed_controls: Array.from(state.revealedControls),
         }),
       });
+      if (state.chatTurnAbortController === turnController) state.chatTurnAbortController = null;
       if (seq !== state.requestSeq) return;
 
+      upsertTraceStage("brief", "Brief", "done");
+      const routerLabel = resp.used_llm ? `Director (${resp.model_used})` : "Brief Router";
       if (resp.draft_spec) {
         state.draftSpec = { ...state.draftSpec, ...resp.draft_spec };
         if (typeof resp.palette_locked === "boolean") {
@@ -3093,24 +3688,33 @@
           state.draftSpec.palette_finishes = normalizePaletteFinishesMap(resp.palette_finishes);
         }
         syncControlsFromDraftSpec(state.draftSpec);
+        recordTraceStep(routerLabel, `Synced spec: ${formatBriefLine(state.draftSpec)}`);
+      }
+      if (state.draftSpec.palette_locked && Array.isArray(state.draftSpec.custom_palette) && state.draftSpec.custom_palette.length) {
+        recordTraceStep("Palette", `Strict color lock enabled (${state.draftSpec.custom_palette.length} owned swatches)`);
       }
       if (!state.currentProject) {
         state.dirtyControls.clear();
       }
-      if (Array.isArray(resp.hero_objects)) {
+      if (Array.isArray(resp.hero_objects) && resp.hero_objects.length) {
         state.heroObjects = resp.hero_objects;
+        recordTraceStep("Heroes", `Guaranteed hero motifs: ${resp.hero_objects.slice(0, 5).join(", ")}`);
       }
       if (Array.isArray(resp.revealed_controls) && resp.revealed_controls.length) {
         revealControls(resp.revealed_controls);
+        recordTraceStep("Controls", `Surfaced controls: ${resp.revealed_controls.join(", ")}`);
       }
 
       const tc = resp.tool_call || { tool: "none", auto_run: false, args: {} };
       if (tc.auto_run && tc.tool && tc.tool !== "none" && tc.tool !== "inspect_cut_readiness") {
+        recordTraceStep(routerLabel, `Auto-dispatching procedure: ${tc.tool}`);
         appendAssistantMessage(resp.assistant_message, {
           meta: resp.used_llm ? `Studio Director · ${resp.model_used}` : "Studio Assistant",
         });
         await executeAssistantTool(tc.tool, tc.args || {}, message, tc.label);
       } else {
+        recordTraceStep(routerLabel, tc.tool && tc.tool !== "none" ? `Completed ${tc.tool}` : "Clarifying craft intent before generating geometry");
+        const completedTrace = consumeActiveTraceSnapshot();
         setBusy(false);
         if (resp.readiness && state.currentProject) {
           const rk = readinessCacheKey(state.currentProject.project_id, state.currentProject.version || 1);
@@ -3141,13 +3745,17 @@
           suggestedAction: resp.suggested_action,
           quickReplies: chips,
           readiness: resp.readiness || null,
+          traceSnapshot: completedTrace,
         });
         syncWorkspaceLayout();
       }
     } catch (err) {
+      if (state.chatTurnAbortController === turnController) state.chatTurnAbortController = null;
+      if (seq !== state.requestSeq || (err && err.name === "AbortError")) return;
+      const errTrace = consumeActiveTraceSnapshot();
       setBusy(false);
       showToast(err.message || "Chat turn failed.", "error");
-      appendAssistantMessage(`Hit a snag: ${err.message || "could not reach the studio API."}`);
+      appendAssistantMessage(`Hit a snag: ${err.message || "could not reach the studio API."}`, { traceSnapshot: errTrace });
     }
   }
 
@@ -3242,9 +3850,10 @@
         { onEvent: handleStreamActivityEvent }
       );
       if (seq !== state.requestSeq) return;
+      const proj = done.project || done.bundle;
+      const stageTrace = consumeActiveTraceSnapshot(proj);
       setBusy(false);
 
-      const proj = done.project || done.bundle;
       if (Array.isArray(done.hero_objects)) {
         state.heroObjects = done.hero_objects;
       }
@@ -3253,6 +3862,7 @@
         appendStageMockupCard(done.stage || inferProjectStage(proj), proj, {
           summary: done.assistant_summary || "",
           quickReplies: done.quick_replies || null,
+          traceSnapshot: stageTrace,
         });
         loadProjects();
       }
@@ -4789,6 +5399,9 @@
 
   function startNewCraftSession() {
     if (state.busy) return;
+    clearMessageQueue();
+    state.immediateSteerMessage = null;
+    state.activeTrace = null;
     state.currentProject = null;
     state.selectedSampleId = null;
     state.chatHistory = [];
@@ -4967,20 +5580,48 @@
       });
     }
 
-    // Chat composer
+    // Chat composer (supports Queue while busy + Send Now / Cmd+Ctrl+Enter immediate steering)
     if (els.chatForm) {
       els.chatForm.addEventListener("submit", (e) => {
         e.preventDefault();
-        handleChatSend();
+        if (state.busy) {
+          enqueueUserMessage();
+        } else {
+          handleChatSend();
+        }
       });
     }
     if (els.chatInput) {
       els.chatInput.addEventListener("input", autoResizeChatInput);
       els.chatInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          sendImmediatelyAndSteer();
+          return;
+        }
         if (e.key === "Enter" && !e.shiftKey) {
           e.preventDefault();
-          handleChatSend();
+          if (state.busy) {
+            enqueueUserMessage();
+          } else {
+            handleChatSend();
+          }
         }
+      });
+    }
+    if (els.chatSendNowBtn) {
+      els.chatSendNowBtn.addEventListener("click", () => sendImmediatelyAndSteer());
+    }
+    if (els.chatAgentSendBtn) {
+      els.chatAgentSendBtn.addEventListener("click", () => handleSendToHostAgent());
+    }
+    if (els.chatQueueClearBtn) {
+      els.chatQueueClearBtn.addEventListener("click", () => clearMessageQueue());
+    }
+    if (els.toolTraceToggleBtn) {
+      els.toolTraceToggleBtn.addEventListener("click", () => {
+        state.traceExpanded = !state.traceExpanded;
+        renderLiveTraceUi();
       });
     }
     if (els.chatUploadBtn && els.chatFileInput) {
@@ -5008,7 +5649,9 @@
     }
     if (els.progressCancelBtn) {
       els.progressCancelBtn.addEventListener("click", () => {
-        if (state.abortController) state.abortController.abort();
+        abortActiveInFlightWork("Cancelled by user");
+        state.activeTrace = null;
+        setBusy(false);
       });
     }
 

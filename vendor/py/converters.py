@@ -11980,6 +11980,11 @@ class SemanticAdaptationConverter(ConverterBackend):
                 if not t_op or not np.any(masks[li_t]):
                     continue
                 fin_t = meta_r.get("paper_finish") or "matte"
+                occ_above_t = np.zeros((full_h, full_w), dtype=bool)
+                for up_t in range(li_t + 1, len(masks)):
+                    occ_above_t |= (masks[up_t] > 0)
+                exposed_t = (masks[li_t] > 0) & (~occ_above_t)
+                reg_mask_t = exposed_t if int(exposed_t.sum()) >= max(64, int(round(8.0 * ppm_eff * ppm_eff))) else None
                 if t_op == "wave_lattice" and li_t == 1 and len(masks) >= 2:
                     src_cov_wr = (
                         _fit_cover_rgb(arr_img[:, :, :3], full_w, full_h)
@@ -12004,6 +12009,7 @@ class SemanticAdaptationConverter(ConverterBackend):
                 lat_res = synthesize_contour_lattice_overlay(
                     t_op,
                     host_geom_mm,
+                    region_mask=reg_mask_t,
                     w_mm=target_w_mm_eff,
                     h_mm=target_h_mm_eff,
                     paper_finish=fin_t,
@@ -12092,6 +12098,121 @@ class SemanticAdaptationConverter(ConverterBackend):
                 if 0 < li < len(bondings):
                     bondings[li] = "FLAT_GLUE"
 
+        # Synchronize contour_relief sub_stack_bonding & canonical bondings within the <= 9.0 mm total stack height cap
+        if eff_style == "contour_relief" and len(masks) >= 3 and len(layer_meta_list) == len(masks):
+            n_m = len(masks)
+            is_framed_eff = mode in ("shadowbox_framed", "photo_shadowbox", "led_lightbox")
+            n_frame_est = 3 if is_framed_eff else 0
+            eff_zf = max(0.4, float((plan_eff or {}).get("zone_foam_mm") or 2.0))
+            paper_sum_mm = 0.0
+            for li_p in range(n_m):
+                fin_p = str(layer_meta_list[li_p].get("paper_finish") or "matte").strip().lower()
+                paper_sum_mm += 0.34 if fin_p == "glitter" else 0.28
+            paper_sum_mm += float(n_frame_est) * 0.28
+            # Note: assembly_guide adds +0.05 on ADHESIVE_SHEET AND quality_gate adds +0.05 -> 0.10 mm per ADHESIVE_SHEET
+            frame_foam_mm = (eff_zf + 2.0 * 0.10) if is_framed_eff else 0.0
+            max_cap_mm = 8.90
+            rem_after_frame = max_cap_mm - paper_sum_mm - frame_foam_mm
+            n_int_trans = max(0, n_m - 1)
+            max_int_foam = 0
+            for cand_f in range(min(3, n_int_trans), 0, -1):
+                if (cand_f * eff_zf) <= rem_after_frame:
+                    max_int_foam = cand_f
+                    break
+            foam_cands: List[int] = []
+            for li_f in range(1, n_m):
+                if li_f in mp_idxs:
+                    continue
+                ssb_f = str(layer_meta_list[li_f].get("sub_stack_bonding") or "").strip().upper()
+                b_f = str(bondings[li_f] or "").strip().upper()
+                if ssb_f == "FOAM_SPACER" or b_f == "FOAM_TAPE":
+                    foam_cands.append(li_f)
+            chosen_foam: set[int] = set()
+            if max_int_foam > 0:
+                scored_f: List[Tuple[int, int]] = []
+                for li_f in (foam_cands or list(range(1, n_m))):
+                    if li_f in mp_idxs:
+                        continue
+                    mk_f = masks[li_f] > 0
+                    if not mk_f.any():
+                        continue
+                    is_fa = bool(mk_f[0, :].any() and mk_f[-1, :].any() and mk_f[:, 0].any() and mk_f[:, -1].any())
+                    top_bonus = 6 if (li_f == n_m - 1 and is_fa) else (2 if li_f >= max(2, n_m // 2) else 1)
+                    fa_bonus = 4 if is_fa else 0
+                    scored_f.append((fa_bonus + top_bonus, li_f))
+                scored_f.sort(reverse=True)
+                for _sc, li_f in scored_f[:max_int_foam]:
+                    chosen_foam.add(li_f)
+
+            # Guarantee sp==1 on chosen_foam (never climb over partial flush foreground sheets inside the outer border)
+            # and keep adjacent flush FLAT_GLUE sheets free of air overhangs or hero-overlap interpenetration!
+            if is_framed_eff and (n_m - 1) in chosen_foam and pad_px >= 2:
+                top_m = masks[n_m - 1] > 0
+                tf_a = max(1, int(top_m.sum()))
+                h_tf_c = None
+                for hj in range(n_m - 2, 0, -1):
+                    if hj in mp_idxs or hj in chosen_foam:
+                        continue
+                    mhj = masks[hj] > 0
+                    if mhj.any() and float((mhj & top_m).sum()) / float(tf_a) >= 0.85:
+                        h_tf_c = hj
+                        break
+                if h_tf_c is not None:
+                    outer_excl = np.zeros_like(top_m)
+                    outer_excl[:pad_px + 2, :] = outer_excl[-pad_px - 2:, :] = True
+                    outer_excl[:, :pad_px + 2] = outer_excl[:, -pad_px - 2:] = True
+                    for li_j in range(h_tf_c + 1, n_m - 1):
+                        if li_j in mp_idxs or li_j in chosen_foam:
+                            continue
+                        mj = masks[li_j] > 0
+                        if not mj.any():
+                            continue
+                        ov_frac = float((mj & top_m).sum()) / float(tf_a)
+                        if ov_frac < 0.45 and (mj & (top_m | outer_excl)).any():
+                            cand_j = _keep_largest_cc(mj & (~top_m) & (~outer_excl))
+                            if cand_j.any() and float(cand_j.sum()) >= 0.45 * float(mj.sum()):
+                                masks[li_j] = cand_j
+            # Prevent sibling flush FLAT_GLUE sheets from interpenetrating or overhanging slightly smaller sub-layers
+            for li_j in range(2, n_m):
+                if li_j in mp_idxs or li_j in chosen_foam:
+                    continue
+                mj = masks[li_j] > 0
+                if not mj.any():
+                    continue
+                m_prev = masks[li_j - 1] > 0
+                if m_prev.any() and float((mj & m_prev).sum()) >= 0.95 * float(mj.sum()) and (mj & (~m_prev)).any():
+                    clamped_j = _keep_largest_cc(mj & m_prev)
+                    if clamped_j.any() and float(clamped_j.sum()) >= 0.90 * float(mj.sum()):
+                        masks[li_j] = clamped_j
+                        mj = clamped_j
+                m_prev_edge = bool(m_prev.any() and (m_prev[0, :].any() or m_prev[-1, :].any() or m_prev[:, 0].any() or m_prev[:, -1].any()))
+                if m_prev.any() and (li_j - 1) not in mp_idxs and (li_j - 1) not in chosen_foam and (not m_prev_edge) and int(m_prev.sum()) < int(0.45 * float(mj.sum())):
+                    ov_p = m_prev & mj
+                    if ov_p.any() and float(ov_p.sum()) <= 0.25 * float(m_prev.sum()):
+                        trimmed_p = _keep_largest_cc(m_prev & (~mj))
+                        if trimmed_p.any() and float(trimmed_p.sum()) >= 0.75 * float(m_prev.sum()):
+                            masks[li_j - 1] = trimmed_p
+
+            rem_after_foam = rem_after_frame - float(len(chosen_foam)) * eff_zf
+            max_adh = max(0, int(math.floor(max(0.0, rem_after_foam) / 0.10)))
+            adh_used = 0
+            for li_s in range(n_m):
+                meta_s = dict(layer_meta_list[li_s])
+                if li_s == 0:
+                    meta_s.setdefault("sub_stack_bonding", "ADHESIVE_SHEET")
+                    bondings[0] = "BASE_SHEET"
+                elif li_s in chosen_foam:
+                    meta_s["sub_stack_bonding"] = "FOAM_SPACER"
+                    bondings[li_s] = "FOAM_TAPE"
+                else:
+                    if adh_used < max_adh:
+                        meta_s["sub_stack_bonding"] = "ADHESIVE_SHEET"
+                        adh_used += 1
+                    else:
+                        meta_s["sub_stack_bonding"] = "FLAT_GLUE"
+                    bondings[li_s] = "FLAT_GLUE"
+                layer_meta_list[li_s] = meta_s
+
         if masks:
             per_cc = [max(0, int(cv2.connectedComponents((m > 0).astype(np.uint8), connectivity=8)[0] - 1)) for m in masks]
             metrics_out["layer_count"] = len(masks)
@@ -12129,6 +12250,21 @@ class SemanticAdaptationConverter(ConverterBackend):
             if len(masks) == len(layer_meta_list)
             else [[] for _ in range(len(masks))]
         )
+        has_sub_stack = bool(
+            eff_style == "contour_relief"
+            or any(isinstance(m, dict) and m.get("sub_stack_bonding") is not None for m in layer_meta_list[:len(masks)])
+        )
+        sub_stack_bondings_out: Optional[List[str]] = None
+        if has_sub_stack and masks:
+            sub_stack_bondings_out = [
+                str(
+                    (layer_meta_list[i] if i < len(layer_meta_list) and isinstance(layer_meta_list[i], dict) else {}).get(
+                        "sub_stack_bonding"
+                    )
+                    or ("FOAM_SPACER" if bondings[i] == "FOAM_TAPE" else ("ADHESIVE_SHEET" if i == 0 else "FLAT_GLUE"))
+                )
+                for i in range(len(masks))
+            ]
         return {
             "masks": masks,
             "colors": colors,
@@ -12144,6 +12280,7 @@ class SemanticAdaptationConverter(ConverterBackend):
             "peeler_result": peeler_out,
             "style_profile": eff_style,
             "layer_metadata": list(layer_meta_list[:len(masks)]),
+            "sub_stack_bondings": sub_stack_bondings_out,
             "vector_rings_mm": dense_rings_mm,
         }
 

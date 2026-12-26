@@ -1223,8 +1223,43 @@ def _split_greeting_lines(clean_text: str) -> List[List[str]]:
             ),
         )
         two_line = [" ".join(words[:best_i]), " ".join(words[best_i:])]
+        three_line: Optional[List[str]] = None
+        if len(words) >= 3 and max(len(ln) for ln in two_line) >= 13:
+            bi, bj = min(
+                ((i, j) for i in range(1, len(words) - 1) for j in range(i + 1, len(words))),
+                key=lambda ij: (
+                    max(
+                        len(" ".join(words[:ij[0]])),
+                        len(" ".join(words[ij[0]:ij[1]])),
+                        len(" ".join(words[ij[1]:])),
+                    ),
+                    max(
+                        len(" ".join(words[:ij[0]])),
+                        len(" ".join(words[ij[0]:ij[1]])),
+                        len(" ".join(words[ij[1]:])),
+                    )
+                    - min(
+                        len(" ".join(words[:ij[0]])),
+                        len(" ".join(words[ij[0]:ij[1]])),
+                        len(" ".join(words[ij[1]:])),
+                    ),
+                ),
+            )
+            cand_3 = [
+                " ".join(words[:bi]),
+                " ".join(words[bi:bj]),
+                " ".join(words[bj:]),
+            ]
+            if max(len(ln) for ln in cand_3) < max(len(ln) for ln in two_line):
+                three_line = cand_3
         if len(txt) > 9:
-            cands.append(two_line)
+            if three_line is not None and max(len(ln) for ln in two_line) >= 14:
+                cands.append(three_line)
+                cands.append(two_line)
+            else:
+                cands.append(two_line)
+                if three_line is not None:
+                    cands.append(three_line)
             if len(txt) <= 16:
                 cands.append([txt])
         else:
@@ -2535,7 +2570,7 @@ def _weld_shadowbox_banner(
             upper_art |= ((m > 0) & ap_inner)
 
     line_splits = _split_greeting_lines(clean_text)
-    is_compact_shadowbox = w_mm <= 135.0
+    is_compact_shadowbox = w_mm <= 142.0
     frame_sh_l = str(frame_shape or "").strip().lower()
     is_curved_frame = frame_sh_l not in ("", "none", "square", "rectangle")
     has_counter_glyphs = any(ch in "ABDOPQRabdegopq04689@#%&$" for ch in clean_text)
@@ -2599,6 +2634,8 @@ def _weld_shadowbox_banner(
             y_target_cy = float(y_ap_top) + (0.78 if use_compact_budget else 0.82) * float(ap_h)
 
             for fpx in font_steps:
+                if (not is_glitter_text) and min_web_check < 1.05 and fpx < int(round(9.4 * ppm_f)):
+                    continue
                 crop = _render_tracked_cuttable_lines(
                     lines,
                     fpx,

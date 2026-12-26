@@ -685,6 +685,18 @@ def _compute_ready_to_cut(
     )
 
 
+def _sanitize_qa_payload(obj: Any) -> Any:
+    """Summarize giant >=2D raster arrays (e.g. composite_neck_mask) and convert NumPy values safely."""
+    if hasattr(obj, "ndim") and hasattr(obj, "size") and hasattr(obj, "shape"):
+        if int(getattr(obj, "ndim", 0)) >= 2 and int(getattr(obj, "size", 0)) > 1024:
+            return {"omitted_mask_shape": [int(x) for x in obj.shape]}
+    if isinstance(obj, dict):
+        return {str(k): _sanitize_qa_payload(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_qa_payload(v) for v in obj]
+    return obj
+
+
 def _build_severe_defect_payload(
     project_id: Optional[str],
     exc: SevereQualityDefectError,
@@ -723,7 +735,8 @@ def _build_severe_defect_payload(
                 "severity": "SEVERE",
             }
         ]
-    return {
+    qa_clean = _sanitize_qa_payload(dict(exc.qa)) if isinstance(exc.qa, dict) else {}
+    return json_safe({
         "detail": str(exc) or "Severe quality defect detected — craft blocked from cut.",
         "error_code": "SEVERE_QUALITY_DEFECT",
         "project_id": project_id,
@@ -731,10 +744,10 @@ def _build_severe_defect_payload(
         "ready_to_cut": False,
         "severe_defects": merged_defects,
         "severe_defect_count": len(merged_defects),
-        "qa": dict(exc.qa) if isinstance(exc.qa, dict) else {},
+        "qa": qa_clean,
         "bundle": bundle_dict,
         "project": bundle_dict,
-    }
+    })
 
 
 def _attach_http_file_urls(
@@ -1537,7 +1550,7 @@ async def generate_endpoint(
         return _attach_http_file_urls(res.to_dict(), expected_project_id=project_id)
     except SevereQualityDefectError as exc:
         payload = await asyncio.to_thread(_build_severe_defect_payload, project_id, exc)
-        return JSONResponse(status_code=422, content=payload)
+        return JSONResponse(status_code=422, content=json_safe(payload))
     except Exception as exc:
         status_code, detail = _map_generate_error(project_id, exc)
         raise HTTPException(status_code=status_code, detail=detail) from None
@@ -1648,7 +1661,7 @@ async def edit_project(project_id: str, req: EditPromptRequest) -> Any:
         return _attach_http_file_urls(res.to_dict(), expected_project_id=project_id)
     except SevereQualityDefectError as exc:
         payload = await asyncio.to_thread(_build_severe_defect_payload, project_id, exc)
-        return JSONResponse(status_code=422, content=payload)
+        return JSONResponse(status_code=422, content=json_safe(payload))
     except Exception as exc:
         status_code, detail = _map_edit_error(project_id, exc)
         raise HTTPException(status_code=status_code, detail=detail) from None
@@ -1702,7 +1715,7 @@ async def reconvert_project_endpoint(project_id: str, req: ReconvertRequest) -> 
         return _attach_http_file_urls(res.to_dict(), expected_project_id=project_id)
     except SevereQualityDefectError as exc:
         payload = await asyncio.to_thread(_build_severe_defect_payload, project_id, exc)
-        return JSONResponse(status_code=422, content=payload)
+        return JSONResponse(status_code=422, content=json_safe(payload))
     except Exception as exc:
         status_code, detail = _map_reconvert_error(project_id, exc)
         raise HTTPException(status_code=status_code, detail=detail) from None
@@ -1749,7 +1762,7 @@ async def resume_project_endpoint(project_id: str, req: ResumeProjectRequest) ->
         return _attach_http_file_urls(res.to_dict(), expected_project_id=project_id)
     except SevereQualityDefectError as exc:
         payload = await asyncio.to_thread(_build_severe_defect_payload, project_id, exc)
-        return JSONResponse(status_code=422, content=payload)
+        return JSONResponse(status_code=422, content=json_safe(payload))
     except Exception as exc:
         status_code, detail = _map_resume_error(project_id, exc)
         raise HTTPException(status_code=status_code, detail=detail) from None
@@ -1801,7 +1814,7 @@ async def recolor_project_layers_endpoint(project_id: str, req: RecolorLayersReq
         return _attach_http_file_urls(res.to_dict(), expected_project_id=project_id)
     except SevereQualityDefectError as exc:
         payload = await asyncio.to_thread(_build_severe_defect_payload, project_id, exc)
-        return JSONResponse(status_code=422, content=payload)
+        return JSONResponse(status_code=422, content=json_safe(payload))
     except Exception as exc:
         status_code, detail = _map_resume_error(project_id, exc)
         raise HTTPException(status_code=status_code, detail=detail) from None
@@ -4594,7 +4607,7 @@ async def stage_project_endpoint(req: ProjectStageRequest) -> Any:
     except SevereQualityDefectError as exc:
         err_pid = getattr(exc, "project_id", None) or req.project_id
         payload = await asyncio.to_thread(_build_severe_defect_payload, err_pid, exc, stage="built")
-        return JSONResponse(status_code=422, content=payload)
+        return JSONResponse(status_code=422, content=json_safe(payload))
     except ProjectNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc) or "Project not found.") from None
     except Exception as exc:
