@@ -22,6 +22,7 @@ from contracts import (
     validate_and_normalize_spec,
 )
 from engine.editor import recolor_project_layers, resume_project
+from engine.maker_suite import apply_maker_spec_constraints
 from engine.orchestrator import orchestrate_project_ctx
 from engine.progress import ProgressCallback, ProgressReporter
 from engine.store import get_project_lock, persist_project
@@ -90,7 +91,7 @@ def generate_project(
     """Convert an image/source + CraftSpec into a certified Joy Xtra bundle staged in a hidden directory outside live projects/<id>/."""
     if wasm_audit_fn is None or not callable(wasm_audit_fn):
         raise ValueError("wasm_audit_fn is required for Joy Xtra certification.")
-    spec = validate_and_normalize_spec(spec)
+    spec, _ = apply_maker_spec_constraints(validate_and_normalize_spec(spec))
     valid_ids = {c["id"] for c in list_converters()}
     if spec.converter_id not in valid_ids:
         raise ValueError(f"Unknown converter_id: {spec.converter_id!r}")

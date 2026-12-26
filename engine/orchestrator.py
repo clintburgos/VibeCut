@@ -22,6 +22,7 @@ from contracts import (
     CONTOUR_MATTE_MIN_PEEL_NECK_MM,
     CRICUT_FINISH_MATERIAL_MAP,
     DEFAULT_ZONE_FOAM_MM,
+    GENTLE_HANDS_MIN_PEEL_NECK_MM,
     GeminiSourcePayload,
     GenerationCancelledError,
     MAX_LAYERS,
@@ -406,6 +407,13 @@ def _resolve_final_status(
     return "NEEDS_REVIEW"
 
 
+def _vm_passed_flag(qa: Optional[Dict[str, Any]]) -> int:
+    vm = ((qa or {}).get("metrics") or {}).get("virtual_cricut_vm")
+    if isinstance(vm, dict) and "passed" in vm:
+        return 1 if bool(vm.get("passed")) else 0
+    return 1
+
+
 def _candidate_rank(
     qa: Dict[str, Any],
     wasm: Dict[str, Any],
@@ -413,7 +421,7 @@ def _candidate_rank(
     stack_adv: Dict[str, Any],
     critic_score: float,
     perceptual_audit: Optional[Dict[str, Any]] = None,
-) -> Tuple[int, int, int, int, int, float, int, int, int, int, float]:
+) -> Tuple[int, int, int, int, int, int, float, int, int, int, int, float]:
     pa = perceptual_audit if isinstance(perceptual_audit, dict) else {}
     has_severe = bool(
         (qa or {}).get("severe_defects")
@@ -422,6 +430,7 @@ def _candidate_rank(
     )
     zero_severe = 0 if has_severe else 1
     qa_pass = 1 if (qa.get("overall") == "PASS" and bool(wasm.get("pass")) and not has_severe) else 0
+    vm_pass = _vm_passed_flag(qa)
     perc_ok, perc_cnt = _perceptual_passed_count(perceptual_audit)
     live_visual_rank = _live_visual_mode_rank(perceptual_audit)
     combined_visual_score = _combined_visual_score(perceptual_audit)
@@ -429,6 +438,7 @@ def _candidate_rank(
     return (
         zero_severe,
         qa_pass,
+        vm_pass,
         _qa_passed_count(qa),
         live_visual_rank,
         perc_ok,
@@ -678,6 +688,25 @@ def _populate_cubic_vector_paths_pt(ctx: Dict[str, Any]) -> None:
             got_outer, got_holes = quality_gate.count_svg_outer_and_hole_components(d_i)
             if got_outer < exp_outer or got_holes < exp_holes:
                 d_i = ""
+            elif d_i:
+                w_pt_chk = mask_w_mm * (72.0 / 25.4)
+                h_pt_chk = mask_h_mm * (72.0 / 25.4)
+                probe_svg = (
+                    f'<svg xmlns="http://www.w3.org/2000/svg" width="{mask_w_mm:.3f}mm" '
+                    f'height="{mask_h_mm:.3f}mm" viewBox="0 0 {w_pt_chk:.3f} {h_pt_chk:.3f}">'
+                    f'<g id="L00_FlatGlue_Greeting_Stencil_Text"><path fill="{col_i}" d="{d_i}"/></g></svg>'
+                )
+                vm_txt = quality_gate.simulate_virtual_cricut(
+                    probe_svg,
+                    target_w_mm=mask_w_mm,
+                    target_h_mm=mask_h_mm,
+                    expect_pen=0,
+                    allow_multipiece_layers=[0] if exp_outer > 1 else [],
+                    run_wasm=False,
+                    text_layer_indices=[0],
+                )
+                if not vm_txt.passed or vm_txt.error_count > 0:
+                    d_i = ""
         if d_i and d_i.strip():
             vec_d[i] = d_i
             changed = True
@@ -702,8 +731,7 @@ def _frame_layer_span(ctx: Dict[str, Any]) -> Tuple[int, int]:
     ft = int(frame_layer_overhead(sp.mode, sp.frame_shape, sp.custom_text))
     if ft <= 0:
         return 0, 0
-    pt = int(ctx.get("pinned_tail", 0))
-    f_end = len(masks) - (pt if (pt > 0 and len(masks) > pt) else 0)
+    f_end = len(masks)
     f_start = max(1, f_end - ft)
     return (f_start, f_end) if f_start < f_end else (0, 0)
 
@@ -875,24 +903,56 @@ def _plan_foam_with_frame_guard(
             (k for k in range(f_start) if k not in mp_set and _is_full_sheet_frame_mask(masks[k])),
             default=0,
         )
+        t_idx_b = _resolve_ctx_text_layer_idx(ctx)
+        plq_idx_b = ctx.get("plaque_layer_idx")
+        skip_b = {int(x) for x in (t_idx_b, plq_idx_b) if x is not None}
         modified_b: List[int] = []
+        demoted_single_piece_mp: set[int] = set()
         for j in range(h_idx + 1, f_start):
+            if j in skip_b:
+                continue
             orig_j = masks[j] > 0
             if not bool((orig_j & backing_bezel).any()):
                 continue
-            cand_j = orig_j & (~backing_bezel)
-            if not bool(cand_j.any()):
-                continue
-            if quality_gate.count_layer_pieces(cand_j) > quality_gate.count_layer_pieces(orig_j):
-                continue
-            if not bool((cand_j ^ (masks[j - 1] > 0)).any()):
-                continue
-            if j + 1 < len(masks) and not bool((cand_j ^ (masks[j + 1] > 0)).any()):
-                continue
-            masks[j] = cand_j
-            modified_b.append(j)
+            orig_pcs = quality_gate.count_layer_pieces(orig_j)
+            chosen_j: Optional[np.ndarray] = None
+            if j not in mp_set:
+                cand_trim = orig_j & (~backing_bezel)
+                if (
+                    bool(cand_trim.any())
+                    and quality_gate.count_layer_pieces(cand_trim) <= orig_pcs
+                    and bool((cand_trim ^ (masks[j - 1] > 0)).any())
+                    and (j + 1 >= len(masks) or bool((cand_trim ^ (masks[j + 1] > 0)).any()))
+                ):
+                    chosen_j = cand_trim
+            if chosen_j is None:
+                cand_weld = (orig_j | backing_bezel) & base_m
+                weld_pcs = quality_gate.count_layer_pieces(cand_weld)
+                max_allowed_pcs = orig_pcs if j in mp_set else 1
+                if (
+                    bool((cand_weld ^ orig_j).any())
+                    and weld_pcs <= max_allowed_pcs
+                    and bool((cand_weld ^ (masks[j - 1] > 0)).any())
+                    and (j + 1 >= len(masks) or bool((cand_weld ^ (masks[j + 1] > 0)).any()))
+                    and bool((cand_weld ^ frame_inner).any())
+                ):
+                    chosen_j = cand_weld
+                    if j in mp_set and weld_pcs == 1:
+                        demoted_single_piece_mp.add(j)
+            if chosen_j is not None:
+                masks[j] = chosen_j
+                modified_b.append(j)
         if modified_b:
             ctx["masks"] = masks
+            if demoted_single_piece_mp:
+                ctx["multipiece_layer_indices"] = [
+                    int(i) for i in (ctx.get("multipiece_layer_indices") or [])
+                    if int(i) not in demoted_single_piece_mp
+                ]
+                ctx["multipiece_layers"] = [
+                    dict(m) for m in (ctx.get("multipiece_layers") or [])
+                    if isinstance(m, dict) and int(m.get("layer_idx", -1)) not in demoted_single_piece_mp
+                ]
             _invalidate_vector_slots(ctx, modified_b)
             placements, eff_bond, swatches, cols_72, lnames = _run_plan()
 
@@ -2141,6 +2201,8 @@ def _preserve_unmodified_vector_rings_orch(
 
 
 def _resolve_contour_min_neck_mm(sp: Any, *, is_led: bool) -> Optional[float]:
+    if str(getattr(sp, "ergonomic_preset", "standard") or "standard").strip().lower() == "gentle_hands":
+        return float(GENTLE_HANDS_MIN_PEEL_NECK_MM) + 0.12
     if is_led:
         return 1.2
     if str(getattr(sp, "style_profile", "classic") or "classic").strip().lower() == "contour_relief":
@@ -2189,7 +2251,7 @@ def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) 
         ctx["sub_stack_bondings"] = [str(b) for b in hyb_ssb]
         ctx["interior_sub_stack_bondings"] = list(ctx["sub_stack_bondings"])
     else:
-        derived_hyb_ssb = _derive_sub_stack_bondings_from_meta(hyb_lm, len(hyb["masks"]))
+        derived_hyb_ssb = _derive_sub_stack_bondings_from_meta(hyb_lm, len(hyb["masks"]), hyb.get("bondings"))
         if derived_hyb_ssb is not None:
             ctx["sub_stack_bondings"] = derived_hyb_ssb
             ctx["interior_sub_stack_bondings"] = list(derived_hyb_ssb)
@@ -2483,6 +2545,7 @@ def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) 
                 frame_swatch_hexes=f_hex,
                 text_boxes=ctx.get("text_boxes", []),
                 text_margin_mm=5.5,
+                protect_tail=int(ctx.get("pinned_tail") or 0),
             )
             ctx["masks"] = masks_f
             ctx["colors"] = cols_f
@@ -2910,12 +2973,12 @@ def _trigger_upstream_restage(
 def upgrade_cubic_baseline_ctx(
     ctx: Dict[str, Any],
     *,
-    best_rank: Optional[Tuple[int, int, int, int, int, float, int, int, int, int, float]] = None,
+    best_rank: Optional[Tuple[int, int, int, int, int, int, float, int, int, int, int, float]] = None,
     best_snap: Optional[Dict[str, Any]] = None,
     cancel_event: Optional[threading.Event] = None,
     heal_frame_foam: bool = True,
     run_perceptual_audit: bool = False,
-) -> Tuple[Optional[Tuple[int, int, int, int, int, float, int, int, int, int, float]], Optional[Dict[str, Any]]]:
+) -> Tuple[Optional[Tuple[int, int, int, int, int, int, float, int, int, int, int, float]], Optional[Dict[str, Any]]]:
     """Upgrade a post-SyncBus stack to smooth 16-ppm SDF cubic Beziers (plus frame-foam repair) with monotonic QA rollback."""
     def _check_cancelled() -> None:
         if cancel_event is not None and cancel_event.is_set():
@@ -2941,6 +3004,7 @@ def upgrade_cubic_baseline_ctx(
         pre_heal_snap = _snapshot_best_state(ctx)
         pre_heal_key = (
             1 if (ctx.get("qa", {}).get("overall") == "PASS" and bool(ctx.get("wasm", {}).get("pass"))) else 0,
+            _vm_passed_flag(ctx.get("qa")),
             _qa_passed_count(ctx.get("qa") or {}),
         )
         try:
@@ -2948,6 +3012,7 @@ def upgrade_cubic_baseline_ctx(
             _check_cancelled()
             post_heal_key = (
                 1 if (ctx.get("qa", {}).get("overall") == "PASS" and bool(ctx.get("wasm", {}).get("pass"))) else 0,
+                _vm_passed_flag(ctx.get("qa")),
                 _qa_passed_count(ctx.get("qa") or {}),
             )
             if post_heal_key < pre_heal_key:
@@ -2966,6 +3031,7 @@ def upgrade_cubic_baseline_ctx(
         pre_inlay_snap = _snapshot_best_state(ctx)
         pre_inlay_key = (
             1 if (ctx.get("qa", {}).get("overall") == "PASS" and bool(ctx.get("wasm", {}).get("pass"))) else 0,
+            _vm_passed_flag(ctx.get("qa")),
             _qa_passed_count(ctx.get("qa") or {}),
         )
         try:
@@ -2979,6 +3045,7 @@ def upgrade_cubic_baseline_ctx(
                 _check_cancelled()
                 post_inlay_key = (
                     1 if (ctx.get("qa", {}).get("overall") == "PASS" and bool(ctx.get("wasm", {}).get("pass"))) else 0,
+                    _vm_passed_flag(ctx.get("qa")),
                     _qa_passed_count(ctx.get("qa") or {}),
                 )
                 if post_inlay_key >= pre_inlay_key:
@@ -3150,7 +3217,7 @@ def orchestrate_project_ctx(
         ctx["masks"], ctx["colors"], ctx["bondings"], float(ctx["ppm"]),
         has_frame=has_frame, multipiece_layer_indices=base_mp, mode=sp.mode,
     )
-    best_rank: Optional[Tuple[int, int, int, int, int, float, int, int, int, int, float]] = _candidate_rank(
+    best_rank: Optional[Tuple[int, int, int, int, int, int, float, int, int, int, int, float]] = _candidate_rank(
         ctx["qa"], ctx["wasm"], base_foam_adv, base_stack_adv, 8.5, base_perc
     )
 

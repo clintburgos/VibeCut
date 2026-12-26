@@ -476,6 +476,8 @@ _FINISH_ALIASES: Dict[str, str] = {
     "plain": "matte",
     "solid": "matte",
     "standard": "matte",
+    "textured": "matte",
+    "linen": "matte",
     "glitter": "glitter",
     "glittery": "glitter",
     "glittered": "glitter",
@@ -526,10 +528,14 @@ def normalize_palette_finishes(finishes: Any) -> Optional[Dict[str, str]]:
 
 
 def map_sub_stack_to_canonical_bonding(sub_stack_bonding: Optional[str], fallback: str = "FLAT_GLUE") -> str:
-    """Map contour-relief sub-stack bonding ('ADHESIVE_SHEET'/'FOAM_SPACER'/'FLAT_GLUE') to canonical bonding."""
+    """Map contour-relief sub-stack bonding ('ADHESIVE_SHEET'/'FOAM_SPACER'/'FLAT_GLUE') or canonical bonding to canonical bonding."""
     key = str(sub_stack_bonding or "").strip().upper()
     if key in SUB_STACK_TO_CANONICAL_BONDING:
         return SUB_STACK_TO_CANONICAL_BONDING[key]
+    if key in ("FOAM_TAPE", "BASE_SHEET", "SHAKER_WALL_2X"):
+        return key
+    if key == "BASE":
+        return "BASE_SHEET"
     return str(fallback or "FLAT_GLUE").strip().upper()
 
 
@@ -1709,6 +1715,7 @@ class BundleResult:
     severe_defects: List[Dict[str, Any]] = field(default_factory=list)
     ready_to_cut: bool = False
     maker_suite: Optional[Dict[str, Any]] = None
+    region_annotations: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -1754,6 +1761,7 @@ class BundleResult:
             severe_defects=norm_defects,
             ready_to_cut=bool(data.get("ready_to_cut", False)),
             maker_suite=dict(data["maker_suite"]) if isinstance(data.get("maker_suite"), dict) else None,
+            region_annotations=[dict(r) for r in (data.get("region_annotations") or []) if isinstance(r, dict)],
         )
 
 

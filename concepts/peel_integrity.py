@@ -28,6 +28,7 @@ def _cushion_marginal_peel_pinches(
     multipiece_layer_indices: Optional[List[int]] = None,
     glitter_layer_indices: Optional[List[int]] = None,
     style_profile: str = "classic",
+    text_layer_idx: Optional[int] = None,
 ) -> Tuple[List[np.ndarray], int]:
     """Locally cushion residual pinch necks (<1.40mm classic / <1.15mm contour_relief) inside safe support envelopes."""
     eff_style = str(style_profile or "classic").strip().lower()
@@ -51,7 +52,13 @@ def _cushion_marginal_peel_pinches(
             prot[y1:y2, x1:x2] = True
 
     k_3x3 = np.ones((3, 3), dtype=np.uint8)
-    r_adv = max(1, int(round((0.575 if eff_style == "contour_relief" else 0.70) * p)))
+    is_gentle_neck = float(min_neck_mm) >= 1.58
+    base_half_mm = (
+        0.5 * float(min_neck_mm)
+        if is_gentle_neck
+        else (0.575 if eff_style == "contour_relief" else 0.70)
+    )
+    r_adv = max(1, int(round(base_half_mm * p)))
     k_adv = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_adv + 1, 2 * r_adv + 1))
     is_framed = bool(base_sheet[0, 0] and base_sheet[0, -1] and base_sheet[-1, 0] and base_sheet[-1, -1])
 
@@ -63,7 +70,7 @@ def _cushion_marginal_peel_pinches(
 
     healed = 0
     for i in range(1, end_idx):
-        if i in mp_set:
+        if i in mp_set or (text_layer_idx is not None and i == int(text_layer_idx)):
             continue
         m_cur = out[i].copy()
         if not m_cur.any():
@@ -88,23 +95,62 @@ def _cushion_marginal_peel_pinches(
         vis_env = support_env & (~eff_prot)
         is_foam_layer = (i < len(bondings) and str(bondings[i]) == "FOAM_TAPE")
 
-        for _it in range(3):
+        max_iters_c = 6 if is_gentle_neck else 3
+        matte_floor = (
+            max(float(min_neck_mm), 1.40)
+            if is_gentle_neck
+            else (float(CONTOUR_MATTE_MIN_PEEL_NECK_MM) if eff_style == "contour_relief" else 1.40)
+        )
+        corners_px = ((0.0, 0.0), (float(W), 0.0), (0.0, float(H)), (float(W), float(H)))
+        pin_lim_px = 9.0 * p
+
+        for _it in range(max_iters_c):
             m_u8 = m_cur.astype(np.uint8)
             dt_px = cv2.distanceTransform(m_u8, cv2.DIST_L2, 5)
             opened = cv2.morphologyEx(m_u8, cv2.MORPH_OPEN, k_adv) > 0
             n_open, cc_open, st_open, _ = cv2.connectedComponentsWithStats(opened.astype(np.uint8), connectivity=8)
             valid_open = {lb for lb in range(1, n_open) if float(st_open[lb, cv2.CC_STAT_AREA]) / p2 >= 1.5}
-            if len(valid_open) <= n_cc0:
+
+            valid_voids: set[int] = set()
+            cc_void = None
+            if is_gentle_neck:
+                n_vd, cc_vd, st_vd, cent_vd = cv2.connectedComponentsWithStats((~m_cur).astype(np.uint8), connectivity=4)
+                if n_vd > 2:
+                    cc_void = cc_vd
+                    for vlb in range(1, n_vd):
+                        va_mm2 = float(st_vd[vlb, cv2.CC_STAT_AREA]) / p2
+                        if va_mm2 < 0.25:
+                            continue
+                        vx0 = int(st_vd[vlb, cv2.CC_STAT_LEFT])
+                        vy0 = int(st_vd[vlb, cv2.CC_STAT_TOP])
+                        vw0 = int(st_vd[vlb, cv2.CC_STAT_WIDTH])
+                        vh0 = int(st_vd[vlb, cv2.CC_STAT_HEIGHT])
+                        is_interior_v = vx0 > 0 and vy0 > 0 and (vx0 + vw0) < W and (vy0 + vh0) < H
+                        if is_interior_v and va_mm2 <= 5.5:
+                            vcx, vcy = float(cent_vd[vlb, 0]), float(cent_vd[vlb, 1])
+                            if any(np.hypot(vcx - kx, vcy - ky) <= pin_lim_px for kx, ky in corners_px):
+                                continue
+                        valid_voids.add(vlb)
+
+            if len(valid_open) <= n_cc0 and len(valid_voids) < 2:
                 break
             pinch_zone = m_cur & (~opened)
+            if not pinch_zone.any():
+                break
             n_pz, cc_pz = cv2.connectedComponents(pinch_zone.astype(np.uint8), connectivity=8)
             necks_to_widen = np.zeros((H, W), dtype=np.uint8)
+            target_w_mm = max(matte_floor, GLITTER_MIN_PEEL_NECK_MM if i in glitter_set else 0.0)
             for plb in range(1, n_pz):
                 pmask = cc_pz == plb
                 touch = cv2.dilate(pmask.astype(np.uint8), k_3x3) > 0
-                if len(set(np.unique(cc_open[touch])) & valid_open) >= 2:
-                    matte_floor = float(CONTOUR_MATTE_MIN_PEEL_NECK_MM) if eff_style == "contour_relief" else 1.40
-                    if float(2.0 * dt_px[pmask].max() / p) < max(matte_floor, GLITTER_MIN_PEEL_NECK_MM if i in glitter_set else 0.0):
+                is_fg_bridge = len(set(np.unique(cc_open[touch])) & valid_open) >= 2
+                is_void_wall = (
+                    cc_void is not None
+                    and len(valid_voids) >= 2
+                    and len(set(np.unique(cc_void[touch])) & valid_voids) >= 2
+                )
+                if is_fg_bridge or is_void_wall:
+                    if is_void_wall or float(2.0 * dt_px[pmask].max() / p) < target_w_mm:
                         necks_to_widen[pmask] = 1
             if not necks_to_widen.any():
                 break
@@ -115,7 +161,7 @@ def _cushion_marginal_peel_pinches(
                 add_px = add_hid
             elif add_vis.any():
                 add_px = add_vis
-            elif is_framed and is_foam_layer:
+            elif (is_framed and is_foam_layer) or is_gentle_neck:
                 add_px = dil1 & base_sheet & (~eff_prot)
             else:
                 break
@@ -177,7 +223,7 @@ def harden_stack(
         legacy_neck = base_neck
     else:
         neck_f = max(float(min_neck_mm), GLITTER_MIN_PEEL_NECK_MM) if glitter_idxs else float(min_neck_mm)
-        legacy_neck = min(neck_f, 1.48) if (1.48 < neck_f <= 1.60 and float(ppm) <= 6.5) else neck_f
+        legacy_neck = min(neck_f, 1.48) if (1.48 < neck_f < 1.58 and float(ppm) <= 6.5) else neck_f
     out_masks, out_colors, out_bondings, out_pens, hard_log = harden_stack_for_mat_peel(
         masks,
         colors,
@@ -210,6 +256,14 @@ def harden_stack(
                 continue
             if norm_fin.get(_hx) == "glitter":
                 remapped_glitter.append(_gi)
+    remapped_txt: Optional[int] = None
+    if text_layer_idx is not None:
+        kept_l = hard_log.get("kept_indices") if isinstance(hard_log, dict) else None
+        if isinstance(kept_l, list):
+            if int(text_layer_idx) in kept_l:
+                remapped_txt = kept_l.index(int(text_layer_idx))
+        elif len(out_masks) == len(masks) and 0 <= int(text_layer_idx) < len(out_masks):
+            remapped_txt = int(text_layer_idx)
     out_masks, cushioned = _cushion_marginal_peel_pinches(
         out_masks,
         out_bondings,
@@ -220,6 +274,7 @@ def harden_stack(
         multipiece_layer_indices=remapped_mp,
         glitter_layer_indices=remapped_glitter,
         style_profile=eff_style,
+        text_layer_idx=remapped_txt,
     )
     if cushioned > 0 and isinstance(hard_log, dict):
         hard_log["reinforced_iterations"] = int(hard_log.get("reinforced_iterations", 0)) + int(cushioned)

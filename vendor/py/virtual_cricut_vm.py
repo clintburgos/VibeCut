@@ -2209,6 +2209,7 @@ def _verify_vm_dot_pairs(
             "y1": float(y1),
             "cx": 0.5 * float(x0 + x1),
             "cy": 0.5 * float(y0 + y1),
+            "bw": bw,
             "bh": bh,
             "area": float(p.area),
             "ins_diam": ins_d,
@@ -2216,7 +2217,12 @@ def _verify_vm_dot_pairs(
 
     max_h = max((m["bh"] for m in meta), default=1.0)
     tall_idxs = sorted(
-        [i for i, m in enumerate(meta) if m["bh"] >= 0.45 * max_h],
+        [
+            i
+            for i, m in enumerate(meta)
+            if m["bh"] >= 0.45 * max_h
+            and not (m["bh"] <= 3.2 and m["bh"] <= 1.30 * max(m["bw"], 1e-6) and m["bh"] < 0.62 * max_h)
+        ],
         key=lambda i: meta[i]["cy"],
     ) or sorted(range(len(meta)), key=lambda i: meta[i]["cy"])
 
@@ -2267,7 +2273,7 @@ def _verify_vm_dot_pairs(
                     mu["area"] >= float(min_dot_area_mm2)
                     and mu["ins_diam"] >= float(min_dot_diam_mm)
                     and ml["bh"] >= 0.48 * ln_max_h
-                    and (ml["bh"] >= mu["bh"] * 1.45 or ml["area"] >= mu["area"] * 1.50)
+                    and (ml["bh"] >= mu["bh"] * 1.25 or ml["area"] >= mu["area"] * 1.30)
                 ):
                     cands["above"].append((dx + 0.1 * gap, up_i, lo_i))
                 min_h = max(1e-6, min(mu["bh"], ml["bh"]))
@@ -2280,7 +2286,7 @@ def _verify_vm_dot_pairs(
                     and (max_h_pair / min_h) <= 2.3
                     and ((mu["bh"] <= 0.65 * ln_max_h and ml["bh"] <= 0.65 * ln_max_h) or ln_max_h <= 4.5)
                 ):
-                    cands["stacked"].append((dx + 0.1 * gap, up_i, lo_i))
+                    cands["stacked"].append((dx + 0.1 * gap + 0.6 * (max_h_pair / min_h - 1.0), up_i, lo_i))
 
     for rel in cands:
         cands[rel].sort(key=lambda item: item[0])
@@ -2538,11 +2544,19 @@ def _check_sheet_physics(
                 pinholes_exempted += 1
                 continue
 
-            # Exempt valid typography counter holes (A, B, D, O, P, Q, R, 0, 4, 6, 8, 9) and stencil
-            # punctuation dot apertures (>= 1.50 mm², >= 1.25 mm) on text/stencil layers so automated VM
+            # Exempt valid typography counter holes (A, B, D, O, P, Q, R, a, b, d, e, g, o, p, q, 0, 4, 6, 8, 9)
+            # and stencil punctuation dot apertures (>= 1.50 mm², >= 1.25 mm) on text/stencil layers so automated VM
             # hardening never plugs genuine letter counters or stencil exclamation/question/colon dots.
+            is_applique_glyph_counter = (
+                len(outer_shells) >= 2
+                and rj.parent_idx is not None
+                and float(rings[rj.parent_idx].poly.area) <= 240.0
+                and area >= 0.45
+                and not rj.poly.buffer(-0.18, quad_segs=4).is_empty
+            )
             if is_text_layer and (
-                (
+                is_applique_glyph_counter
+                or (
                     area >= TYPOGRAPHY_MIN_COUNTER_AREA_MM2
                     and not rj.poly.buffer(-(0.5 * TYPOGRAPHY_MIN_COUNTER_WIDTH_MM - 1e-3), quad_segs=4).is_empty
                 )

@@ -19,9 +19,10 @@ Cardstock Studio treats physical paper craft like a **Book-to-Movie adaptation**
 | Contracts | [`contracts.py`](contracts.py) | Pure-stdlib DTOs, physical Joy Xtra limits, 72 swatches, 31 Joy Fine-Point Pens |
 | Sync Bus | [`syncs/engine.py`](syncs/engine.py), [`syncs/studio_syncs.py`](syncs/studio_syncs.py) | Declarative event mediation across all 8 concepts |
 | Orchestrator | [`engine/orchestrator.py`](engine/orchestrator.py) | Runs `STUDIO_BUS`, hybrid millimeter CSG upgrade, and physics/LLM refinement rounds |
+| Maker Suite | [`engine/maker_suite.py`](engine/maker_suite.py) | `20×20 mm` test coupons, US Letter trim guides, `L00` pen colophons/keepsake pockets/inlays, Gentle-Hands ergonomics & `30/45/60 min` budgets, `Tsuri` heatmaps & `90°` stacking jigs |
 | Swarm | [`vendor/py/shadowbox_swarm_personas.py`](vendor/py/shadowbox_swarm_personas.py) | 1–4 sliding-scale personas (`director`, `spirit_critic`, `craft_architect`, `cricut_specialist`) |
-| Server / UI | [`server/app.py`](server/app.py), [`web/`](web) | FastAPI REST/SSE API (`/api/*`) and SPA on `http://127.0.0.1:8765` |
-| Verification | [`qa/`](qa) | AST/runtime isolation lint, 10-point QA gate, `CriCanvas.wasm` audit, smoke suite |
+| Server / UI / MCP | [`server/app.py`](server/app.py), [`web/`](web), [`mcp_server/vibecut_mcp.py`](mcp_server/vibecut_mcp.py) | FastAPI REST/SSE API (`/api/*`), Spatial Reticle SPA (`http://127.0.0.1:8765`), and stdio MCP App |
+| Verification | [`qa/`](qa) | AST/runtime isolation lint, 10-point QA gate, `CriCanvas.wasm` & `VirtualCricutVM` audits, 4 adversarial fuzz suites, UI goldens, and live E2E |
 
 **Gemini 4 Swarm Model Routing**: text/vision reasoning prefers `gemini-4-neon` → `gemini-4-carbon` → `gemini-4-helium` → `gemini-4-hydrogen` (with Gemini 3.x / 2.5 fallbacks); image realization prefers `gemini-nano-banana-3` (with `gemini-3.1-flash-image` / `gemini-3-pro-image` / `gemini-2.5-flash-image` fallbacks). Without a key, deterministic millimeter advisors and offline converters keep the studio functional.
 
@@ -46,8 +47,10 @@ source  ──▶  adapted  ──▶  layers  ──▶  compile & certify
 | Action | Endpoint (also `/stream` SSE) | Behavior |
 | :--- | :--- | :--- |
 | Generate | `POST /api/generate` | Full `source → adapted → layers → bundle` pipeline |
+| Staged studio & reticle | `POST /api/projects/stage`, `POST /api/projects/{id}/annotations` | Checkpoint staging (`source`, `adapted`, `build`) with `0..1000` `bbox_1000` spatial reticle pins |
 | Resume checkpoint | `POST /api/projects/{id}/resume` | Re-run from `resume_from` in `source`, `adapted`, or `layers` (replaces a separate revert route) |
-| Recolor layers | `POST /api/projects/{id}/recolor-layers` | Override per-layer cardstock hexes (`0`-based index) and resume from `layers` |
+| Recolor layers | `POST /api/projects/{id}/recolor-layers` (alias `/recolor`) | Override per-layer cardstock hexes (`0`-based index) and resume from `layers` |
+| Maker Suite | `GET /api/projects/{id}/maker-suite`, `POST /api/maker-suite/preview` | Materialize or preview `test_cut_coupon.svg`, `registration_jig.svg`, `tsuri_heatmap.json`, `L00` heirloom upgrades, and Gentle-Hands/time-budget telemetry |
 | Natural-language edit | `POST /api/projects/{id}/edit` | Apply edit delta (`parse_edit`) and re-certify |
 | Re-convert | `POST /api/projects/{id}/reconvert` | Switch converter backend on existing source artwork |
 
@@ -60,13 +63,21 @@ source  ──▶  adapted  ──▶  layers  ──▶  compile & certify
 ## Verification
 
 ```bash
-# 1. Strict AST & runtime isolation check (8/8 concepts, contracts, syncs, vendor hygiene)
+# 1. Strict AST & runtime isolation + frontend syntax check
 .venv/bin/python3 qa/check_architecture.py
+node --check web/app.js
 
-# 2. Full end-to-end smoke & regression suite (isolated temporary workspace)
+# 2. Adversarial geometry, Maker-Suite, sandboxed UI/MCP-App & cross-feature fuzz suites (--quick or --soak --seed <N>)
+.venv/bin/python3 -u qa/fuzz_studio_and_geometry.py --quick
+.venv/bin/python3 -u qa/fuzz_maker_suite.py --quick
+.venv/bin/python3 -u qa/fuzz_ui_and_mcp_app.py --quick
+.venv/bin/python3 -u qa/fuzz_cross_feature_interactions.py --quick
+
+# 3. End-to-end smoke, custom finishes, chat/reticle UX, UI goldens & live iterative journeys
 .venv/bin/python3 -u qa/smoke_test.py
-
-# 3. Standalone iterative-flow E2E runner (4/4 journeys passing with --live)
+.venv/bin/python3 -u qa/test_custom_colors_and_finishes_e2e.py
+.venv/bin/python3 -u qa/test_chat_studio_ux.py
+.venv/bin/python3 -u qa/test_ui_e2e_and_goldens.py
 .venv/bin/python3 -u qa/test_iterative_flows_e2e.py --live
 ```
 

@@ -166,10 +166,20 @@ def apply_personal_inlay_to_ctx_masks(
     n_m = len(masks)
     f_start, _ = frame_span
     upper_exclusive = f_start if (f_start > 1 and f_start <= n_m) else n_m
+    plaque_idx_raw = ctx.get("plaque_layer_idx")
+    plaque_idx = int(plaque_idx_raw) if isinstance(plaque_idx_raw, int) and not isinstance(plaque_idx_raw, bool) else None
+    pinned_tail = int(ctx.get("pinned_tail", 0) or 0)
+    excluded_idxs: set[int] = set()
+    if text_layer_idx is not None:
+        excluded_idxs.add(int(text_layer_idx))
+    if plaque_idx is not None:
+        excluded_idxs.add(int(plaque_idx))
+    if pinned_tail > 0 and upper_exclusive > pinned_tail + 1:
+        excluded_idxs.update(range(upper_exclusive - pinned_tail, upper_exclusive))
     candidates = [
         idx
         for idx in range(upper_exclusive - 1, 0, -1)
-        if idx != text_layer_idx
+        if idx not in excluded_idxs
     ]
     if not candidates:
         candidates = [0]
@@ -432,6 +442,99 @@ def _count_svg_draw_pen_groups(svg_text: str) -> int:
     return count
 
 
+def _sync_cricut_instructions_for_maker_suite(
+    project_dir: Path,
+    final_svg_text: str,
+    eff_pen_layers: int,
+    heirloom_tele: Dict[str, Any],
+) -> None:
+    """Keep CRICUT_INSTRUCTIONS.txt synchronized with L00 heirloom Joy Pen colophons, tuck-slots, and Maker-Suite guides."""
+    instr_path = project_dir / "CRICUT_INSTRUCTIONS.txt"
+    if not instr_path.is_file() or instr_path.is_symlink():
+        return
+    try:
+        txt = instr_path.read_text(encoding="utf-8")
+    except OSError:
+        return
+
+    updated = re.sub(
+        r"(Layers:\s*\d+\s*\|\s*Mats:\s*\d+\s*\|\s*Pen Layers:\s*)\d+",
+        rf"\g<1>{int(eff_pen_layers)}",
+        txt,
+        count=1,
+    )
+    if "test_cut_coupon.svg" not in updated and "- Included Guides:" in updated:
+        updated = re.sub(
+            r"^(- Included Guides:[^\n]*)$",
+            r"\1, test_cut_coupon.svg (20x20mm peel test), registration_jig.svg (90-deg corner stacking jig)",
+            updated,
+            count=1,
+            flags=re.MULTILINE,
+        )
+
+    pen_ids: List[str] = []
+    for pid_m in re.findall(r'id="([^"]*_Pen_#?[0-9A-Fa-f]{6})"', final_svg_text):
+        if pid_m not in pen_ids:
+            pen_ids.append(pid_m)
+    if heirloom_tele.get("dedication_applied"):
+        col_m = re.search(r'<path\b[^>]*data-heirloom-colophon="1"[^>]*\bid="([^"]+)"', final_svg_text) or re.search(
+            r'<path\b[^>]*\bid="([^"]+)"[^>]*data-heirloom-colophon="1"', final_svg_text
+        )
+        col_label = col_m.group(1) if col_m else f"L00_Heirloom_Pen_{heirloom_tele.get('pen_hex', '#000101')}"
+        if col_label not in pen_ids:
+            pen_ids.append(col_label)
+
+    if int(eff_pen_layers) > 0:
+        pen_det_line = (
+            f"   Pen Layers Detected: {', '.join(pen_ids)}"
+            if pen_ids
+            else f"   Pen Layers Detected: {int(eff_pen_layers)} pen layer(s)."
+        )
+        cut_only_block = (
+            "2. Select the imported design and click Ungroup (all layers are Basic Cut).\n"
+            "3. Confirm every layer is set to Basic Cut on its assigned cardstock color.\n"
+            "   Pen Layers Detected: none (all layers are Basic Cut)."
+        )
+        pen_block = (
+            "2. Select the imported design and click Ungroup (if a layer has a nested *_PenGroup, Ungroup that group too).\n"
+            "3. For every *_Pen_<HEX> or Draw layer, change Operation from Cut to Pen, assign its matching 0.40 mm Joy Fine-Point Pen color, and click Attach with its paired *_Cut layer.\n"
+            f"{pen_det_line}"
+        )
+        if cut_only_block in updated:
+            updated = updated.replace(cut_only_block, pen_block, 1)
+        elif "   Pen Layers Detected:" in updated and pen_ids:
+            updated = re.sub(
+                r"^[ \t]*Pen Layers Detected:[^\n]*$",
+                pen_det_line,
+                updated,
+                count=1,
+                flags=re.MULTILINE,
+            )
+
+    if (heirloom_tele.get("dedication_applied") or heirloom_tele.get("keepsake_pocket_applied")) and "- Heirloom L00 Backplate:" not in updated:
+        parts_h: List[str] = []
+        if heirloom_tele.get("dedication_applied"):
+            parts_h.append(
+                f"0.40 mm Joy Fine-Point Pen colophon ({heirloom_tele.get('pen_hex', '#000101')}) attached to L00"
+            )
+        if heirloom_tele.get("keepsake_pocket_applied"):
+            parts_h.append("4-corner keepsake note/photo tuck-slots cut inner-first on L00")
+        h_line = f"- Heirloom L00 Backplate: {'; '.join(parts_h)}."
+        if "- Included Guides:" in updated:
+            updated = re.sub(
+                r"^(- Included Guides:[^\n]*)$",
+                rf"\1\n{h_line}",
+                updated,
+                count=1,
+                flags=re.MULTILINE,
+            )
+
+    if updated != txt:
+        tmp_instr = project_dir / "CRICUT_INSTRUCTIONS.maker.tmp.txt"
+        tmp_instr.write_text(updated, encoding="utf-8")
+        tmp_instr.replace(instr_path)
+
+
 def _refresh_bundle_zip_with_maker_files(
     project_dir: Path,
     extra_entries: Sequence[Tuple[str, Path]],
@@ -595,11 +698,14 @@ def materialize_project_maker_suite(
     jg_tmp.write_text(jig_svg, encoding="utf-8")
     jg_tmp.replace(pdir / "registration_jig.svg")
 
+    _sync_cricut_instructions_for_maker_suite(pdir, final_svg_text, eff_pen_layers, heirloom_tele)
+
     _refresh_bundle_zip_with_maker_files(
         pdir,
         (
             ("test_cut_coupon.svg", pdir / "test_cut_coupon.svg"),
             ("registration_jig.svg", pdir / "registration_jig.svg"),
+            ("CRICUT_INSTRUCTIONS.txt", pdir / "CRICUT_INSTRUCTIONS.txt"),
         ),
         refresh_cricut_svg=svg_modified,
     )

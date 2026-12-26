@@ -24,6 +24,7 @@ from contracts import (
     DEFAULT_ADHESIVE_SHEET_THICKNESS_MM,
     DEFAULT_FLUSH_SHEET_THICKNESS_MM,
     DEFAULT_ZONE_FOAM_MM,
+    GENTLE_HANDS_MIN_PEEL_NECK_MM,
     GeminiSourcePayload,
     MAX_LAYERS,
     MIN_LAYERS,
@@ -177,17 +178,33 @@ def _remap_layer_seq(seq: Any, mapped_old_idxs: Sequence[Optional[int]], *, pad_
     return out
 
 
-def _derive_sub_stack_bondings_from_meta(raw_meta: Any, n_layers: int) -> Optional[List[str]]:
-    """Derive per-layer sub_stack_bondings from layer_metadata when explicit sub_stack_bondings are absent."""
+def _derive_sub_stack_bondings_from_meta(
+    raw_meta: Any,
+    n_layers: int,
+    fallback_bondings: Optional[Sequence[Any]] = None,
+) -> Optional[List[str]]:
+    """Derive per-layer sub_stack_bondings from layer_metadata when explicit sub_stack_bonding fields exist."""
     if not isinstance(raw_meta, list) or len(raw_meta) != int(n_layers) or int(n_layers) <= 0:
+        return None
+    has_explicit = any(
+        isinstance(entry, dict) and bool(str(entry.get("sub_stack_bonding") or entry.get("bonding") or "").strip())
+        for entry in raw_meta
+    )
+    if not has_explicit:
         return None
     out: List[str] = []
     for idx, entry in enumerate(raw_meta):
+        fb_b = (
+            str(fallback_bondings[idx]).strip().upper()
+            if isinstance(fallback_bondings, Sequence) and not isinstance(fallback_bondings, (str, bytes)) and idx < len(fallback_bondings)
+            else ""
+        )
+        default_b = "BASE" if idx == 0 else ("FOAM_SPACER" if fb_b in ("FOAM_TAPE", "FOAM_SPACER") else "FLAT_GLUE")
         if isinstance(entry, dict):
-            raw_v = entry.get("sub_stack_bonding") or ("BASE" if idx == 0 else entry.get("bonding") or "FLAT_GLUE")
-            out.append(str(raw_v).strip().upper() or ("BASE" if idx == 0 else "FLAT_GLUE"))
+            raw_v = entry.get("sub_stack_bonding") or ("BASE" if idx == 0 else entry.get("bonding") or default_b)
+            out.append(str(raw_v).strip().upper() or default_b)
         else:
-            out.append("BASE" if idx == 0 else "FLAT_GLUE")
+            out.append(default_b)
     return out
 
 
@@ -920,7 +937,7 @@ def _on_decompose(ctx: Dict[str, Any]) -> str:
         ctx["sub_stack_bondings"] = [str(b) for b in raw_ssb]
         ctx["interior_sub_stack_bondings"] = list(ctx["sub_stack_bondings"])
     else:
-        derived_ssb = _derive_sub_stack_bondings_from_meta(raw_dec_lm, n_dec)
+        derived_ssb = _derive_sub_stack_bondings_from_meta(raw_dec_lm, n_dec, dec.get("bondings"))
         ctx["sub_stack_bondings"] = derived_ssb
         ctx["interior_sub_stack_bondings"] = list(derived_ssb) if derived_ssb is not None else None
     norm_dec_vr = _normalize_vector_rings_mm(dec.get("vector_rings_mm"), n_dec)
@@ -960,6 +977,7 @@ def _on_decompose(ctx: Dict[str, Any]) -> str:
     ctx["pin_centers"] = []
     ctx["pin_centers_mm"] = []
     ctx["pinned_tail"] = int(dec.get("banner_layers_pinned") or 0)
+    ctx["budget_compressed"] = False
     ctx["hero_shift_dx_px"] = 0
     ctx["hero_shift_dy_px"] = 0
     for _tk in (
@@ -1024,6 +1042,12 @@ def _on_prepare_edit_stack(ctx: Dict[str, Any]) -> str:
             bondings = layer_stack.assign_physical_bondings(masks, base_ppm, sp.mode)
         compressed = True
 
+    plan_z_swatches = {
+        str(p.get("swatch_hex") or "").strip().upper()
+        for p in ((ctx.get("adaptation_plan") or {}).get("z_planes") or [])
+        if isinstance(p, dict) and str(p.get("swatch_hex") or "").strip()
+    }
+    ctx["budget_compressed"] = bool(compressed or (plan_z_swatches and len(masks) < len(plan_z_swatches)))
     ctx["masks"] = masks
     ctx["colors"] = cols
     ctx["pen_draw_paths"] = pens
@@ -1038,7 +1062,7 @@ def _on_prepare_edit_stack(ctx: Dict[str, Any]) -> str:
     if not compressed and isinstance(int_ssb, list) and len(int_ssb) == len(masks):
         ctx["sub_stack_bondings"] = list(int_ssb)
     elif not compressed:
-        derived_edit_ssb = _derive_sub_stack_bondings_from_meta(int_lm, len(masks))
+        derived_edit_ssb = _derive_sub_stack_bondings_from_meta(int_lm, len(masks), bondings)
         ctx["sub_stack_bondings"] = derived_edit_ssb
         if derived_edit_ssb is not None:
             ctx["interior_sub_stack_bondings"] = list(derived_edit_ssb)
@@ -1136,6 +1160,8 @@ def _on_harden_stack(ctx: Dict[str, Any]) -> str:
         if _is_led(ctx)
         else (float(CONTOUR_MATTE_MIN_PEEL_NECK_MM) if style_prof == "contour_relief" else 1.4)
     )
+    if str(getattr(sp, "ergonomic_preset", "standard") or "standard").strip().lower() == "gentle_hands":
+        neck_mm = max(neck_mm, float(GENTLE_HANDS_MIN_PEEL_NECK_MM) + 0.12)
     old_masks = list(ctx.get("masks") or [])
     old_vrings = ctx.get("vector_rings_mm")
     old_vpaths = ctx.get("vector_layer_paths_pt")
@@ -1511,6 +1537,7 @@ def _on_apply_frame(ctx: Dict[str, Any]) -> str:
             frame_swatch_hexes=f_hex,
             text_boxes=ctx.get("text_boxes", []),
             text_margin_mm=5.5,
+            protect_tail=int(ctx.get("pinned_tail") or 0),
         )
     ctx["masks"], ctx["colors"], ctx["bondings"] = masks, cols, bondings
     ctx["desired_bondings"] = list(bondings)
@@ -1535,7 +1562,7 @@ def _on_apply_frame(ctx: Dict[str, Any]) -> str:
             _set_layer_metadata(ctx, _remap_layer_seq(cur_lm, mapped_old, pad_value={}))
         cur_ssb = ctx.get("sub_stack_bondings")
         if not isinstance(cur_ssb, list) and str(getattr(sp, "style_profile", "classic") or "classic").strip().lower() == "contour_relief":
-            cur_ssb = _derive_sub_stack_bondings_from_meta(cur_lm, len(old_masks))
+            cur_ssb = _derive_sub_stack_bondings_from_meta(cur_lm, len(old_masks), ctx.get("bondings"))
             if not isinstance(cur_ssb, list) and len(ctx.get("bondings") or []) >= len(old_masks):
                 cur_ssb = [
                     "BASE" if idx == 0 else ("FOAM_SPACER" if str(b).upper() == "FOAM_TAPE" else "ADHESIVE_SHEET")
@@ -1791,6 +1818,7 @@ def _on_certify(ctx: Dict[str, Any]) -> str:
             "sub_stack_bondings": ctx.get("sub_stack_bondings"),
             "layer_metadata": eff_lm_c,
             "layer_meta": eff_lm_c,
+            "budget_compressed": bool(ctx.get("budget_compressed", False)),
         },
     )
     cert = quality_gate.certify(

@@ -1318,33 +1318,62 @@ def _render_tracked_cuttable_lines(
         for txt in lines:
             is_all_caps = txt == txt.upper()
             if (not stencil_mode) and eff_font == "script_bold" and (not is_all_caps) and ('"' not in txt):
-                # Render cursive script body cleanly while keeping trailing '!' / '?' dot crisply separated
+                # Render cursive script words cleanly while thickening thin ligatures & separating apostrophes / '!' / '?'
                 body = txt.rstrip("!?")
                 tail = txt[len(body):]
                 lbb = dt.textbbox((0, 0), txt, font=font)
-                lw = max(8, lbb[2] - lbb[0] + 16)
                 lh = max(12, lbb[3] - lbb[1] + 16)
-                im_s = Image.new("L", (lw, lh), 0)
-                if body:
-                    ImageDraw.Draw(im_s).text((8 - lbb[0], 8 - lbb[1]), body, fill=255, font=font)
-                arr_s = np.array(im_s) > 127
-                if tail:
-                    bx_end = int(np.where(arr_s)[1].max()) + track_px if arr_s.any() else 8
-                    y_off_s = 8 - lbb[1]
-                    for tch in tail:
-                        cb = dt.textbbox((0, 0), tch, font=font)
-                        cw = max(2, cb[2] - cb[0] + 8)
-                        imt = Image.new("L", (cw, lh), 0)
-                        ImageDraw.Draw(imt).text((4 - cb[0], y_off_s), tch, fill=255, font=font)
-                        arr_t = _ensure_punctuation_dot_separation(np.array(imt) > 127, tch, ppm_f)
-                        _, xs_t = np.where(arr_t)
-                        if len(xs_t) > 0:
-                            sub_t = arr_t[:, int(xs_t.min()):int(xs_t.max()) + 1]
-                            if bx_end + sub_t.shape[1] + 8 > arr_s.shape[1]:
-                                pad_w = bx_end + sub_t.shape[1] + 8 - arr_s.shape[1]
-                                arr_s = np.pad(arr_s, ((0, 0), (0, pad_w)), mode="constant", constant_values=False)
-                            arr_s[:, bx_end:bx_end + sub_t.shape[1]] |= sub_t
-                            bx_end += sub_t.shape[1] + track_px
+                y_off_s = 8 - lbb[1]
+                script_min_stroke = 1.42 if is_glitter else 1.18
+                seg_tokens = [tok for tok in re.split(r"([ '])", body) if tok != ""]
+                s_parts: List[Optional[np.ndarray]] = []
+                for stok in seg_tokens:
+                    if stok == " ":
+                        s_parts.append(None)
+                        continue
+                    sb = dt.textbbox((0, 0), stok, font=font)
+                    sw = max(4, sb[2] - sb[0] + 12)
+                    ims = Image.new("L", (sw, lh), 0)
+                    ImageDraw.Draw(ims).text((6 - sb[0], y_off_s), stok, fill=255, font=font)
+                    arr_tok = np.array(ims) > 127
+                    arr_tok = _thicken_hairline_glyph_strokes(
+                        arr_tok,
+                        ppm_f,
+                        min_stroke_mm=script_min_stroke,
+                    )
+                    if stok == "'" and arr_tok.any():
+                        k_ap = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+                        arr_tok = cv2.dilate(arr_tok.astype(np.uint8), k_ap) > 0
+                    elif arr_tok.any():
+                        h_tok0 = _count_real_interior_holes(arr_tok, ppm_f, min_hole_mm2=0.85)
+                        reinf_tok = reinforce_glyph_pinches(arr_tok, ppm_f, min_neck_mm=script_min_stroke)
+                        if _count_real_interior_holes(reinf_tok, ppm_f, min_hole_mm2=0.85) >= h_tok0:
+                            arr_tok = reinf_tok
+                    _, xs_tok = np.where(arr_tok)
+                    if len(xs_tok) > 0:
+                        s_parts.append(arr_tok[:, int(xs_tok.min()):int(xs_tok.max()) + 1])
+                for tch in tail:
+                    cb = dt.textbbox((0, 0), tch, font=font)
+                    cw = max(2, cb[2] - cb[0] + 8)
+                    imt = Image.new("L", (cw, lh), 0)
+                    ImageDraw.Draw(imt).text((4 - cb[0], y_off_s), tch, fill=255, font=font)
+                    arr_t = _ensure_punctuation_dot_separation(np.array(imt) > 127, tch, ppm_f)
+                    arr_t = _thicken_hairline_glyph_strokes(arr_t, ppm_f, min_stroke_mm=script_min_stroke)
+                    _, xs_t = np.where(arr_t)
+                    if len(xs_t) > 0:
+                        s_parts.append(arr_t[:, int(xs_t.min()):int(xs_t.max()) + 1])
+                if not any(p is not None for p in s_parts):
+                    return None
+                rc_h_s = max([lh] + [p.shape[0] for p in s_parts if p is not None])
+                tw_s = sum((space_px if p is None else p.shape[1]) for p in s_parts) + track_px * max(0, len(s_parts) - 1)
+                arr_s = np.zeros((rc_h_s, tw_s + 16), dtype=bool)
+                x_s = 8
+                for p in s_parts:
+                    if p is None:
+                        x_s += space_px + track_px
+                    else:
+                        arr_s[:p.shape[0], x_s:x_s + p.shape[1]] |= p
+                        x_s += p.shape[1] + track_px
                 ys_s, xs_s = np.where(arr_s)
                 if len(ys_s) == 0:
                     return None
@@ -1423,7 +1452,7 @@ def _render_tracked_cuttable_lines(
         return _fill_subkerf_aa_holes(
             out,
             ppm_f,
-            max_speck_mm2=(0.62 if eff_font == "script_bold" else 0.25),
+            max_speck_mm2=(0.62 if (eff_font == "script_bold" and stencil_mode) else 0.25),
         )
 
     can = _compose_lines(float(track_mm))
@@ -1432,8 +1461,13 @@ def _render_tracked_cuttable_lines(
 
     # Positive paper letters (stencil_mode=False) benefit from 1px bold dilation + pinch reinforcement.
     # Negative stencil cutouts (stencil_mode=True) MUST NOT dilate cutouts (that erodes webs and plugs R/A/B/O counters!).
-    h0 = _count_real_interior_holes(can, ppm_f, min_hole_mm2=1.0)
-    if not stencil_mode:
+    is_cursive_script_app = (
+        (not stencil_mode)
+        and eff_font == "script_bold"
+        and any(ln != ln.upper() and ('"' not in ln) for ln in lines)
+    )
+    h0 = _count_real_interior_holes(can, ppm_f, min_hole_mm2=(0.45 if is_cursive_script_app else 1.0))
+    if (not stencil_mode) and (not is_cursive_script_app):
         n0 = int(cv2.connectedComponents(can.astype(np.uint8), connectivity=8)[0] - 1)
         k_bold = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         bold = cv2.dilate(can.astype(np.uint8), k_bold) > 0
@@ -1509,13 +1543,14 @@ def _render_tracked_cuttable_lines(
             ):
                 can = reinf
     else:
+        min_h_keep = 0.45 if is_cursive_script_app else 1.0
         _, raw_c_area0, _ = measure_raw_counter_holes(can, ppm_f)
         reinf_min = max(1.14, eff_floor)
         reinf = reinforce_glyph_pinches(can, ppm_f, min_neck_mm=reinf_min)
         n_rh, raw_c_area1, _ = measure_raw_counter_holes(reinf, ppm_f)
         if (
-            _count_real_interior_holes(reinf, ppm_f, min_hole_mm2=1.0) == h0
-            and (raw_c_area0 <= 0.0 or (n_rh > 0 and raw_c_area1 >= max(1.15, 0.72 * raw_c_area0)))
+            _count_real_interior_holes(reinf, ppm_f, min_hole_mm2=min_h_keep) == h0
+            and (raw_c_area0 <= 0.0 or (n_rh > 0 and raw_c_area1 >= max(0.45 if is_cursive_script_app else 1.15, 0.72 * raw_c_area0)))
         ):
             can = reinf
     can = _upsize_punctuation_dots(
@@ -1530,7 +1565,7 @@ def _render_tracked_cuttable_lines(
     can = _fill_subkerf_aa_holes(
         can,
         ppm_f,
-        max_speck_mm2=(0.62 if eff_font == "script_bold" else 0.30),
+        max_speck_mm2=(0.62 if (eff_font == "script_bold" and stencil_mode) else 0.25),
     )
     ys_f, xs_f = np.where(can)
     if len(ys_f) == 0:
@@ -2082,7 +2117,7 @@ def _vectorize_cut_letters_16ppm(
     ppm_f = max(float(ppm), 1e-6)
     p2 = ppm_f * ppm_f
     n_cc_src, _, st_src, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
-    min_h_mm2 = 0.90 if (n_cc_src - 1) > 1 else 1.15
+    min_h_mm2 = 0.45 if (n_cc_src - 1) > 1 else 1.15
     expected_outer = sum(
         1 for lbl in range(1, n_cc_src) if (float(st_src[lbl, cv2.CC_STAT_AREA]) / p2) >= 1.15
     )
@@ -2650,7 +2685,7 @@ def _weld_shadowbox_banner(
     has_lower_punct = any(c.islower() for c in clean_text)
     max_cap_mm = 17.5 if len(clean_text) <= 6 else 14.0
     max_fpx = max(24, min(88 if len(clean_text) <= 6 else 72, int(round(max_cap_mm * ppm_f))))
-    min_fpx = max(18, int(round((8.8 if has_lower_punct else 6.4) * ppm_f)))
+    min_fpx = max(18, int(round((7.4 if has_lower_punct else 6.4) * ppm_f)))
     step_fpx = -4 if len(clean_text) >= 18 else -2
     font_steps = list(range(max_fpx, min_fpx - 1, step_fpx))
 
@@ -2662,15 +2697,15 @@ def _weld_shadowbox_banner(
     has_secondary_loop = any(ch in "&$" for ch in clean_text)
     if use_applique:
         web_passes = (
-            ((1.35, 3.2, 1.80, 0.95, False),)
+            ((1.35, 3.2, 1.35, 0.85, False), (1.35, 3.05, 0.65, 0.52, False))
             if is_glitter_text
-            else ((1.06, 3.05, 1.35, 0.82, False), (1.02, 3.05, 1.18, 0.76, False))
+            else ((1.06, 3.05, 1.35, 0.82, False), (1.02, 3.05, 1.18, 0.76, False), (1.02, 3.05, 0.60, 0.50, False))
         )
     elif is_glitter_text:
         web_passes = (
-            ((1.48, 3.2, 2.20, 1.15, False), (1.45, 3.2, 1.25, 0.88, False), (1.45, 3.2, 1.25, 0.88, True))
+            ((1.48, 3.2, 2.20, 1.15, False), (1.45, 3.2, 1.25, 0.88, False), (1.45, 3.05, 0.60, 0.50, True))
             if has_secondary_loop
-            else ((1.48, 3.2, 2.20, 1.15, False), (1.45, 3.2, 1.40, 0.90, True))
+            else ((1.48, 3.2, 2.20, 1.15, False), (1.45, 3.2, 1.40, 0.90, True), (1.45, 3.05, 0.60, 0.50, True))
         )
     else:
         web_passes = (

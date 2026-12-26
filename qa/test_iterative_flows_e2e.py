@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 import time
@@ -103,8 +104,8 @@ def _assert_certified_bundle(
     )
     qa_checks = bundle.get("qa_checks")
     if qa_checks is not None:
-        assert isinstance(qa_checks, dict) and len(qa_checks) == 10, (
-            f"[{label}] Expected qa_checks dict with 10 checks, got {qa_checks!r}"
+        assert isinstance(qa_checks, dict) and 10 <= len(qa_checks) <= 12, (
+            f"[{label}] Expected qa_checks dict with 10..12 checks, got {qa_checks!r}"
         )
         failed_checks = {k: v for k, v in qa_checks.items() if not v}
         assert not failed_checks, f"[{label}] Failing qa_checks: {failed_checks}"
@@ -250,9 +251,12 @@ def run_journey_1(client: TestClient) -> Dict[str, Any]:
         "#F4E8C1",
     ]
 
-    with unittest.mock.patch(
-        "engine.orchestrator.scene_adapter.critique_and_mutate_swarm",
-        side_effect=mock_swarm,
+    with (
+        unittest.mock.patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}),
+        unittest.mock.patch(
+            "engine.orchestrator.scene_adapter.critique_and_mutate_swarm",
+            side_effect=mock_swarm,
+        ),
     ):
         # Step 1: Generate with semantic_adaptation + custom 6-hex palette + 4-persona swarm
         events_v1, b1 = _post_sse(

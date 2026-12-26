@@ -74,7 +74,7 @@ def weld_unified_banner_onto_craft(craft_res, text, text_w_frac=0.76,
     ppm = float(craft_res["ppm"])
     H, W = masks[0].shape
     val_kw = (
-        {"min_neck_mm": 0.80, "min_max_w_mm": 1.35, "min_area_mm2": 8.0, "min_comp_area_mm2": 1.05}
+        {"min_neck_mm": 0.80, "min_max_w_mm": 1.35, "min_area_mm2": 20.0, "min_comp_area_mm2": 1.05}
         if stencil_mode
         else {"min_neck_mm": 1.02}
     )
@@ -106,8 +106,6 @@ def weld_unified_banner_onto_craft(craft_res, text, text_w_frac=0.76,
         if validate_cuttable_glyph_mask(reinf_cand, ppm, **val_kw):
             txt_mask = reinf_cand
             break
-        if txt_mask is None:
-            txt_mask = cand_txt
     if txt_mask is None:
         raise last_txt_err or ValueError(
             "Custom text contains delicate diacritics or strokes too thin to cut cleanly at this size; "

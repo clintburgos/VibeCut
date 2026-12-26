@@ -1033,6 +1033,11 @@ async def _prepare_generate_inputs(
     zone_foam_mm: float = DEFAULT_ZONE_FOAM_MM,
     font_style: str = "auto",
     lettering_mode: str = "stencil_cutout",
+    ergonomic_preset: str = "standard",
+    time_budget_min: Optional[int] = None,
+    heirloom_dedication: Optional[str] = None,
+    heirloom_keepsake_pocket: bool = False,
+    personal_inlay_motif: str = "none",
     adaptation_notes: str,
     swarm_personas: int,
     medium_autonomy: bool,
@@ -1065,33 +1070,40 @@ async def _prepare_generate_inputs(
                     eff_locked = bool(parsed_pal.get("palette_locked"))
                 if norm_finishes is None and parsed_pal.get("palette_finishes"):
                     norm_finishes = dict(parsed_pal["palette_finishes"])
-        spec = validate_and_normalize_spec(
-            CraftSpec(
-                prompt=prompt,
-                mode=mode,
-                w_mm=w_mm,
-                h_mm=h_mm,
-                frame_shape=frame_shape,
-                filigree_style=filigree_style,
-                pack_theme=pack_theme,
-                max_layers=int(max_layers),
-                custom_text=custom_text,
-                converter_id=converter_id,
-                adaptation_latitude=adaptation_latitude,
-                allow_multipiece_applique=bool(allow_multipiece_applique),
-                use_semantic_adaptation=bool(use_semantic_adaptation),
-                custom_palette=norm_palette,
-                palette_locked=eff_locked,
-                palette_finishes=norm_finishes,
-                style_profile=style_profile,
-                zone_foam_mm=float(zone_foam_mm),
-                font_style=font_style,
-                lettering_mode=lettering_mode,
-                adaptation_notes=adaptation_notes or "",
-                swarm_personas=int(swarm_personas),
-                medium_autonomy=bool(medium_autonomy),
-                enable_pen_accents=bool(enable_pen_accents),
-                max_orchestration_rounds=int(max_orchestration_rounds),
+        spec, _ = apply_maker_spec_constraints(
+            validate_and_normalize_spec(
+                CraftSpec(
+                    prompt=prompt,
+                    mode=mode,
+                    w_mm=w_mm,
+                    h_mm=h_mm,
+                    frame_shape=frame_shape,
+                    filigree_style=filigree_style,
+                    pack_theme=pack_theme,
+                    max_layers=int(max_layers),
+                    custom_text=custom_text,
+                    converter_id=converter_id,
+                    adaptation_latitude=adaptation_latitude,
+                    allow_multipiece_applique=bool(allow_multipiece_applique),
+                    use_semantic_adaptation=bool(use_semantic_adaptation),
+                    custom_palette=norm_palette,
+                    palette_locked=eff_locked,
+                    palette_finishes=norm_finishes,
+                    style_profile=style_profile,
+                    zone_foam_mm=float(zone_foam_mm),
+                    font_style=font_style,
+                    lettering_mode=lettering_mode,
+                    ergonomic_preset=ergonomic_preset,
+                    time_budget_min=time_budget_min,
+                    heirloom_dedication=heirloom_dedication,
+                    heirloom_keepsake_pocket=bool(heirloom_keepsake_pocket),
+                    personal_inlay_motif=personal_inlay_motif,
+                    adaptation_notes=adaptation_notes or "",
+                    swarm_personas=int(swarm_personas),
+                    medium_autonomy=bool(medium_autonomy),
+                    enable_pen_accents=bool(enable_pen_accents),
+                    max_orchestration_rounds=int(max_orchestration_rounds),
+                )
             )
         )
     except ValueError as exc:
@@ -1364,7 +1376,7 @@ async def _prepare_resume_inputs(
         if clean_notes:
             cand_spec = CraftSpec.from_dict({**cand_spec.to_dict(), "adaptation_notes": clean_notes})
         norm_overrides = _validate_layer_override_updates(req.layer_color_overrides)
-        new_spec = validate_and_normalize_spec(cand_spec)
+        new_spec, _ = apply_maker_spec_constraints(validate_and_normalize_spec(cand_spec))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
@@ -1385,8 +1397,6 @@ async def _prepare_resume_inputs(
             old_spec.mode == "diecut_cake_topper" and new_spec.mode == "diecut_ornament"
         ):
             incompat.append("mode")
-        if bool(new_spec.allow_multipiece_applique) != bool(old_spec.allow_multipiece_applique):
-            incompat.append("allow_multipiece_applique")
         if bool(new_spec.enable_pen_accents) != bool(old_spec.enable_pen_accents):
             incompat.append("enable_pen_accents")
         if str(new_spec.style_profile) != str(old_spec.style_profile):
@@ -1543,6 +1553,11 @@ async def generate_endpoint(
     zone_foam_mm: float = Form(DEFAULT_ZONE_FOAM_MM),
     font_style: str = Form("auto"),
     lettering_mode: str = Form("stencil_cutout"),
+    ergonomic_preset: str = Form("standard"),
+    time_budget_min: Optional[int] = Form(None),
+    heirloom_dedication: Optional[str] = Form(None),
+    heirloom_keepsake_pocket: bool = Form(False),
+    personal_inlay_motif: str = Form("none"),
     adaptation_notes: str = Form(""),
     swarm_personas: int = Form(3),
     medium_autonomy: bool = Form(True),
@@ -1572,6 +1587,11 @@ async def generate_endpoint(
         zone_foam_mm=zone_foam_mm,
         font_style=font_style,
         lettering_mode=lettering_mode,
+        ergonomic_preset=ergonomic_preset,
+        time_budget_min=time_budget_min,
+        heirloom_dedication=heirloom_dedication,
+        heirloom_keepsake_pocket=heirloom_keepsake_pocket,
+        personal_inlay_motif=personal_inlay_motif,
         adaptation_notes=adaptation_notes,
         swarm_personas=swarm_personas,
         medium_autonomy=medium_autonomy,
@@ -1627,6 +1647,11 @@ async def generate_stream_endpoint(
     zone_foam_mm: float = Form(DEFAULT_ZONE_FOAM_MM),
     font_style: str = Form("auto"),
     lettering_mode: str = Form("stencil_cutout"),
+    ergonomic_preset: str = Form("standard"),
+    time_budget_min: Optional[int] = Form(None),
+    heirloom_dedication: Optional[str] = Form(None),
+    heirloom_keepsake_pocket: bool = Form(False),
+    personal_inlay_motif: str = Form("none"),
     adaptation_notes: str = Form(""),
     swarm_personas: int = Form(3),
     medium_autonomy: bool = Form(True),
@@ -1656,6 +1681,11 @@ async def generate_stream_endpoint(
         zone_foam_mm=zone_foam_mm,
         font_style=font_style,
         lettering_mode=lettering_mode,
+        ergonomic_preset=ergonomic_preset,
+        time_budget_min=time_budget_min,
+        heirloom_dedication=heirloom_dedication,
+        heirloom_keepsake_pocket=heirloom_keepsake_pocket,
+        personal_inlay_motif=personal_inlay_motif,
         adaptation_notes=adaptation_notes,
         swarm_personas=swarm_personas,
         medium_autonomy=medium_autonomy,
@@ -1847,6 +1877,7 @@ async def resume_project_stream(project_id: str, req: ResumeProjectRequest) -> S
     )
 
 
+@app.post("/api/projects/{project_id}/recolor")
 @app.post("/api/projects/{project_id}/recolor-layers")
 async def recolor_project_layers_endpoint(project_id: str, req: RecolorLayersRequest) -> Any:
     pdir, norm_overrides, clear_all = await _prepare_recolor_inputs(project_id, req)
@@ -1870,6 +1901,7 @@ async def recolor_project_layers_endpoint(project_id: str, req: RecolorLayersReq
         raise HTTPException(status_code=status_code, detail=detail) from None
 
 
+@app.post("/api/projects/{project_id}/recolor/stream")
 @app.post("/api/projects/{project_id}/recolor-layers/stream")
 async def recolor_project_layers_stream(project_id: str, req: RecolorLayersRequest) -> StreamingResponse:
     pdir, norm_overrides, clear_all = await _prepare_recolor_inputs(project_id, req)
@@ -2681,7 +2713,27 @@ def _normalize_draft_spec_dict(
         raise ValueError("heirloom_dedication must be a string or null.")
     hded_val = str(raw_hded).strip()[:MAX_HEIRLOOM_DEDICATION_LEN] if isinstance(raw_hded, str) and str(raw_hded).strip() else None
     hpock_val = bool(src.get("heirloom_keepsake_pocket", False))
-    inlay_val = str(src.get("personal_inlay_motif") or "none").strip().lower()
+    raw_inlay = str(src.get("personal_inlay_motif") or "none").strip().lower().replace("-", "_").replace(" ", "_")
+    _inlay_aliases = {
+        "dog": "family_dog",
+        "paw": "family_dog",
+        "puppy": "family_dog",
+        "cat": "sleeping_cat",
+        "kitty": "sleeping_cat",
+        "kitten": "sleeping_cat",
+        "cardinal": "memorial_cardinal",
+        "bird": "memorial_cardinal",
+        "heart": "memorial_cardinal",
+        "moon": "nursery_moon",
+        "star": "nursery_moon",
+        "crown": "nursery_moon",
+        "pine": "pine_crest",
+        "pine_tree": "pine_crest",
+        "tree": "pine_crest",
+        "mountain": "pine_crest",
+        "snowflake": "pine_crest",
+    }
+    inlay_val = _inlay_aliases.get(raw_inlay, raw_inlay)
     if inlay_val not in VALID_PERSONAL_INLAY_MOTIFS:
         inlay_val = "none"
 
@@ -3130,6 +3182,7 @@ def _offline_chat_router(
     # Determine whether this message introduces/updates the core creative subject
     spec_changes: List[str] = []
     has_existing_prompt = bool(str(base_raw.get("prompt") or "").strip())
+    prev_custom_text = str(base_raw.get("custom_text") or "").strip()
 
     # Check explicit layer-color swap first (e.g. "Swap layer 4 to Espresso")
     layer_swap_overrides: Dict[str, str] = {}
@@ -3256,6 +3309,15 @@ def _offline_chat_router(
     if maker_nl_patch:
         base_raw.update(maker_nl_patch)
         spec_changes.extend(maker_nl_changes)
+        ded_str = str(maker_nl_patch.get("heirloom_dedication") or "").strip().upper()
+        cur_txt = str(base_raw.get("custom_text") or "").strip().upper()
+        if (
+            ded_str
+            and not prev_custom_text
+            and cur_txt == ded_str
+            and not re.search(r"\b(?:banner|plaque|greeting|front\s+text|stencil|lettering|sign)\b", msg, re.I)
+        ):
+            base_raw["custom_text"] = None
 
     # Detect constrained colors/finishes, curated holiday palettes, or explicit hex colors in message
     parsed_pal = parse_limited_palette_and_finishes(msg)
@@ -3674,7 +3736,17 @@ def _call_gemini_chat_router(
                     detected_lim = True
                 maker_nl_patch_g, maker_nl_chg_g = parse_maker_suite_nl_patch(message)
                 if maker_nl_patch_g:
+                    prev_ct_g = str(draft_spec_in.get("custom_text") or "").strip()
                     merged_raw.update(maker_nl_patch_g)
+                    ded_g = str(maker_nl_patch_g.get("heirloom_dedication") or "").strip().upper()
+                    cur_ct_g = str(merged_raw.get("custom_text") or "").strip().upper()
+                    if (
+                        ded_g
+                        and not prev_ct_g
+                        and cur_ct_g == ded_g
+                        and not re.search(r"\b(?:banner|plaque|greeting|front\s+text|stencil|lettering|sign)\b", message, re.I)
+                    ):
+                        merged_raw["custom_text"] = None
                 spec_obj, spec_dict = _normalize_draft_spec_dict(merged_raw, fallback_prompt=message)
                 tc = parsed.get("tool_call") if isinstance(parsed.get("tool_call"), dict) else {}
                 tool_name = str(tc.get("tool") or "none").strip()
@@ -4731,10 +4803,20 @@ def _execute_project_stage_sync(
                 stage_dir, pid, new_ver, ctx["spec"], edit_history, ctx, existing_project_dir=pdir
             )
             commit_staged_files(stage_dir, pdir)
+            final_man_dict = staged_res.to_dict()
+            if norm_regions:
+                tgt_art = (
+                    "preview_25d"
+                    if any(r.get("target_artifact") == "preview_25d" for r in norm_regions)
+                    else str(norm_regions[0].get("target_artifact") or "preview_25d")
+                )
+                _, final_man_dict = _persist_project_region_annotations(
+                    pdir, pid, norm_regions, target_artifact=tgt_art
+                )
         finally:
             shutil.rmtree(stage_dir, ignore_errors=True)
 
-    http_proj = _attach_http_file_urls(staged_res.to_dict(), expected_project_id=pid)
+    http_proj = _attach_http_file_urls(final_man_dict, expected_project_id=pid)
     sev_list = http_proj.get("severe_defects") or []
     cut_mode = "Cut-Only (no pen swap)" if staged_res.pen_layers == 0 else f"Cut + {staged_res.pen_layers} Joy Pen layer(s)"
     if sev_list:

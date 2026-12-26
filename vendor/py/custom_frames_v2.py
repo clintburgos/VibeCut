@@ -83,10 +83,26 @@ def build_frame_aperture_window(
     return ~fm
 
 
+def _spans_outer_frame_borders(mask: np.ndarray) -> bool:
+    if mask.ndim != 2 or mask.shape[0] < 4 or mask.shape[1] < 4:
+        return False
+    m = mask > 0
+    return (
+        min(
+            float(m[:2, :].any(axis=0).mean()),
+            float(m[-2:, :].any(axis=0).mean()),
+            float(m[:, :2].any(axis=1).mean()),
+            float(m[:, -2:].any(axis=1).mean()),
+        )
+        >= 0.85
+    )
+
+
 def apply_shadowbox_frame_v2(masks_b2f, colors_b2f, bondings, ppm, pad_px, shape="arch",
                              n_bevel_steps=2, bevel_step_mm=2.2,
                              frame_swatch_hexes=("#EFE3C8", "#DDD0B8", "#EDE4D3"),
-                             text_boxes=None, text_margin_mm=4.5, clamp_interior=False):
+                             text_boxes=None, text_margin_mm=4.5, clamp_interior=False,
+                             protect_tail=0):
     """Append n_bevel_steps+1 text-safe front mat frame sheets + punch 2 hidden-margin pinholes."""
     H, W = masks_b2f[0].shape
     frame_masks = []
@@ -128,6 +144,78 @@ def apply_shadowbox_frame_v2(masks_b2f, colors_b2f, bondings, ppm, pad_px, shape
             dedup_c.append(base_colors[idx])
             dedup_b.append(base_bondings[idx])
         base_masks, base_colors, base_bondings = dedup_m, dedup_c, dedup_b
+    elif (not clamp_interior) and frame_masks and len(base_masks) > 1:
+        # Guarantee 4-sided coplanar support beneath fm0: any non-banner interior layer above the highest
+        # full-outer-border host that partially intrudes into hidden fm0 either trims fm0 cleanly (0% overlap)
+        # or welds hidden fm0 (100% overlap) without altering a single visible pixel inside the aperture.
+        fm0 = frame_masks[0] > 0
+        fm_top = frame_masks[-1] > 0
+        base0 = base_masks[0] > 0
+        backing_bezel = fm0 & base0
+        ppm_f = max(float(ppm), 1e-3)
+        # Erode ONLY the inner aperture edge of the narrowest top frame bezel by 2.0 mm (leaving outer canvas borders intact):
+        # if 0..(top_rail - 2.0 mm) is untouched, all frame rings already have >= 6.4 mm of 4-sided coplanar foam clearance
+        # and interior vector_rings_mm stay 100% unmodified.
+        ap_top_u8 = (~fm_top).astype(np.uint8)
+        r_clear_px = max(2, int(round(2.0 * ppm_f)))
+        k_clear = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_clear_px + 1, 2 * r_clear_px + 1))
+        outer_rabbet_core = fm_top & (~(cv2.dilate(ap_top_u8, k_clear) > 0)) & base0
+        guard_end = max(1, len(base_masks) - max(0, int(protect_tail or 0)))
+        h_idx = max(
+            (k for k in range(guard_end) if _spans_outer_frame_borders(base_masks[k])),
+            default=0,
+        )
+        min_trim_px = max(4, int(round(9.0 * ppm_f * ppm_f)))
+        min_trim_r_px = 0.92 * ppm_f
+        needs_rabbet_guard = any(
+            0 < int(((base_masks[j] > 0) & outer_rabbet_core).sum()) and not _spans_outer_frame_borders(base_masks[j])
+            for j in range(h_idx + 1, guard_end)
+        )
+        for j in (range(h_idx + 1, guard_end) if needs_rabbet_guard else ()):
+            mj = base_masks[j] > 0
+            ov_bz = int((mj & backing_bezel).sum())
+            if ov_bz <= 0 or ov_bz >= int(backing_bezel.sum()):
+                continue
+            orig_cc = int(cv2.connectedComponents(mj.astype(np.uint8), connectivity=8)[0] - 1)
+            chosen_j = None
+            cand_trim = mj & (~backing_bezel)
+            if cand_trim.any():
+                n_tc, lbl_tc, st_tc, _ = cv2.connectedComponentsWithStats(cand_trim.astype(np.uint8), connectivity=8)
+                trim_cc = int(n_tc - 1)
+                if (
+                    1 <= trim_cc <= orig_cc
+                    and bool((cand_trim ^ (base_masks[j - 1] > 0)).any())
+                    and (j + 1 >= len(base_masks) or bool((cand_trim ^ (base_masks[j + 1] > 0)).any()))
+                ):
+                    pieces_ok = True
+                    for cid in range(1, n_tc):
+                        if int(st_tc[cid, cv2.CC_STAT_AREA]) < min_trim_px:
+                            pieces_ok = False
+                            break
+                        x0_c = int(st_tc[cid, cv2.CC_STAT_LEFT])
+                        y0_c = int(st_tc[cid, cv2.CC_STAT_TOP])
+                        w_c = int(st_tc[cid, cv2.CC_STAT_WIDTH])
+                        h_c = int(st_tc[cid, cv2.CC_STAT_HEIGHT])
+                        sub_c = (lbl_tc[y0_c:y0_c + h_c, x0_c:x0_c + w_c] == cid).astype(np.uint8)
+                        dt_c = cv2.distanceTransform(np.pad(sub_c, 1, constant_values=0), cv2.DIST_L2, 5)
+                        if float(dt_c.max()) < min_trim_r_px:
+                            pieces_ok = False
+                            break
+                    if pieces_ok:
+                        chosen_j = cand_trim
+            if chosen_j is None:
+                cand_weld = (mj | backing_bezel) & base0
+                weld_cc = int(cv2.connectedComponents(cand_weld.astype(np.uint8), connectivity=8)[0] - 1)
+                if (
+                    bool((cand_weld ^ mj).any())
+                    and 1 <= weld_cc <= orig_cc
+                    and bool((cand_weld ^ (base_masks[j - 1] > 0)).any())
+                    and (j + 1 >= len(base_masks) or bool((cand_weld ^ (base_masks[j + 1] > 0)).any()))
+                    and bool((cand_weld ^ fm0).any())
+                ):
+                    chosen_j = cand_weld
+            if chosen_j is not None:
+                base_masks[j] = chosen_j
 
     all_masks = base_masks + frame_masks
     all_colors = base_colors + frame_colors

@@ -1,6 +1,7 @@
 """Generate bar-free 3D cut-out layered typography with Mode-B Joy Pen faint glue-placement guides on the shadow backer."""
 from __future__ import annotations
 
+import heapq
 import math
 import os
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -1031,6 +1032,115 @@ def reinforce_stencil_sheet_webs(
                 if extra_low:
                     progressed = _try_bridge_pairs(extra_low)
         if not progressed:
+            # Geodesic throat widener strictly inside fg: widens narrow open-bowl throats (e.g. capital 'G'/'C')
+            # without crossing letter strokes or splitting cutout apertures.
+            dt_fg = _fast_edt(fg)
+            r_thr = 0.50 * (eff_neck + 0.08) * ppm_f
+            er_fg = (dt_fg >= r_thr).astype(np.uint8)
+            n_ec, cc_ec, st_ec, _ = cv2.connectedComponentsWithStats(er_fg, connectivity=8)
+            min_core_px = max(2, int(round(0.18 * p2)))
+            sig_ids = [lid for lid in range(1, n_ec) if int(st_ec[lid, cv2.CC_STAT_AREA]) >= min_core_px]
+            if len(sig_ids) >= 2:
+                main_eid = max(sig_ids, key=lambda lid: int(st_ec[lid, cv2.CC_STAT_AREA]))
+                for sub_eid in sig_ids:
+                    if sub_eid == main_eid:
+                        continue
+                    # Shortest medial-weighted 8-connected path inside fg from sub_eid to main_eid
+                    sy_arr, sx_arr = np.nonzero(cc_ec == sub_eid)
+                    if len(sy_arr) == 0:
+                        continue
+                    cost_g = np.full((H, W), np.inf, dtype=np.float64)
+                    parent_y = np.full((H, W), -1, dtype=np.int32)
+                    parent_x = np.full((H, W), -1, dtype=np.int32)
+                    pq: List[Tuple[float, int, int]] = []
+                    for sy0, sx0 in zip(sy_arr.tolist(), sx_arr.tolist()):
+                        cost_g[sy0, sx0] = 0.0
+                        heapq.heappush(pq, (0.0, sy0, sx0))
+                    hit_goal: Optional[Tuple[int, int]] = None
+                    while pq:
+                        c_cur, cy_p, cx_p = heapq.heappop(pq)
+                        if c_cur > cost_g[cy_p, cx_p] + 1e-9:
+                            continue
+                        if cc_ec[cy_p, cx_p] == main_eid:
+                            hit_goal = (cy_p, cx_p)
+                            break
+                        for dy_n, dx_n, step_d in (
+                            (-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
+                            (-1, -1, 1.4142), (-1, 1, 1.4142), (1, -1, 1.4142), (1, 1, 1.4142),
+                        ):
+                            ny_p, nx_p = cy_p + dy_n, cx_p + dx_n
+                            if 0 <= ny_p < H and 0 <= nx_p < W and fg[ny_p, nx_p]:
+                                w_step = step_d / (float(dt_fg[ny_p, nx_p]) + 0.25)
+                                nc = c_cur + w_step
+                                if nc < cost_g[ny_p, nx_p]:
+                                    cost_g[ny_p, nx_p] = nc
+                                    parent_y[ny_p, nx_p] = cy_p
+                                    parent_x[ny_p, nx_p] = cx_p
+                                    heapq.heappush(pq, (nc, ny_p, nx_p))
+                    if hit_goal is None:
+                        continue
+                    throat_pts: List[Tuple[int, int]] = []
+                    gy, gx = hit_goal
+                    while gy >= 0 and gx >= 0:
+                        if float(dt_fg[gy, gx]) < r_thr + 0.65:
+                            throat_pts.append((gx, gy))
+                        py_prev, px_prev = int(parent_y[gy, gx]), int(parent_x[gy, gx])
+                        gy, gx = py_prev, px_prev
+                    if not throat_pts:
+                        continue
+                    for d_th in (b_px, b_px + 1, max(3, b_px - 1)):
+                        th_u8 = np.zeros((H, W), dtype=np.uint8)
+                        r_dot = max(1, d_th // 2)
+                        for tx_p, ty_p in throat_pts:
+                            cv2.circle(th_u8, (tx_p, ty_p), r_dot, 1, -1)
+                        if d_th % 2 == 0:
+                            th_u8 = cv2.dilate(th_u8, np.ones((2, 2), dtype=np.uint8))
+                        cand_fg = (fg | (th_u8 > 0)) & plq
+                        if not np.any(cand_fg != fg):
+                            continue
+                        if int(cv2.connectedComponents(cand_fg.astype(np.uint8), connectivity=8)[0] - 1) != 1:
+                            continue
+                        cand_h = _fast_fill_holes(cand_fg) & (~cand_fg)
+                        n_ch, cc_ch, st_ch, _ = cv2.connectedComponentsWithStats(cand_h.astype(np.uint8), connectivity=8)
+                        if (n_ch - 1) != n_ap_lock:
+                            continue
+                        ap_th_ok = True
+                        for h_lbl in range(1, n_ch):
+                            new_a = float(st_ch[h_lbl, cv2.CC_STAT_AREA]) / p2
+                            if new_a < eff_min_ap:
+                                ap_th_ok = False
+                                break
+                            hx0 = int(st_ch[h_lbl, cv2.CC_STAT_LEFT])
+                            hy0 = int(st_ch[h_lbl, cv2.CC_STAT_TOP])
+                            hw_c = int(st_ch[h_lbl, cv2.CC_STAT_WIDTH])
+                            hh_c = int(st_ch[h_lbl, cv2.CC_STAT_HEIGHT])
+                            hm_bool = cc_ch[hy0 : hy0 + hh_c, hx0 : hx0 + hw_c] == h_lbl
+                            orig_a_th = new_a
+                            ov_bh_th = cc_bh[hy0 : hy0 + hh_c, hx0 : hx0 + hw_c][hm_bool]
+                            src_ids_th = ov_bh_th[ov_bh_th > 0]
+                            if src_ids_th.size > 0:
+                                orig_a_th = max(orig_ap_areas_mm2.get(int(bid), new_a) for bid in np.unique(src_ids_th))
+                                if new_a < 0.78 * orig_a_th:
+                                    ap_th_ok = False
+                                    break
+                                if orig_a_th >= 1.52 and new_a < 1.52:
+                                    ap_th_ok = False
+                                    break
+                            dt_hm = cv2.distanceTransform(
+                                np.pad(hm_bool.astype(np.uint8), 1, mode="constant", constant_values=0), cv2.DIST_L2, 5
+                            )[1:-1, 1:-1]
+                            cur_d_mm = 2.0 * float(dt_hm.max()) / ppm_f
+                            min_d_th = 1.26 if (1.50 <= orig_a_th <= 5.5) else 0.80
+                            if cur_d_mm < min_d_th:
+                                ap_th_ok = False
+                                break
+                        if ap_th_ok:
+                            fg = cand_fg
+                            progressed = True
+                            break
+                    if progressed:
+                        break
+        if not progressed:
             break
     return fg
 
@@ -1918,7 +2028,7 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
                 ppm_f,
                 min_neck_mm=0.80,
                 min_max_w_mm=1.35,
-                min_area_mm2=8.0,
+                min_area_mm2=20.0,
                 min_comp_area_mm2=1.05,
             )
         return validate_cuttable_glyph_mask(
@@ -1935,12 +2045,61 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
         font = _load_font_safe(fam, f_sz, prompt=prompt, custom_text=txt, mode=mode, frame_shape=frame_shape)
         is_all_caps = txt == txt.upper()
         if (not stencil_mode) and fam == "script_bold" and (not is_all_caps) and ('"' not in txt):
-            bb2 = dt.textbbox((0, 0), txt, font=font)
-            lw = max(8, bb2[2] - bb2[0] + 16)
-            lh = max(12, bb2[3] - bb2[1] + 16)
-            lim = Image.new("L", (lw, lh), 0)
-            ImageDraw.Draw(lim).text((8 - bb2[0], 8 - bb2[1]), txt, fill=255, font=font)
-            return np.array(lim) > 127
+            body = txt.rstrip("!?")
+            tail = txt[len(body):]
+            lbb_s = dt.textbbox((0, 0), txt, font=font)
+            lh_s = max(12, lbb_s[3] - lbb_s[1] + 16)
+            y_off_s = 8 - lbb_s[1]
+            script_min_stroke = 1.42 if is_glitter else 1.18
+            seg_tokens = [tok for tok in re.split(r"([ '])", body) if tok != ""]
+            s_parts = []
+            for stok in seg_tokens:
+                if stok == " ":
+                    s_parts.append(None)
+                    continue
+                sb = dt.textbbox((0, 0), stok, font=font)
+                sw = max(4, sb[2] - sb[0] + 12)
+                ims = Image.new("L", (sw, lh_s), 0)
+                ImageDraw.Draw(ims).text((6 - sb[0], y_off_s), stok, fill=255, font=font)
+                arr_tok = np.array(ims) > 127
+                arr_tok = _thicken_hairline_glyph_strokes(arr_tok, ppm_f, min_stroke_mm=script_min_stroke)
+                if stok == "'" and arr_tok.any():
+                    k_ap = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+                    arr_tok = cv2.dilate(arr_tok.astype(np.uint8), k_ap) > 0
+                elif arr_tok.any():
+                    h_tok0 = _count_real_interior_holes(arr_tok, ppm_f, min_hole_mm2=0.85)
+                    reinf_tok = reinforce_glyph_pinches(arr_tok, ppm_f, min_neck_mm=script_min_stroke)
+                    if _count_real_interior_holes(reinf_tok, ppm_f, min_hole_mm2=0.85) >= h_tok0:
+                        arr_tok = reinf_tok
+                _, xs_tok = np.where(arr_tok)
+                if len(xs_tok) > 0:
+                    s_parts.append(arr_tok[:, int(xs_tok.min()):int(xs_tok.max()) + 1])
+            for tch in tail:
+                cb = dt.textbbox((0, 0), tch, font=font)
+                cw = max(2, cb[2] - cb[0] + 8)
+                imt = Image.new("L", (cw, lh_s), 0)
+                ImageDraw.Draw(imt).text((4 - cb[0], y_off_s), tch, fill=255, font=font)
+                arr_t = _ensure_punctuation_dot_separation(np.array(imt) > 127, tch, ppm_f)
+                arr_t = _thicken_hairline_glyph_strokes(arr_t, ppm_f, min_stroke_mm=script_min_stroke)
+                _, xs_t = np.where(arr_t)
+                if len(xs_t) > 0:
+                    s_parts.append(arr_t[:, int(xs_t.min()):int(xs_t.max()) + 1])
+            if not any(p is not None for p in s_parts):
+                return np.zeros((lh_s, 16), dtype=bool)
+            rc_h_s = max([lh_s] + [p.shape[0] for p in s_parts if p is not None])
+            tw_s = sum((space_px if p is None else p.shape[1]) for p in s_parts) + eff_track_px * max(0, len(s_parts) - 1)
+            arr_s = np.zeros((rc_h_s, tw_s + 16), dtype=bool)
+            x_s = 8
+            for p in s_parts:
+                if p is None:
+                    x_s += space_px + eff_track_px
+                else:
+                    arr_s[:p.shape[0], x_s:x_s + p.shape[1]] |= p
+                    x_s += p.shape[1] + eff_track_px
+            ys_s, xs_s = np.where(arr_s)
+            if len(ys_s) == 0:
+                return arr_s
+            return arr_s[int(ys_s.min()):int(ys_s.max()) + 1, int(xs_s.min()):int(xs_s.max()) + 1]
         lbb = dt.textbbox((0, 0), txt, font=font)
         lh = max(12, lbb[3] - lbb[1] + 16)
         y_off = 8 - lbb[1]
@@ -1969,17 +2128,18 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
                 cimgs.append(arr_c[:, int(xs_c.min()):int(xs_c.max()) + 1])
         if not any(c is not None for c in cimgs):
             return np.zeros((lh, 16), dtype=bool)
+        rc_h = max([lh] + [c.shape[0] for c in cimgs if c is not None])
         tw_row = (
             sum((space_px if c is None else c.shape[1]) for c in cimgs)
             + eff_track_px * max(0, len(cimgs) - 1)
         )
-        rc = np.zeros((lh, tw_row + 16), dtype=bool)
+        rc = np.zeros((rc_h, tw_row + 16), dtype=bool)
         x = 8
         for c in cimgs:
             if c is None:
                 x += space_px + eff_track_px
             else:
-                rc[:, x:x + c.shape[1]] |= c
+                rc[:c.shape[0], x:x + c.shape[1]] |= c
                 x += c.shape[1] + eff_track_px
         ys_r, xs_r = np.where(rc)
         if len(ys_r) == 0:
@@ -2038,8 +2198,18 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
             y_cur += lh + gap_px
 
         raw_canvas = _fill_subkerf_aa_holes(raw_canvas, ppm_f, max_speck_mm2=0.25)
+        is_cursive_script_app = (
+            (not stencil_mode)
+            and any(
+                normalize_font_style_name(st, prompt=prompt, custom_text=txt, mode=mode, frame_shape=frame_shape) == "script_bold"
+                and txt != txt.upper()
+                and ('"' not in txt)
+                for txt, st in zip(cur_lines, cur_styles)
+            )
+        )
+        min_hole_keep = 0.45 if is_cursive_script_app else 1.0
         n_raw = int(cv2.connectedComponents(raw_canvas.astype(np.uint8), connectivity=8)[0] - 1)
-        h_raw = _count_real_interior_holes(raw_canvas, ppm_f, min_hole_mm2=1.0)
+        h_raw = _count_real_interior_holes(raw_canvas, ppm_f, min_hole_mm2=min_hole_keep)
 
         def _polish_dots_and_gaps(m_in: np.ndarray) -> np.ndarray:
             m_out = _upsize_punctuation_dots(
@@ -2062,16 +2232,18 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
         reinf = _polish_dots_and_gaps(reinforce_glyph_pinches(canvas, ppm_f, min_neck_mm=reinf_floor))
         if (
             int(cv2.connectedComponents(reinf.astype(np.uint8), connectivity=8)[0] - 1) == n_raw
-            and _count_real_interior_holes(reinf, ppm_f, min_hole_mm2=1.0) == h_raw
+            and _count_real_interior_holes(reinf, ppm_f, min_hole_mm2=min_hole_keep) == h_raw
             and _all_glyphs_cuttable(reinf)
         ):
             return reinf
 
-        # Allow subtle 1px boldening only if it NEVER merges CCs, seals real counter holes (>=1.0mm^2), or breaks stencil webs
+        # Allow subtle 1px boldening only if it NEVER merges CCs, seals real counter holes, or breaks stencil webs
+        if is_cursive_script_app:
+            return None
         k_b3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         bold_raw = cv2.dilate(raw_canvas.astype(np.uint8), k_b3) > 0
         n_after = int(cv2.connectedComponents(bold_raw.astype(np.uint8), connectivity=8)[0] - 1)
-        h_after = _count_real_interior_holes(bold_raw, ppm_f, min_hole_mm2=1.0)
+        h_after = _count_real_interior_holes(bold_raw, ppm_f, min_hole_mm2=min_hole_keep)
         bold_cand = None
         if n_after == n_raw and h_after == h_raw:
             bold_cand = bold_raw

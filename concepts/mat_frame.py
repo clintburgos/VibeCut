@@ -91,6 +91,7 @@ def apply_frame(
     text_boxes: Optional[List[Dict[str, Any]]] = None,
     text_margin_mm: float = 5.5,
     clamp_interior: bool = False,
+    protect_tail: int = 0,
 ) -> Tuple[List[np.ndarray], List[str], List[str], List[Tuple[float, float]]]:
     """Append text-safe bevel mat frame sheets and punch registration pinholes."""
     return apply_shadowbox_frame_v2(
@@ -106,6 +107,7 @@ def apply_frame(
         text_boxes=text_boxes,
         text_margin_mm=text_margin_mm,
         clamp_interior=clamp_interior,
+        protect_tail=int(protect_tail or 0),
     )
 
 

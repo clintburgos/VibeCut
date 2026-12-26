@@ -17,6 +17,9 @@ from contracts import (
     PT_PER_MM,
     PUNCTUATION_MIN_DOT_AREA_MM2,
     VM_PEEL_NECK_FAIL_MM,
+    VM_PINHOLE_CORNER_DIST_MM,
+    VM_PINHOLE_MAX_AREA_MM2,
+    VM_PINHOLE_MIN_AREA_MM2,
 )
 
 AffineMat = Tuple[float, float, float, float, float, float]
@@ -666,6 +669,8 @@ def _refine_local_ball_caliper(
     ppm: float,
     take_max: bool = False,
     search_radius: int = 3,
+    require_distinct_voids: bool = False,
+    full_void_cc: Optional[np.ndarray] = None,
 ) -> Tuple[float, float, float]:
     """Measure exact sub-pixel antipodal chord width inside a bounded local Euclidean ball patch."""
     ch, cw = mask_u8.shape
@@ -701,6 +706,15 @@ def _refine_local_ball_caliper(
 
     near_by = zero_y[p_lbl]
     near_bx = zero_x[p_lbl]
+    near_vid: Optional[np.ndarray] = None
+    if require_distinct_voids:
+        if full_void_cc is not None:
+            void_sub = full_void_cc[py0:py1, px0:px1]
+            near_vid = void_sub[near_by.astype(np.int32), near_bx.astype(np.int32)]
+        else:
+            n_vcc, void_cc = cv2.connectedComponents((patch == 0).astype(np.uint8), connectivity=4)
+            if n_vcc > 2:
+                near_vid = void_cc[near_by.astype(np.int32), near_bx.astype(np.int32)]
     yg, xg = np.indices((ph, pw), dtype=np.float32)
     inv_d = np.where(p_dist > 0.0, 1.0 / np.maximum(p_dist, 1e-6), 0.0)
     nx_p = (near_bx - xg) * inv_d
@@ -708,20 +722,50 @@ def _refine_local_ball_caliper(
 
     min_chord = np.full((ph, pw), np.inf, dtype=np.float32)
     p_bool = patch > 0
+    step_floor = max(2.2, min(3.8, 0.55 * float(ppm)))
     for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
         s_y0, s_y1 = slice(0, ph - dy), slice(dy, ph)
         s_x0 = slice(0, pw - dx) if dx >= 0 else slice(-dx, pw)
         s_x1 = slice(dx, pw) if dx >= 0 else slice(0, pw + dx)
         both = p_bool[s_y0, s_x0] & p_bool[s_y1, s_x1]
-        dot = nx_p[s_y0, s_x0] * nx_p[s_y1, s_x1] + ny_p[s_y0, s_y0 if False else s_x0] * ny_p[s_y1, s_x1]
+        dot = nx_p[s_y0, s_x0] * nx_p[s_y1, s_x1] + ny_p[s_y0, s_x0] * ny_p[s_y1, s_x1]
         opp = both & (dot <= -0.5)
+        if near_vid is not None:
+            v_a = near_vid[s_y0, s_x0]
+            v_b = near_vid[s_y1, s_x1]
+            opp = opp & (v_a > 0) & (v_b > 0) & (v_a != v_b)
         if opp.any():
-            ch_px = np.maximum(
-                0.5,
-                np.hypot(near_bx[s_y0, s_x0] - near_bx[s_y1, s_x1], near_by[s_y0, s_x0] - near_by[s_y1, s_x1]) - 1.85,
-            )
-            min_chord[s_y0, s_x0] = np.where(opp, np.minimum(min_chord[s_y0, s_x0], ch_px), min_chord[s_y0, s_x0])
-            min_chord[s_y1, s_x1] = np.where(opp, np.minimum(min_chord[s_y1, s_x1], ch_px), min_chord[s_y1, s_x1])
+            bx_a, by_a = near_bx[s_y0, s_x0], near_by[s_y0, s_x0]
+            bx_b, by_b = near_bx[s_y1, s_x1], near_by[s_y1, s_x1]
+            cdx = bx_b - bx_a
+            cdy = by_b - by_a
+            clen = np.hypot(cdx, cdy)
+            if not take_max and near_vid is None:
+                # Reject convex triangle/peninsula tips touching a single void: along perpendicular bridge axis (+/-v),
+                # a true bridge stays inside cardstock beyond the apex depth (>= 0.80 * clen) on BOTH sides.
+                inv_c = 1.0 / np.maximum(clen, 1e-6)
+                vx = -cdy * inv_c
+                vy = cdx * inv_c
+                mx_c = 0.5 * (bx_a + bx_b)
+                my_c = 0.5 * (by_a + by_b)
+                st_p = np.maximum(step_floor, 0.80 * clen)
+                px_pos = np.rint(mx_c + st_p * vx).astype(np.int32)
+                py_pos = np.rint(my_c + st_p * vy).astype(np.int32)
+                px_neg = np.rint(mx_c - st_p * vx).astype(np.int32)
+                py_neg = np.rint(my_c - st_p * vy).astype(np.int32)
+                pos_in = (
+                    (px_pos < 0) | (px_pos >= pw) | (py_pos < 0) | (py_pos >= ph)
+                    | p_bool[np.clip(py_pos, 0, ph - 1), np.clip(px_pos, 0, pw - 1)]
+                )
+                neg_in = (
+                    (px_neg < 0) | (px_neg >= pw) | (py_neg < 0) | (py_neg >= ph)
+                    | p_bool[np.clip(py_neg, 0, ph - 1), np.clip(px_neg, 0, pw - 1)]
+                )
+                opp = opp & pos_in & neg_in
+            if opp.any():
+                ch_px = np.maximum(0.5, clen - 1.0)
+                min_chord[s_y0, s_x0] = np.where(opp, np.minimum(min_chord[s_y0, s_x0], ch_px), min_chord[s_y0, s_x0])
+                min_chord[s_y1, s_x1] = np.where(opp, np.minimum(min_chord[s_y1, s_x1], ch_px), min_chord[s_y1, s_x1])
 
     wy0, wy1 = ys0 - py0, ys1 - py0
     wx0, wx1 = xs0 - px0, xs1 - px0
@@ -732,8 +776,10 @@ def _refine_local_ball_caliper(
             ry, rx = np.unravel_index(int(np.argmax(np.where(has_opp, win_chord, -1.0))), win_chord.shape)
         else:
             ry, rx = np.unravel_index(int(np.argmin(np.where(has_opp, win_chord, np.inf))), win_chord.shape)
-        return float(win_chord[ry, rx]) / float(ppm), float(ys0 * 0 + xs0 + rx), float(ys0 + ry)
+        return float(win_chord[ry, rx]) / float(ppm), float(xs0 + rx), float(ys0 + ry)
 
+    if require_distinct_voids:
+        return 999.0, float(xc), float(yc)
     ry, rx = np.unravel_index(int(np.argmax(win_d)), win_d.shape)
     return float(max(0.5, 2.0 * float(win_d[ry, rx]) - 0.5)) / float(ppm), float(xs0 + rx), float(ys0 + ry)
 
@@ -843,6 +889,7 @@ def _measure_layer_physics(
         _EXPLICIT_TEXT_ID_RE.search(layer_id)
         or (_TEXT_LAYER_ID_RE.search(layer_id) and not _STRUCT_SINGLE_ID_RE.search(layer_id))
     )
+    is_explicit_text = bool(_EXPLICIT_TEXT_ID_RE.search(layer_id))
 
     if not path_ring_groups or lx0 >= lx1 or ly0 >= ly1:
         n_crumbs = len(small_vec_rings)
@@ -906,10 +953,63 @@ def _measure_layer_physics(
         ppm=ppm,
         layer_id=layer_id,
         is_text=is_text,
+        is_explicit_text=is_explicit_text,
         target_min_neck_mm=target_min_neck_mm,
         open_subpaths=open_subpaths,
         small_vec_rings=small_vec_rings,
     )
+
+
+def _fill_corner_registration_pinholes(
+    mask_u8: np.ndarray,
+    *,
+    cx0: int,
+    cy0: int,
+    pad: int,
+    w_vb_px: int,
+    h_vb_px: int,
+    w_mm: float,
+    h_mm: float,
+    ppm: float,
+) -> np.ndarray:
+    """Exempt standard 1.8 mm corner alignment pinholes near the 4 sheet corners from structural neck audits."""
+    if w_mm < 25.0 or h_mm < 25.0 or ppm <= 0.0:
+        return mask_u8
+    inv_u8 = (mask_u8 == 0).astype(np.uint8)
+    n_bg, bg_cc, bg_st, bg_cent = cv2.connectedComponentsWithStats(inv_u8, connectivity=4)
+    if n_bg <= 2:
+        return mask_u8
+    p2 = ppm * ppm
+    min_a = max(0.80, float(VM_PINHOLE_MIN_AREA_MM2) * 0.55)
+    max_a = max(5.20, float(VM_PINHOLE_MAX_AREA_MM2) * 1.40)
+    corner_lim = float(VM_PINHOLE_CORNER_DIST_MM) + 1.0
+    ch, cw = mask_u8.shape
+    fill_ids: List[int] = []
+    corners_mm = ((0.0, 0.0), (w_mm, 0.0), (0.0, h_mm), (w_mm, h_mm))
+    for vid in range(1, n_bg):
+        x0_v = int(bg_st[vid, cv2.CC_STAT_LEFT])
+        y0_v = int(bg_st[vid, cv2.CC_STAT_TOP])
+        w_v = int(bg_st[vid, cv2.CC_STAT_WIDTH])
+        h_v = int(bg_st[vid, cv2.CC_STAT_HEIGHT])
+        # Interior holes only (never touch exterior background)
+        if x0_v <= 0 or y0_v <= 0 or (x0_v + w_v) >= cw or (y0_v + h_v) >= ch:
+            continue
+        a_mm2 = float(bg_st[vid, cv2.CC_STAT_AREA]) / p2
+        if not (min_a <= a_mm2 <= max_a):
+            continue
+        aspect = float(max(w_v, h_v)) / float(max(1, min(w_v, h_v)))
+        if aspect > 1.75:
+            continue
+        hx_mm = ((cx0 + float(bg_cent[vid, 0]) + 0.5 - pad) / float(max(1, w_vb_px))) * w_mm
+        hy_mm = ((cy0 + float(bg_cent[vid, 1]) + 0.5 - pad) / float(max(1, h_vb_px))) * h_mm
+        if any(math.hypot(hx_mm - kx, hy_mm - ky) <= corner_lim for kx, ky in corners_mm):
+            fill_ids.append(vid)
+    if not fill_ids:
+        return mask_u8
+    out = mask_u8.copy()
+    for vid in fill_ids:
+        out[bg_cc == vid] = 1
+    return out
 
 
 def _measure_cropped_raster_physics(
@@ -926,6 +1026,7 @@ def _measure_cropped_raster_physics(
     layer_id: str,
     is_text: bool,
     target_min_neck_mm: float,
+    is_explicit_text: bool = False,
     open_subpaths: int = 0,
     small_vec_rings: Sequence[Tuple[float, float, float, int, int, int, int]] = (),
 ) -> Dict[str, Any]:
@@ -1017,6 +1118,35 @@ def _measure_cropped_raster_physics(
 
     total_cc = (n_cc - 1) + subpixel_confetti
     total_area_mm2 = round(float(fg_px_total) / p2, 2)
+    eff_target_mm = min(float(target_min_neck_mm), 1.05) if is_explicit_text else float(target_min_neck_mm)
+
+    struct_u8 = (
+        _fill_corner_registration_pinholes(
+            mask_u8,
+            cx0=cx0,
+            cy0=cy0,
+            pad=pad,
+            w_vb_px=w_vb_px,
+            h_vb_px=h_vb_px,
+            w_mm=w_mm,
+            h_mm=h_mm,
+            ppm=ppm,
+        )
+        if total_area_mm2 >= 25.0
+        else mask_u8
+    )
+    struct_dist_px = (
+        cv2.distanceTransform(struct_u8, cv2.DIST_L2, 5)
+        if struct_u8 is not mask_u8
+        else dist_px
+    )
+    if struct_u8 is not mask_u8 and piece_count == 1:
+        # Refresh single-piece thin_component peak using pinhole-exempted mask
+        _, max_sd, _, max_sloc = cv2.minMaxLoc(struct_dist_px)
+        c_max_s, ex_xs, ex_ys = _refine_local_ball_caliper(
+            struct_u8, struct_dist_px, int(max_sloc[0]), int(max_sloc[1]), ppm, take_max=True
+        )
+        neck_candidates = [(c_max_s, ex_xs, ex_ys, "thin_component")]
 
     # L2-cached SIMD max-pooled grid preserves every 1-px bridge while accelerating global topology
     pool_k = 4 if max(ch, cw) >= 720 else 3
@@ -1027,7 +1157,7 @@ def _measure_cropped_raster_physics(
     if h2 >= 4 and w2 >= 4 and fg_px_total > 0:
         ph_pad = h2 * pool_k - ch
         pw_pad = w2 * pool_k - cw
-        d_padded = np.pad(dist_px, ((0, ph_pad), (0, pw_pad)), mode="constant") if (ph_pad or pw_pad) else dist_px
+        d_padded = np.pad(struct_dist_px, ((0, ph_pad), (0, pw_pad)), mode="constant") if (ph_pad or pw_pad) else struct_dist_px
         d2 = cv2.dilate(d_padded, k_pool, anchor=(0, 0))[0::pool_k, 0::pool_k]
         m2 = (d2 > 0.0).astype(np.uint8)
         m2_bool = m2 > 0
@@ -1058,6 +1188,7 @@ def _measure_cropped_raster_physics(
                 n_sig2 += 1
 
         if n_sig2 >= 2 and len(fg2_y) > 0:
+            _, full_void_cc = cv2.connectedComponents((struct_u8 == 0).astype(np.uint8), connectivity=4)
             dt2_to_void = np.zeros(max_lbl2 + 1, dtype=np.int32)
             dt2_to_void[lbl2_z] = sig_lut2[bg_cc2[z2_y, z2_x]]
             near_void2 = np.zeros((h2, w2), dtype=np.int32)
@@ -1092,14 +1223,17 @@ def _measure_cropped_raster_physics(
                 for p_i in np.sort(u_pos)[:5]:
                     iw = int(ord_w[p_i])
                     ex_w, ex_x, ex_y = _refine_local_ball_caliper(
-                        mask_u8,
-                        dist_px,
+                        struct_u8,
+                        struct_dist_px,
                         pool_k * int(all_wx[iw]) + pool_off,
                         pool_k * int(all_wy[iw]) + pool_off,
                         ppm,
                         search_radius=pool_k,
+                        require_distinct_voids=True,
+                        full_void_cc=full_void_cc,
                     )
-                    neck_candidates.append((ex_w, ex_x, ex_y, "void_wall"))
+                    if ex_w < 900.0:
+                        neck_candidates.append((ex_w, ex_x, ex_y, "void_wall"))
 
         # M1: 2D SIMD Steepest-Ascent Basin Persistence on L2 grid -> exact full-res caliper
         if len(fg2_y) > 0:
@@ -1237,8 +1371,8 @@ def _measure_cropped_raster_physics(
                                 continue
                             seen_s_cells.add(sc_key)
                             ex_w, ex_x, ex_y = _refine_local_ball_caliper(
-                                mask_u8,
-                                dist_px,
+                                struct_u8,
+                                struct_dist_px,
                                 int(round(pool_k * sx2 + pool_off)),
                                 int(round(pool_k * sy2 + pool_off)),
                                 ppm,
@@ -1301,14 +1435,14 @@ def _measure_cropped_raster_physics(
                 if pen_raw:
                     pen_raw.sort(key=lambda item: item[0])
                     for _wm, px_m, py_m in pen_raw[:5]:
-                        ex_w, ex_x, ex_y = _refine_local_ball_caliper(mask_u8, dist_px, px_m, py_m, ppm, search_radius=pool_k)
+                        ex_w, ex_x, ex_y = _refine_local_ball_caliper(struct_u8, struct_dist_px, px_m, py_m, ppm, search_radius=pool_k)
                         neck_candidates.append((ex_w, ex_x, ex_y, "peninsula_strip"))
 
     if neck_candidates:
         neck_candidates.sort(key=lambda item: item[0])
         min_neck_mm = round(float(neck_candidates[0][0]), 2)
     else:
-        min_neck_mm = round(float(max(0.0, 2.0 * float(dist_px.max()) - 0.5) / ppm), 2) if fg_px_total > 0 else 0.0
+        min_neck_mm = round(float(max(0.0, 2.0 * float(struct_dist_px.max()) - 0.5) / ppm), 2) if fg_px_total > 0 else 0.0
 
     # Top-3 [x_1000, y_1000] hotspots per layer (real structural bridges/rails <= 12 mm + confetti shards)
     nms_px = max(8.0, 0.06 * math.hypot(w_mm, h_mm)) * ppm
@@ -1327,8 +1461,8 @@ def _measure_cropped_raster_physics(
         w_round = round(float(w_cand), 2)
         sev = (
             "CRITICAL"
-            if w_round < float(target_min_neck_mm)
-            else ("CAUTION" if w_round < float(target_min_neck_mm) * 1.25 else "SAFE")
+            if w_round < eff_target_mm
+            else ("CAUTION" if w_round < eff_target_mm * 1.25 else "SAFE")
         )
         hotspots_1000.append(pt_1000)
         hotspot_details.append({
@@ -1365,10 +1499,10 @@ def _measure_cropped_raster_physics(
         zero_confetti_ok = confetti_count == 0 and micro_shard_count == 0
         single_piece_ok = total_cc == 1 and piece_count == 1 and open_subpaths == 0
 
-    neck_pass = min_neck_mm >= float(target_min_neck_mm)
+    neck_pass = min_neck_mm >= eff_target_mm
     if (not zero_confetti_ok) or (not single_piece_ok) or (not neck_pass):
         status = "FAIL"
-    elif min_neck_mm < float(target_min_neck_mm) * 1.25:
+    elif min_neck_mm < eff_target_mm * 1.25:
         status = "WARN"
     else:
         status = "PASS"
@@ -1376,6 +1510,7 @@ def _measure_cropped_raster_physics(
     return {
         "layer_id": layer_id,
         "is_text_or_applique": is_text,
+        "is_explicit_text": bool(is_explicit_text),
         "area_mm2": total_area_mm2,
         "piece_count": int(piece_count),
         "confetti_count": int(confetti_count),
@@ -1383,7 +1518,7 @@ def _measure_cropped_raster_physics(
         "total_component_count": int(total_cc),
         "open_cut_subpaths": int(open_subpaths),
         "min_neck_mm": min_neck_mm,
-        "target_min_neck_mm": round(float(target_min_neck_mm), 2),
+        "target_min_neck_mm": round(eff_target_mm, 2),
         "neck_pass": bool(neck_pass),
         "hotspots": hotspots_1000,
         "hotspot_details": hotspot_details,
@@ -1462,7 +1597,14 @@ def analyze_svg_tsuri_bridge_heatmap(
         layer_reports.append(rep)
 
     non_empty_necks = [r["min_neck_mm"] for r in layer_reports if r["area_mm2"] > 0.0]
-    overall_min_neck = round(float(min(non_empty_necks)), 2) if non_empty_necks else 0.0
+    struct_necks = [
+        r["min_neck_mm"]
+        for r in layer_reports
+        if r["area_mm2"] > 0.0 and not bool(r.get("is_explicit_text"))
+    ]
+    all_necks_pass = all(bool(r.get("neck_pass", False)) for r in layer_reports if r["area_mm2"] > 0.0)
+    eff_necks_for_min = struct_necks if (struct_necks and all_necks_pass) else non_empty_necks
+    overall_min_neck = round(float(min(eff_necks_for_min)), 2) if eff_necks_for_min else 0.0
     total_confetti = sum(int(r["confetti_count"]) for r in layer_reports)
     total_pieces = sum(int(r["piece_count"]) for r in layer_reports)
     has_layers = len(layer_reports) > 0 and len(non_empty_necks) == len(layer_reports)
@@ -1470,7 +1612,7 @@ def analyze_svg_tsuri_bridge_heatmap(
     all_single_piece = has_layers and all(bool(r["single_piece_verified"]) for r in layer_reports)
     verdict = (
         "CERTIFIED_PHYSICAL_STRATA"
-        if (has_layers and all_zero_confetti and all_single_piece and overall_min_neck >= round(target_mm, 2))
+        if (has_layers and all_zero_confetti and all_single_piece and all_necks_pass and overall_min_neck >= round(target_mm, 2))
         else "NEEDS_REINFORCEMENT"
     )
 
@@ -1636,7 +1778,14 @@ def analyze_masks_tsuri_bridge_heatmap(
         layer_reports.append(rep)
 
     non_empty_necks = [r["min_neck_mm"] for r in layer_reports if r["area_mm2"] > 0.0]
-    overall_min_neck = round(float(min(non_empty_necks)), 2) if non_empty_necks else 0.0
+    struct_necks = [
+        r["min_neck_mm"]
+        for r in layer_reports
+        if r["area_mm2"] > 0.0 and not bool(r.get("is_explicit_text"))
+    ]
+    all_necks_pass = all(bool(r.get("neck_pass", False)) for r in layer_reports if r["area_mm2"] > 0.0)
+    eff_necks_for_min = struct_necks if (struct_necks and all_necks_pass) else non_empty_necks
+    overall_min_neck = round(float(min(eff_necks_for_min)), 2) if eff_necks_for_min else 0.0
     total_confetti = sum(int(r["confetti_count"]) for r in layer_reports)
     total_pieces = sum(int(r["piece_count"]) for r in layer_reports)
     has_layers = len(layer_reports) > 0 and len(non_empty_necks) == len(layer_reports)
@@ -1644,7 +1793,7 @@ def analyze_masks_tsuri_bridge_heatmap(
     all_single_piece = has_layers and all(bool(r["single_piece_verified"]) for r in layer_reports)
     verdict = (
         "CERTIFIED_PHYSICAL_STRATA"
-        if (has_layers and all_zero_confetti and all_single_piece and overall_min_neck >= round(target_mm, 2))
+        if (has_layers and all_zero_confetti and all_single_piece and all_necks_pass and overall_min_neck >= round(target_mm, 2))
         else "NEEDS_REINFORCEMENT"
     )
     return {

@@ -197,6 +197,8 @@ def artifact_filenames(
     has_layer_contact_sheet: bool = False,
     has_depth_map_viz: bool = False,
     has_perceptual_audit: bool = False,
+    has_region_annotations: bool = False,
+    has_region_callout: bool = False,
 ) -> Dict[str, str]:
     """Return transport-agnostic basenames for all downloadable project artifacts."""
     out = {
@@ -219,6 +221,10 @@ def artifact_filenames(
         out["depth_map_viz"] = "depth_map_viz.png"
     if has_perceptual_audit:
         out["perceptual_audit"] = "perceptual_audit.json"
+    if has_region_annotations:
+        out["region_annotations"] = "region_annotations.json"
+    if has_region_callout:
+        out["region_callout"] = "region_callout.png"
     return out
 
 
@@ -614,6 +620,28 @@ def persist_project(
     has_perc_audit = (project_dir / "perceptual_audit.json").is_file() or bool(
         existing_project_dir is not None and (Path(existing_project_dir) / "perceptual_audit.json").is_file()
     )
+    has_region_ann = (project_dir / "region_annotations.json").is_file() or bool(
+        existing_project_dir is not None and (Path(existing_project_dir) / "region_annotations.json").is_file()
+    )
+    has_region_co = (project_dir / "region_callout.png").is_file() or bool(
+        existing_project_dir is not None and (Path(existing_project_dir) / "region_callout.png").is_file()
+    )
+    persisted_regions: List[Dict[str, Any]] = []
+    if isinstance(ctx.get("region_annotations"), list):
+        persisted_regions = [dict(r) for r in ctx["region_annotations"] if isinstance(r, dict)]
+    elif has_region_ann:
+        for cand_dir in (project_dir, Path(existing_project_dir) if existing_project_dir is not None else None):
+            if cand_dir is None:
+                continue
+            try:
+                ann_file = _resolve_confined_file(cand_dir, "region_annotations.json")
+                ann_obj = json.loads(ann_file.read_text(encoding="utf-8"))
+                raw_pins = ann_obj.get("region_annotations") if isinstance(ann_obj, dict) else ann_obj
+                if isinstance(raw_pins, list):
+                    persisted_regions = [dict(r) for r in raw_pins if isinstance(r, dict)]
+                    break
+            except Exception:
+                continue
 
     qa_dict = ctx.get("qa") or {}
     wasm_dict = ctx.get("wasm") or {}
@@ -643,6 +671,8 @@ def persist_project(
         has_layer_contact_sheet=has_sheet,
         has_depth_map_viz=has_depth_viz,
         has_perceptual_audit=has_perc_audit,
+        has_region_annotations=has_region_ann,
+        has_region_callout=has_region_co,
     )
     eff_pen_layers = int(wasm_dict.get("pen", 0))
     eff_svg_kb = float(qa_dict["metrics"]["svg_kb"])
@@ -694,6 +724,7 @@ def persist_project(
         severe_defects=severe_defects_out,
         ready_to_cut=ready_to_cut_eff,
         maker_suite=maker_suite_payload,
+        region_annotations=json_safe(persisted_regions),
     )
 
     mask_dict = {f"m{i}": m.astype(np.uint8) for i, m in enumerate(ctx["interior_masks"])}

@@ -62,8 +62,15 @@ All 7 checks must pass before merging:
 ```bash
 .venv/bin/python3 qa/check_architecture.py
 node --check web/app.js
+.venv/bin/python3 -u qa/fuzz_studio_and_geometry.py --quick
+.venv/bin/python3 -u qa/fuzz_maker_suite.py --quick
+.venv/bin/python3 -u qa/fuzz_ui_and_mcp_app.py --quick
+.venv/bin/python3 -u qa/fuzz_cross_feature_interactions.py --quick
 .venv/bin/python3 -u qa/smoke_test.py
+.venv/bin/python3 -u qa/test_custom_colors_and_finishes_e2e.py
+.venv/bin/python3 -u qa/test_chat_studio_ux.py
+.venv/bin/python3 -u qa/test_ui_e2e_and_goldens.py
 .venv/bin/python3 -u qa/test_iterative_flows_e2e.py --live
 ```
 
-Note: `qa/test_iterative_flows_e2e.py` is active and verified (`4/4` journeys passing with `--live`).
+Pass `--soak --seed <N>` to any `qa/fuzz_*.py` suite for deep deterministic multi-seed soak verification.

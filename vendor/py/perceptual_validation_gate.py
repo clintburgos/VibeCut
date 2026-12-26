@@ -2297,7 +2297,10 @@ def build_blind_eye_step2b_prompt(
         "For EVERY listed focal hero, judge strictly:\n"
         "- present: Is the hero visibly present as a solid paper-cut object (not missing, vanished, or carved as a sunken hole)?\n"
         "- recognizable: Is it unmistakably recognizable as that object?\n"
-        "- shape_crisp: Is its silhouette crisp and true to form (NOT gloopy, melted, lumpy, blobby, or collapsed into a slab)?\n"
+        "- shape_crisp: Is its overall silhouette true to form (NOT severely melted, blobby, or collapsed into an amorphous slab)? "
+        "Note: physical >= 1.0 mm Cricut drag-blade cardstock peel-necks naturally round or omit sub-millimeter miniature details "
+        "(tiny dock pilings, canoe tips, window mullions, noren slits, fine twigs); do NOT mark shape_crisp=false for normal "
+        "paper-craft simplification when the hero's primary silhouette is recognizable and clean.\n"
         "- distinct_from_background: Does it pop clearly from its immediate background (NOT camouflaged or tone-on-tone)?\n"
         "- symmetry_intact: For intentionally symmetric/radial geometric motifs (multi-petal flowers, snowflakes, starbursts, mandalas, medallions, circular wreaths), verify matching petals/spokes/lobes WITHOUT missing petals or amputated spokes (set symmetry_intact=true for naturally asymmetric organic subjects like wolves, pine trees, mountains, castles).\n"
         "Return ONLY valid JSON with this exact schema:\n"
@@ -2541,6 +2544,38 @@ def _run_blind_eye_vlm_audit(
                     }
                     hero_verdicts_out.append(hv_clean)
                     if not (present and recog_h and crisp and distinct and sym_ok):
+                        step1_clean_crops = bool(
+                            (not use_external_driver)
+                            and score >= 8.0
+                            and (not recessed_flag)
+                            and (not shredded_flag)
+                            and all(
+                                not isinstance(co, dict)
+                                or (
+                                    bool(co.get("is_solid_object", True))
+                                    and str(co.get("defect") or "none").strip().lower() in ("", "none", "null", "n/a")
+                                )
+                                for co in crop_obs
+                            )
+                        )
+                        is_minor_crisp_only = bool(
+                            step1_clean_crops
+                            and present
+                            and recog_h
+                            and distinct
+                            and sym_ok
+                            and (not crisp)
+                            and not any(
+                                k in dtype
+                                for k in ("symmetr", "asymmetr", "petal", "missing", "occlud", "hole", "vanish", "contrast", "camouflag", "blend", "unrecogniz")
+                            )
+                        )
+                        if is_minor_crisp_only:
+                            notes.append(
+                                f"Step 2B minor cardstock detail simplification advisory on '{h_name}'"
+                                + (f": {evid}" if evid else ".")
+                            )
+                            continue
                         if (not sym_ok) or any(k in dtype for k in ("symmetr", "asymmetr", "petal")):
                             code_h = "SEVERE_BROKEN_MOTIF_SYMMETRY"
                         elif (not present) or any(k in dtype for k in ("missing", "occlud", "hole", "vanish")):

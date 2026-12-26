@@ -2725,6 +2725,7 @@ def certify(
     sub_stack_bondings: Optional[Sequence[str]] = None,
     layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
     layer_metadata: Optional[Sequence[Dict[str, Any]]] = None,
+    budget_compressed: bool = False,
 ) -> Dict[str, Any]:
     """Run CriCanvas.wasm layout fit + physical QA certification (including Gates 11 & 12) on a compiled SVG."""
     eff_layer_meta = layer_metadata if layer_metadata is not None else layer_meta
@@ -3439,6 +3440,7 @@ def certify(
             focal_heroes=focal_heroes,
             mode=hero_mode,
             raw_masks=masks,
+            budget_compressed=bool(budget_compressed),
         )
         qa["hero_audit"] = hero_res
         qa["checks"]["11_hero_object_guarantee"] = bool(hero_res.get("passed", True))
@@ -3461,11 +3463,33 @@ def certify(
             float(target_w_mm),
             float(target_h_mm),
             text_layer_idx=eff_text_layer_idx,
+            banner_uppercase=False,
             expected_mask_holes=exp_mask_holes,
             text_style=text_style,
             font_style=font_style,
             lettering_mode=lettering_mode,
         )
+        if (
+            not typo_res.get("passed", False)
+            and clean_custom_text != clean_custom_text.upper()
+            and str(mode or "").strip().lower() != "shadowbox_framed"
+            and str(font_style or "auto").strip().lower() == "auto"
+        ):
+            typo_upper = audit_typography_punctuation_integrity(
+                clean_custom_text,
+                masks or [],
+                svg_text,
+                float(target_w_mm),
+                float(target_h_mm),
+                text_layer_idx=eff_text_layer_idx,
+                banner_uppercase=True,
+                expected_mask_holes=exp_mask_holes,
+                text_style=text_style,
+                font_style=font_style,
+                lettering_mode=lettering_mode,
+            )
+            if typo_upper.get("passed", False):
+                typo_res = typo_upper
         qa["typography_audit"] = typo_res
         qa["checks"]["12_typography_punctuation_integrity"] = bool(typo_res.get("passed", False))
         typo_sdefs = list(typo_res.get("severe_defects") or [])

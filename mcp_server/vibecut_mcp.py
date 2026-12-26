@@ -597,10 +597,27 @@ def _tool_compile_and_audit(args: Dict[str, Any]) -> Dict[str, Any]:
             out = app._execute_project_stage_sync(stage_req, api_key, ai_driver=host_driver)
             bundle_dict = out["project"]
             bundle = None
-    except SevereQualityDefectError:
+    except SevereQualityDefectError as exc:
         blocked = True
-        bundle_dict = app._attach_http_file_urls(store_load_manifest(PROJECTS_DIR, pid), expected_project_id=pid)
+        persisted_man = store_load_manifest(PROJECTS_DIR, pid)
+        bundle_dict = app._attach_http_file_urls(persisted_man, expected_project_id=pid)
         bundle = None
+        if exc.severe_defects and not bundle_dict.get("severe_defects"):
+            compact_err = _compact_project_summary(bundle_dict)
+            return _err_result(
+                str(exc) or f"Compiled `{pid}` — BLOCKED by {len(exc.severe_defects)} severe defect(s).",
+                {
+                    "status_code": 422,
+                    "blocked": True,
+                    "project_id": pid,
+                    "ready_to_cut": False,
+                    "severe_defects": exc.severe_defects,
+                    "severe_defect_count": len(exc.severe_defects),
+                    "artifacts": _artifact_paths_for_project(pdir),
+                    "project": compact_err,
+                    "bundle": compact_err,
+                },
+            )
 
     if bundle is not None:
         bundle_dict = app._attach_http_file_urls(bundle.to_dict(), expected_project_id=pid)
@@ -670,8 +687,25 @@ def _tool_recolor_or_resume(args: Dict[str, Any]) -> Dict[str, Any]:
                 **({"ai_driver": host_driver} if host_driver is not None else {}),
             )
         bundle_dict = app._attach_http_file_urls(res.to_dict(), expected_project_id=pid)
-    except SevereQualityDefectError:
-        bundle_dict = app._attach_http_file_urls(store_load_manifest(PROJECTS_DIR, pid), expected_project_id=pid)
+    except SevereQualityDefectError as exc:
+        persisted_man = store_load_manifest(PROJECTS_DIR, pid)
+        bundle_dict = app._attach_http_file_urls(persisted_man, expected_project_id=pid)
+        if exc.severe_defects and not bundle_dict.get("severe_defects"):
+            compact_err = _compact_project_summary(bundle_dict)
+            return _err_result(
+                str(exc) or f"Blocked `{pid}` update due to {len(exc.severe_defects)} severe defect(s).",
+                {
+                    "status_code": 422,
+                    "blocked": True,
+                    "project_id": pid,
+                    "ready_to_cut": False,
+                    "severe_defects": exc.severe_defects,
+                    "severe_defect_count": len(exc.severe_defects),
+                    "artifacts": _artifact_paths_for_project(pdir),
+                    "project": compact_err,
+                    "bundle": compact_err,
+                },
+            )
 
     readiness = app._build_readiness_report(pid)
     compact_bundle = _compact_project_summary(bundle_dict)

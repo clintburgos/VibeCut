@@ -120,7 +120,7 @@ _BACKDROP_ROLE_RE = re.compile(
     re.IGNORECASE,
 )
 _GENERIC_PLANE_SLICE_RE = re.compile(
-    r"^(?:base[\s_]*backing|mid[\s_]*plane[\s_]*\d+|foreground[\s_]*accent|background[\s_]*plane[\s_]*\d+|layer[\s_]*\d+)$",
+    r"^(?:base[\s_]*backing|sky[\s_]*and[\s_]*glow[\s_]*backing|mid[\s_]*plane[\s_]*\d+|depth[\s_]*plane[\s_]*\d+|foreground[\s_]*accent|foreground[\s_]*hero|background[\s_]*plane[\s_]*\d+|layer[\s_]*\d+)$",
     re.IGNORECASE,
 )
 _HEX6_RE = re.compile(r"#([0-9A-Fa-f]{6})\b")
@@ -668,9 +668,15 @@ def _cluster_polygons_into_text_lines(outer_polys: Sequence[Polygon]) -> List[Li
     heights = [float(b[3] - b[1]) for b in boxes]
     max_h = max(heights, default=1.0)
 
-    # Seed line vertical bands from tall glyphs (>= 45% of max glyph height)
+    # Seed line vertical bands from tall glyphs (>= 45% of max glyph height), excluding compact round tittles/dots
+    # so lowercase/punctuation strings like 'i j : ;' never split tittles into a separate line above their stems.
+    widths = [float(b[2] - b[0]) for b in boxes]
     tall_idxs = sorted(
-        [i for i, h in enumerate(heights) if h >= 0.45 * max_h],
+        [
+            i
+            for i, (h, w) in enumerate(zip(heights, widths))
+            if h >= 0.45 * max_h and not (h <= 3.2 and h <= 1.30 * max(w, 1e-6) and h < 0.62 * max_h)
+        ],
         key=lambda i: 0.5 * (boxes[i][1] + boxes[i][3]),
     )
     if not tall_idxs:
@@ -809,7 +815,9 @@ def _verify_punctuation_dot_pairs(
                     and (max_h_pair / min_h) <= 2.3
                     and ((mu["bh"] <= 0.65 * line_max_h and ml["bh"] <= 0.65 * line_max_h) or line_max_h <= 4.5)
                 ):
-                    candidates_by_rel["stacked"].append((dx + 0.1 * gap, up_i, lo_i, gap))
+                    candidates_by_rel["stacked"].append(
+                        (dx + 0.1 * gap + 0.6 * (max_h_pair / min_h - 1.0), up_i, lo_i, gap)
+                    )
 
     for rel in candidates_by_rel:
         candidates_by_rel[rel].sort(key=lambda item: item[0])
@@ -2362,6 +2370,8 @@ def audit_hero_object_guarantee(
     mode: str = "shadowbox_framed",
     raw_masks: Optional[List[np.ndarray]] = None,
     planned_hexes: Optional[List[str]] = None,
+    *,
+    budget_compressed: bool = False,
 ) -> Dict[str, Any]:
     """Audit compiled SVG layers for hero visibility, rim contrast, color survival, shape fidelity, and swatch survival."""
     del raw_masks  # Kept for signature compatibility; audit evaluates compiled SVG truth directly.
@@ -2409,8 +2419,8 @@ def audit_hero_object_guarantee(
 
     defects: List[SevereDefect] = []
 
-    # Check E: Planned swatch survival (non-lightbox)
-    if not is_lightbox:
+    # Check E: Planned swatch survival (non-lightbox; skipped when user explicitly budget-compressed interior layers)
+    if (not is_lightbox) and (not budget_compressed):
         defects.extend(
             _audit_planned_swatch_survival(
                 plan_z_planes,
@@ -2553,6 +2563,7 @@ def audit_hero_object_guarantee(
         raw_tz = hr.get("target_z_idx")
         eff_svg_tz: Optional[int] = int(raw_tz) if raw_tz is not None else None
         t_lab_hero: Optional[np.ndarray] = None
+        hero_swatch_merged = False
         if raw_tz is not None:
             tz_int_raw = int(raw_tz)
             t_lab_hero = plan_z_lab_map.get(tz_int_raw) if tz_int_raw in plan_z_lab_map else ref_z_labs.get(tz_int_raw)
@@ -2563,6 +2574,12 @@ def audit_hero_object_guarantee(
                 ]
                 if matching_svg_zs:
                     eff_svg_tz = max(matching_svg_zs)
+                elif budget_compressed:
+                    hero_swatch_merged = True
+        if eff_svg_tz is not None and top_interior_svg_z >= 0 and eff_svg_tz > top_interior_svg_z:
+            eff_svg_tz = top_interior_svg_z
+        if hero_swatch_merged:
+            continue
 
         intent_z0_m = np.zeros((h, w), dtype=bool)
         nested_lower_m = np.zeros((h, w), dtype=bool)
@@ -2960,10 +2977,10 @@ def audit_hero_object_guarantee(
                         )
                     )
 
-        # Check C: SEVERE_HERO_COLOR_COLLAPSE (non-lightbox)
+        # Check C: SEVERE_HERO_COLOR_COLLAPSE (non-lightbox; skipped on explicit budget-compressed layer resumes)
         major_adapted_swatches = 0
         max_svg_color_share = 1.0
-        if not is_lightbox and aligned_adapted_lab is not None and vis_px >= 24:
+        if (not is_lightbox) and (not budget_compressed) and aligned_adapted_lab is not None and vis_px >= 24:
             z0_color_keep = intent_z0_m & (~fg_occ_m)
             ad_color_dom = (unocc_eval | z0_color_keep) if int((unocc_eval | z0_color_keep).sum()) >= 24 else m_eval
             svg_color_dom = (

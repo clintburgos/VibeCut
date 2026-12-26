@@ -97,20 +97,26 @@ def plan_foam(
     eff_layer_meta = layer_metadata if layer_metadata is not None else layer_meta
     if eff_layer_meta:
         if sub_stack_bondings is None:
-            sub_stack_bondings = [
+            cand_ssb = [
                 (m.get("sub_stack_bonding") if isinstance(m, dict) else getattr(m, "sub_stack_bonding", None))
                 for m in eff_layer_meta
             ]
+            if any(v is not None for v in cand_ssb):
+                sub_stack_bondings = cand_ssb
         if depth_zone_ids is None:
-            depth_zone_ids = [
+            cand_dz = [
                 (m.get("depth_zone_id") if isinstance(m, dict) else getattr(m, "depth_zone_id", None))
                 for m in eff_layer_meta
             ]
+            if any(v is not None for v in cand_dz):
+                depth_zone_ids = cand_dz
         if layer_thicknesses_mm is None:
-            layer_thicknesses_mm = [
+            cand_lt = [
                 (m.get("layer_thickness_mm") if isinstance(m, dict) else getattr(m, "layer_thickness_mm", None))
                 for m in eff_layer_meta
             ]
+            if any(v is not None for v in cand_lt):
+                layer_thicknesses_mm = cand_lt
     if is_led:
         paper_hex = colors[0] if colors else "#FAF7F0"
         swatches = _annotate_swatches_with_finishes(
