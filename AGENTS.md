@@ -15,6 +15,11 @@ Concise architectural contract for humans and coding agents working in Cardstock
 - [`concepts/quality_gate.py`](concepts/quality_gate.py) (`QualityGate`): Enforces the 10-point physical manufacturing certification gate and `CriCanvas.wasm` audit.
 - [`syncs/engine.py`](syncs/engine.py) & [`syncs/studio_syncs.py`](syncs/studio_syncs.py) (`SyncBus` / `STUDIO_BUS`): Mediates all cross-concept control flow declaratively through 30 pure `SyncRule` transitions.
 - [`engine/orchestrator.py`](engine/orchestrator.py) (`Orchestrator`): Executes `STUDIO_BUS`, snapshots monotonic best baselines, runs hybrid millimeter CSG upgrades, and coordinates deterministic advisors plus LLM swarm rounds.
+- [`engine/maker_suite.py`](engine/maker_suite.py) (`MakerSuite`): Coordinates Stash Shield test coupons/trim guides, Heirloom `L00` backplates/inlays, Gentle-Hands ergonomics/time budgets, and `Tsuri` heatmaps/registration jigs.
+- [`engine/stash_test_coupon.py`](engine/stash_test_coupon.py): Compiles `20×20 mm` Joy Xtra sacrificial test-cut coupons and computes `8.5×11"` US Letter `0.25"` guillotine trim and offcut nesting guides.
+- [`engine/heirloom_and_inlay.py`](engine/heirloom_and_inlay.py): Augments `L00` rear backplates with `0.40 mm` Joy Pen dedication colophons and `4-corner` keepsake tuck-slots, and welds single-piece personal silhouette inlays onto foreground masks.
+- [`engine/ergonomics_and_time_budget.py`](engine/ergonomics_and_time_budget.py): Enforces Gentle-Hands (`>= 1.60 mm` necks, `<= 8` high-`ΔL*` strata) accessibility and models end-to-end kitchen-table evening session time budgets (`30/45/60 min`).
+- [`engine/tsuri_heatmap_and_jig.py`](engine/tsuri_heatmap_and_jig.py): Computes morphological `Tsuri` bridge stress heatmaps for `1:1` Joy Xtra SVGs and compiles `0.000 mm` calibrated `90°` corner registration stacking jigs.
 
 ## 2. Isolation Rules (`qa/check_architecture.py`)
 

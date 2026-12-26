@@ -35,6 +35,12 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from engine.maker_suite import build_maker_suite_preview
+from engine.stash_test_coupon import compile_test_cut_coupon_svg
+from engine.tsuri_heatmap_and_jig import (
+    analyze_svg_tsuri_bridge_heatmap,
+    compile_corner_registration_jig_svg,
+)
 from server import app as prod_app
 
 CHROME_BIN = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -273,7 +279,7 @@ def _create_deterministic_mock_app() -> Tuple[FastAPI, Dict[str, Any]]:
         '<svg xmlns="http://www.w3.org/2000/svg" width="127.00mm" height="177.80mm" viewBox="0 0 360 504">'
         '<g id="L00_Base"><path fill="#1B2A4A" d="M 0 0 L 360 0 L 360 504 L 0 504 Z"/></g>'
         '<g id="L01_Garland"><path fill="#1B432C" d="M 28 54 L 332 54 L 332 470 L 28 470 Z M 90 120 L 270 120 L 270 420 L 90 420 Z" fill-rule="evenodd"/></g>'
-        '<g id="L02_Stockings"><path fill="#C8232C" d="M 105 240 L 165 240 L 165 360 L 105 360 Z M 205 240 L 265 240 L 265 360 L 205 360 Z"/></g>'
+        '<g id="L02_Stockings"><path fill="#C8232C" d="M 95 232 L 275 232 L 275 236.2 L 265 236.2 L 265 360 L 205 360 L 205 236.2 L 165 236.2 L 165 360 L 105 360 L 105 236.2 L 95 236.2 Z"/></g>'
         '<g id="L03_Frame"><path fill="#F6F1E3" d="M 0 0 L 360 0 L 360 504 L 0 504 Z M 46 86 L 314 86 L 314 452 L 46 452 Z" fill-rule="evenodd"/></g>'
         "</svg>"
     ).encode("utf-8")
@@ -334,6 +340,9 @@ def _create_deterministic_mock_app() -> Tuple[FastAPI, Dict[str, Any]]:
             "explorer_html": "/api/projects/proj_passing01/files/3d_explorer.html",
             "cricut_svg": "/api/projects/proj_passing01/files/cricut_joy_xtra.svg",
             "bundle_zip": "/api/projects/proj_passing01/files/bundle.zip",
+            "test_cut_coupon": "/api/projects/proj_passing01/files/test_cut_coupon.svg",
+            "registration_jig": "/api/projects/proj_passing01/files/registration_jig.svg",
+            "tsuri_heatmap": "/api/projects/proj_passing01/files/tsuri_heatmap.json",
         },
     }
 
@@ -591,6 +600,51 @@ def _create_deterministic_mock_app() -> Tuple[FastAPI, Dict[str, Any]]:
         }
         return StreamingResponse(iter([f"data: {json.dumps(payload)}\n\n"]), media_type="text/event-stream")
 
+    stub_heatmap = analyze_svg_tsuri_bridge_heatmap(svg_stub.decode("utf-8"), target_min_neck_mm=1.0)
+    stub_coupon_svg, stub_coupon_meta = compile_test_cut_coupon_svg(
+        min_neck_mm=float(stub_heatmap.get("overall_min_neck_mm") or 1.15),
+        paper_finish="matte",
+        swatch_hex="#C8232C",
+    )
+    stub_jig_svg, stub_jig_meta = compile_corner_registration_jig_svg(127.0, 177.8, layer_count=4)
+
+    def _build_mock_maker_suite(proj_row: Dict[str, Any]) -> Dict[str, Any]:
+        sp_obj, _ = prod_app._normalize_draft_spec_dict(proj_row.get("spec") or {})
+        preview = build_maker_suite_preview(
+            sp_obj,
+            swatches=list(proj_row.get("swatches") or []),
+            est_cut_min=float(proj_row.get("est_cut_min") or 8.4),
+            mats=int(proj_row.get("mats") or 4),
+            include_svgs=False,
+        )
+        if proj_row.get("stage") == "built" or (proj_row.get("files") or {}).get("cricut_svg"):
+            preview["tsuri_heatmap"] = stub_heatmap
+            preview["test_coupon"] = stub_coupon_meta
+            preview["registration_jig"] = stub_jig_meta
+        return preview
+
+    @app.post("/api/maker-suite/preview")
+    async def maker_suite_preview_route(request: Request) -> Dict[str, Any]:
+        body = await request.json()
+        sp_obj, sp_dict = prod_app._normalize_draft_spec_dict(body.get("spec"))
+        ms = build_maker_suite_preview(
+            sp_obj,
+            swatches=body.get("swatches"),
+            est_cut_min=body.get("est_cut_min"),
+            mats=body.get("mats"),
+            include_svgs=bool(body.get("include_svgs", False)),
+        )
+        return {"spec": sp_dict, "maker_suite": ms}
+
+    @app.get("/api/projects/{pid}/maker-suite")
+    async def get_proj_maker_suite(pid: str) -> Any:
+        p = projects_db.get(pid)
+        if not p:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        ms = _build_mock_maker_suite(p)
+        p["maker_suite"] = ms
+        return {"project_id": pid, "maker_suite": ms, "files": p.get("files") or {}, "project": p}
+
     @app.get("/api/projects/{pid}/files/{fname}")
     async def get_file(pid: str, fname: str) -> Response:
         if fname == "source.png":
@@ -607,6 +661,12 @@ def _create_deterministic_mock_app() -> Tuple[FastAPI, Dict[str, Any]]:
             return Response(content=_make_stub_3d_html(pid), media_type="text/html")
         if fname == "cricut_joy_xtra.svg":
             return Response(content=svg_stub, media_type="image/svg+xml")
+        if fname == "test_cut_coupon.svg":
+            return Response(content=stub_coupon_svg.encode("utf-8"), media_type="image/svg+xml")
+        if fname == "registration_jig.svg":
+            return Response(content=stub_jig_svg.encode("utf-8"), media_type="image/svg+xml")
+        if fname == "tsuri_heatmap.json":
+            return Response(content=json.dumps(stub_heatmap).encode("utf-8"), media_type="application/json")
         return Response(content=b"PK\x05\x06" + b"\x00" * 18, media_type="application/zip")
 
     app.mount("/", StaticFiles(directory=str(ROOT / "web"), html=True), name="web")
@@ -876,7 +936,7 @@ def run_suite(update_goldens: bool = False) -> int:
                   maxLayers,
                 };
             """)
-            assert all_info["visCount"] == 13, f"Expected all 13 controls visible after Show all controls, got {all_info['visCount']}"
+            assert all_info["visCount"] == 15, f"Expected all 15 controls visible after Show all controls, got {all_info['visCount']}"
             assert all_info["appliqueDisabledInitially"], "Expected applique_letters gated/disabled when allow_multipiece_applique=False"
             assert all_info["hasContourProfile"], "Expected contour_relief style_profile button"
             assert "classic_serif" in all_info["fontOpts"] and len(all_info["fontOpts"]) == 7, f"Unexpected font_style options: {all_info['fontOpts']}"
@@ -1236,6 +1296,108 @@ def run_suite(update_goldens: bool = False) -> int:
             assert cdp.eval_js("return !document.getElementById('blueprint-stage-wrap').classList.contains('hidden');")
             print("[PASS] Journey 10: Bench Assembly Choreographer + Face-Down Foam Flip + Z-Rebate/Squint/Mat Queue (1440 & 1024 Dark + Light)")
 
+            # ---------------------------------------------------------------
+            # Journey 11: All 7 Next-Frontier Maker Suite Capabilities (4 Squads)
+            # ---------------------------------------------------------------
+            cdp.set_viewport(1440, 900)
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); document.documentElement.dataset.theme = 'dark';")
+            cdp.eval_js("""
+                document.querySelector('[data-preview-tab="25d"]').click();
+                document.querySelector('[data-lt-view="elevation"]').click();
+                document.querySelector('[data-lt-illum="daylight"]').click();
+                document.querySelector('[data-lt-lens="tsuri_stress"]').click();
+            """)
+            cdp.wait_for("""
+                (() => {
+                  const ov = document.getElementById('tsuri-heatmap-overlay');
+                  return ov && !ov.classList.contains('hidden') && Boolean(ov.querySelector('.vc-tsuri-hud-pill'));
+                })()
+            """)
+            j11_tsuri = cdp.eval_js("""
+                const ov = document.getElementById('tsuri-heatmap-overlay');
+                return {
+                  lens: document.getElementById('joy-xtra-mat-bezel').dataset.xrayLens,
+                  hudText: ov.querySelector('.vc-tsuri-hud-pill')?.textContent || '',
+                  pinCount: ov.querySelectorAll('.vc-tsuri-pin').length,
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert j11_tsuri["lens"] == "tsuri_stress" and "0 CONFETTI" in j11_tsuri["hudText"].upper() and not j11_tsuri["overflow"], j11_tsuri
+            _assert_or_update_golden("22_maker_suite_tsuri_1440_dark.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); document.documentElement.dataset.theme = 'light';")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("23_maker_suite_tsuri_1440_light.png", cdp.screenshot_png(), update_goldens)
+
+            # Verify Squad Gamma (Gentle-Hands & Kitchen-Table Evening Time Budget) in 03 Stash & QA
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); document.documentElement.dataset.theme = 'dark';")
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"bom\"]').click();")
+            cdp.wait_for("Boolean(document.querySelector('#maker-ergonomics-bom-mount .vc-ergo-card'))")
+            j11_ergo = cdp.eval_js("""
+                const mount = document.getElementById('maker-ergonomics-bom-mount');
+                const btns = Array.from(mount.querySelectorAll('button'));
+                const gentleBtn = btns.find(b => b.textContent.toUpperCase().includes('GENTLE HANDS'));
+                if (gentleBtn) gentleBtn.click();
+                const btn45 = Array.from(document.querySelectorAll('#maker-ergonomics-bom-mount button')).find(b => b.textContent.trim().toUpperCase() === '45 MIN');
+                if (btn45) btn45.click();
+                return {
+                  hasErgoCard: Boolean(document.querySelector('#maker-ergonomics-bom-mount .vc-ergo-card')),
+                  ergoText: document.getElementById('maker-ergonomics-bom-mount').textContent,
+                  layersSliderVal: Number(document.getElementById('layers-slider')?.value || 10),
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert j11_ergo["hasErgoCard"] and "ERGONOMIC" in j11_ergo["ergoText"].upper() and j11_ergo["layersSliderVal"] <= 8 and not j11_ergo["overflow"], j11_ergo
+
+            # Verify Squad Alpha (Stash Shield 20x20mm Coupon & US Letter Trim), Squad Delta (90-deg Jig), & Squad Beta (Heirloom L00 & Inlay) in 05 Mat & Cut
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
+            cdp.wait_for("""
+                Boolean(document.querySelector('#maker-stash-shield-mount .vc-stash-shield-root')) &&
+                Boolean(document.querySelector('#maker-tsuri-jig-mount .vc-tsuri-card')) &&
+                Boolean(document.querySelector('#maker-heirloom-export-mount .vc-heirloom-bay'))
+            """)
+            cdp.eval_js("document.querySelector('#maker-stash-shield-mount [data-vc-action=\"run-coupon-preview\"]').click();")
+            cdp.wait_for("Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate svg'))")
+            j11_export = cdp.eval_js("""
+                const hMount = document.getElementById('maker-heirloom-export-mount');
+                const catTile = Array.from(hMount.querySelectorAll('[role=\"radio\"]')).find(el => el.textContent.toUpperCase().includes('CAT'));
+                if (catTile) catTile.click();
+                const dedInput = hMount.querySelector('input[type=\"text\"]');
+                if (dedInput) {
+                  dedInput.value = 'FOR MOM · CHRISTMAS 2026';
+                  dedInput.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+                const pocketChk = hMount.querySelector('input[type=\"checkbox\"]');
+                if (pocketChk && !pocketChk.checked) {
+                  pocketChk.click();
+                }
+                return {
+                  hasTrimSvg: Boolean(document.querySelector('#maker-stash-shield-mount [data-testid=\"stash-trim-diagram\"] svg')),
+                  hasCouponPreviewSvg: Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate svg')),
+                  hasJigSchematic: Boolean(document.querySelector('#maker-tsuri-jig-mount .vc-jig-schematic-wrap svg')),
+                  tsuriRows: document.querySelectorAll('#maker-tsuri-jig-mount .vc-tsuri-bar-row').length,
+                  motifTiles: hMount.querySelectorAll('[role=\"radio\"]').length,
+                  hasBackplateSvg: Boolean(hMount.querySelector('svg')),
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert (
+                j11_export["hasTrimSvg"]
+                and j11_export["hasCouponPreviewSvg"]
+                and j11_export["hasJigSchematic"]
+                and j11_export["tsuriRows"] == 4
+                and j11_export["motifTiles"] == 6
+                and j11_export["hasBackplateSvg"]
+                and not j11_export["overflow"]
+            ), f"Journey 11 export failed: {j11_export}"
+            _assert_or_update_golden("24_maker_suite_export_1440_dark.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.set_viewport(1024, 768)
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); document.documentElement.dataset.theme = 'light';")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("25_maker_suite_export_1024_light.png", cdp.screenshot_png(), update_goldens)
+            print("[PASS] Journey 11: Full 7-Capability Maker Suite (Stash Shield, Heirloom L00 & Inlay, Gentle-Hands & Evening Clock, Tsuri Lens & 90° Jig)")
+
             _collect_errors()
             assert not unexpected_errors, f"Unexpected browser console/network errors: {unexpected_errors}"
         finally:
@@ -1248,7 +1410,7 @@ def run_suite(update_goldens: bool = False) -> int:
             server.should_exit = True
             srv_thread.join(timeout=5)
 
-    print(f"UI E2E & GOLDENS SUITE PASS (10/10 journeys) in {time.perf_counter() - t0:.2f}s.")
+    print(f"UI E2E & GOLDENS SUITE PASS (11/11 journeys) in {time.perf_counter() - t0:.2f}s.")
     return 0
 
 

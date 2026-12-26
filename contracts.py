@@ -352,6 +352,23 @@ VALID_FONT_STYLES: Tuple[str, ...] = (
     "clean_sans",
 )
 VALID_LETTERING_MODES: Tuple[str, ...] = ("stencil_cutout", "applique_letters")
+VALID_ERGONOMIC_PRESETS: Tuple[str, ...] = ("standard", "gentle_hands")
+GENTLE_HANDS_MIN_PEEL_NECK_MM: float = 1.60
+GENTLE_HANDS_MAX_LAYERS: int = 8
+GENTLE_HANDS_MIN_DELTA_L_STAR: float = 15.0
+VALID_TIME_BUDGETS_MIN: Tuple[int, ...] = (30, 45, 60)
+MAX_HEIRLOOM_DEDICATION_LEN: int = 48
+VALID_PERSONAL_INLAY_MOTIFS: Tuple[str, ...] = (
+    "none",
+    "family_dog",
+    "sleeping_cat",
+    "memorial_cardinal",
+    "nursery_moon",
+    "pine_crest",
+)
+US_LETTER_W_MM: float = 215.90
+US_LETTER_H_MM: float = 279.40
+TEST_COUPON_SIZE_MM: float = 20.0
 CRICUT_FINISH_MATERIAL_MAP: Dict[str, str] = {
     "matte": "Medium Cardstock (80 lb)",
     "glitter": "Glitter Cardstock",
@@ -898,6 +915,9 @@ ALLOWED_ARTIFACT_FILES: Tuple[str, ...] = REQUIRED_BUNDLE_FILES + (
     "perceptual_audit.json",
     "region_callout.png",
     "region_annotations.json",
+    "test_cut_coupon.svg",
+    "registration_jig.svg",
+    "tsuri_heatmap.json",
 )
 
 PERSISTED_PROJECT_FILES: Tuple[str, ...] = REQUIRED_BUNDLE_FILES + (
@@ -913,6 +933,9 @@ PERSISTED_PROJECT_FILES: Tuple[str, ...] = REQUIRED_BUNDLE_FILES + (
     "perceptual_audit.json",
     "region_callout.png",
     "region_annotations.json",
+    "test_cut_coupon.svg",
+    "registration_jig.svg",
+    "tsuri_heatmap.json",
 )
 
 MAX_REGION_ANNOTATIONS = 8
@@ -1269,6 +1292,11 @@ class CraftSpec:
     zone_foam_mm: float = DEFAULT_ZONE_FOAM_MM
     font_style: str = "auto"
     lettering_mode: str = "stencil_cutout"
+    ergonomic_preset: str = "standard"
+    time_budget_min: Optional[int] = None
+    heirloom_dedication: Optional[str] = None
+    heirloom_keepsake_pocket: bool = False
+    personal_inlay_motif: str = "none"
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -1278,6 +1306,13 @@ class CraftSpec:
         """Safely construct a CraftSpec from persisted manifest/state JSON (backward-compatible with legacy projects)."""
         if not isinstance(data, dict):
             raise ValueError("CraftSpec payload must be a dict.")
+        raw_tb = data.get("time_budget_min")
+        norm_tb: Optional[int] = None
+        if raw_tb is not None and raw_tb != "" and not isinstance(raw_tb, bool):
+            try:
+                norm_tb = int(raw_tb)
+            except (TypeError, ValueError):
+                norm_tb = None
         return cls(
             prompt=str(data.get("prompt", "")),
             mode=str(data.get("mode", "shadowbox_framed")),
@@ -1305,6 +1340,11 @@ class CraftSpec:
             zone_foam_mm=float(data["zone_foam_mm"]) if data.get("zone_foam_mm") is not None else DEFAULT_ZONE_FOAM_MM,
             font_style=str(data.get("font_style") or "auto").strip().lower() or "auto",
             lettering_mode=str(data.get("lettering_mode") or "stencil_cutout").strip().lower() or "stencil_cutout",
+            ergonomic_preset=str(data.get("ergonomic_preset") or "standard").strip().lower() or "standard",
+            time_budget_min=norm_tb,
+            heirloom_dedication=data.get("heirloom_dedication"),
+            heirloom_keepsake_pocket=bool(data.get("heirloom_keepsake_pocket", False)),
+            personal_inlay_motif=str(data.get("personal_inlay_motif") or "none").strip().lower() or "none",
         )
 
 
@@ -1406,6 +1446,51 @@ def validate_and_normalize_spec(spec: CraftSpec) -> CraftSpec:
     if norm_let == "applique_letters" and not bool(spec.allow_multipiece_applique):
         raise ValueError("lettering_mode='applique_letters' requires allow_multipiece_applique=True.")
 
+    raw_ergo = spec.ergonomic_preset if isinstance(spec.ergonomic_preset, str) else "standard"
+    norm_ergo = raw_ergo.strip().lower() or "standard"
+    if norm_ergo not in VALID_ERGONOMIC_PRESETS:
+        raise ValueError(f"Unsupported ergonomic_preset: {spec.ergonomic_preset!r} (expected one of {VALID_ERGONOMIC_PRESETS}).")
+
+    norm_tb: Optional[int] = None
+    if spec.time_budget_min is not None:
+        if isinstance(spec.time_budget_min, bool) or not isinstance(spec.time_budget_min, int):
+            raise ValueError(f"time_budget_min must be one of {VALID_TIME_BUDGETS_MIN} or None.")
+        if spec.time_budget_min not in VALID_TIME_BUDGETS_MIN:
+            raise ValueError(f"Unsupported time_budget_min: {spec.time_budget_min!r} (expected one of {VALID_TIME_BUDGETS_MIN}).")
+        norm_tb = int(spec.time_budget_min)
+
+    if spec.heirloom_dedication is not None and not isinstance(spec.heirloom_dedication, str):
+        raise ValueError("heirloom_dedication must be a string or None.")
+    norm_ded_raw = normalize_typographic_punctuation(spec.heirloom_dedication).strip() if spec.heirloom_dedication else ""
+    clean_ded = norm_ded_raw or None
+    if clean_ded is not None:
+        if len(clean_ded) > MAX_HEIRLOOM_DEDICATION_LEN:
+            raise ValueError(f"heirloom_dedication must be <= {MAX_HEIRLOOM_DEDICATION_LEN} characters.")
+        if not CUTTABLE_TEXT_RE.fullmatch(clean_ded):
+            raise ValueError("heirloom_dedication must use cuttable ASCII letters, numbers, and basic punctuation.")
+
+    if not isinstance(spec.heirloom_keepsake_pocket, bool):
+        raise ValueError("heirloom_keepsake_pocket must be a boolean.")
+
+    raw_motif = spec.personal_inlay_motif if isinstance(spec.personal_inlay_motif, str) else "none"
+    norm_motif = raw_motif.strip().lower() or "none"
+    if norm_motif not in VALID_PERSONAL_INLAY_MOTIFS:
+        raise ValueError(
+            f"Unsupported personal_inlay_motif: {spec.personal_inlay_motif!r} "
+            f"(expected one of {VALID_PERSONAL_INLAY_MOTIFS})."
+        )
+
+    eff_max_layers = int(spec.max_layers)
+    if norm_ergo == "gentle_hands":
+        eff_max_layers = min(eff_max_layers, GENTLE_HANDS_MAX_LAYERS)
+    if norm_tb == 30:
+        eff_max_layers = min(eff_max_layers, 7)
+    elif norm_tb == 45:
+        eff_max_layers = min(eff_max_layers, 9)
+    elif norm_tb == 60:
+        eff_max_layers = min(eff_max_layers, 11)
+    eff_max_layers = max(MIN_LAYERS, eff_max_layers)
+
     is_diecut = spec.mode in ("diecut_cake_topper", "diecut_ornament")
     norm_frame = None if (is_diecut or raw_frame in ("", "none")) else raw_frame
     norm_filigree = (
@@ -1422,7 +1507,7 @@ def validate_and_normalize_spec(spec: CraftSpec) -> CraftSpec:
         frame_shape=norm_frame,
         filigree_style=norm_filigree,
         pack_theme=norm_pack,
-        max_layers=int(spec.max_layers),
+        max_layers=eff_max_layers,
         custom_text=clean_text,
         adaptation_latitude=norm_lat,
         allow_multipiece_applique=bool(spec.allow_multipiece_applique),
@@ -1440,6 +1525,11 @@ def validate_and_normalize_spec(spec: CraftSpec) -> CraftSpec:
         zone_foam_mm=round(z_foam, 3),
         font_style=norm_font,
         lettering_mode=norm_let,
+        ergonomic_preset=norm_ergo,
+        time_budget_min=norm_tb,
+        heirloom_dedication=clean_ded,
+        heirloom_keepsake_pocket=bool(spec.heirloom_keepsake_pocket),
+        personal_inlay_motif=norm_motif,
     )
 
 
@@ -1535,6 +1625,7 @@ class BundleResult:
     perceptual_audit: Optional[Dict[str, Any]] = None
     severe_defects: List[Dict[str, Any]] = field(default_factory=list)
     ready_to_cut: bool = False
+    maker_suite: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -1579,6 +1670,7 @@ class BundleResult:
             perceptual_audit=dict(data["perceptual_audit"]) if isinstance(data.get("perceptual_audit"), dict) else None,
             severe_defects=norm_defects,
             ready_to_cut=bool(data.get("ready_to_cut", False)),
+            maker_suite=dict(data["maker_suite"]) if isinstance(data.get("maker_suite"), dict) else None,
         )
 
 

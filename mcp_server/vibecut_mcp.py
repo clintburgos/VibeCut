@@ -198,6 +198,7 @@ def _compact_project_summary(row: Dict[str, Any]) -> Dict[str, Any]:
         "severe_defect_count": len(row.get("severe_defects") or []),
         "severe_defects": list(row.get("severe_defects") or [])[:8],
         "region_annotations": list(row.get("region_annotations") or [])[:8],
+        "maker_suite": row.get("maker_suite") if isinstance(row.get("maker_suite"), dict) else None,
         "spec": row.get("spec") if isinstance(row.get("spec"), dict) else {},
         "files": row.get("files") if isinstance(row.get("files"), dict) else {},
     }
@@ -218,6 +219,9 @@ def _artifact_paths_for_project(pdir: Path) -> Dict[str, str]:
         ("perceptual_audit_path", "perceptual_audit.json"),
         ("region_callout_path", "region_callout.png"),
         ("region_annotations_path", "region_annotations.json"),
+        ("test_cut_coupon_path", "test_cut_coupon.svg"),
+        ("registration_jig_path", "registration_jig.svg"),
+        ("tsuri_heatmap_path", "tsuri_heatmap.json"),
     ):
         cand = pdir / fname
         if cand.is_file() and not cand.is_symlink():
@@ -351,7 +355,9 @@ def _tool_create_or_update_draft(args: Dict[str, Any]) -> Dict[str, Any]:
         "pack_theme", "max_layers", "custom_text", "converter_id", "adaptation_latitude",
         "allow_multipiece_applique", "enable_pen_accents", "use_semantic_adaptation",
         "custom_palette", "palette_locked", "palette_finishes", "style_profile",
-        "zone_foam_mm", "font_style", "lettering_mode", "adaptation_notes",
+        "zone_foam_mm", "font_style", "lettering_mode", "ergonomic_preset",
+        "time_budget_min", "heirloom_dedication", "heirloom_keepsake_pocket",
+        "personal_inlay_motif", "adaptation_notes",
     ):
         if key in args and args[key] is not None:
             raw_spec[key] = args[key]
@@ -436,7 +442,12 @@ def _tool_ingest_artwork(args: Dict[str, Any]) -> Dict[str, Any]:
     raw_spec: Dict[str, Any] = dict(existing_manifest.get("spec") or {}) if existing_manifest else {}
     if isinstance(args.get("spec"), dict):
         raw_spec.update(args["spec"])
-    for k in ("prompt", "mode", "size_preset", "style_profile", "font_style", "lettering_mode", "max_layers", "custom_palette", "palette_locked", "palette_finishes"):
+    for k in (
+        "prompt", "mode", "size_preset", "style_profile", "font_style", "lettering_mode",
+        "max_layers", "custom_palette", "palette_locked", "palette_finishes",
+        "ergonomic_preset", "time_budget_min", "heirloom_dedication",
+        "heirloom_keepsake_pocket", "personal_inlay_motif",
+    ):
         if k in args and args[k] is not None:
             raw_spec[k] = args[k]
     spec, spec_dict = app._normalize_draft_spec_dict(raw_spec)
@@ -1014,6 +1025,9 @@ def _tool_app_get_state(args: Dict[str, Any]) -> Dict[str, Any]:
     if action == "readiness":
         pid = str(args.get("project_id") or "").strip()
         return _ok_result(f"Readiness for {pid}", app._build_readiness_report(pid))
+    if action == "maker_suite":
+        pid = str(args.get("project_id") or "").strip()
+        return _ok_result(f"Maker Suite for {pid}", app._get_or_materialize_project_maker_suite(pid))
     return _tool_open_studio(args)
 
 
@@ -1206,6 +1220,18 @@ def _tool_app_studio_action(args: Dict[str, Any]) -> Dict[str, Any]:
         )
         return _ok_result("Optimized prompt.", res)
 
+    if action == "maker_suite_preview":
+        from engine.maker_suite import build_maker_suite_preview
+        spec_obj, spec_dict = app._normalize_draft_spec_dict(payload.get("spec"))
+        preview = build_maker_suite_preview(
+            spec_obj,
+            swatches=payload.get("swatches"),
+            est_cut_min=payload.get("est_cut_min"),
+            mats=payload.get("mats"),
+            include_svgs=bool(payload.get("include_svgs", False)),
+        )
+        return _ok_result("Computed Maker Suite preview.", {"spec": spec_dict, "maker_suite": preview})
+
     if action == "stage":
         req = app.ProjectStageRequest(**{**payload, **({"project_id": pid} if pid else {})})
         resolved_key = resolve_env_gemini_api_key(req.api_key)
@@ -1291,6 +1317,11 @@ TOOLS_REGISTRY: List[Dict[str, Any]] = [
                 "palette_finishes": {"type": "object"},
                 "style_profile": {"type": "string"},
                 "zone_foam_mm": {"type": "number"},
+                "ergonomic_preset": {"type": "string", "enum": ["standard", "gentle_hands"]},
+                "time_budget_min": {"type": ["integer", "null"], "enum": [30, 45, 60, None]},
+                "heirloom_dedication": {"type": ["string", "null"]},
+                "heirloom_keepsake_pocket": {"type": "boolean"},
+                "personal_inlay_motif": {"type": "string", "enum": ["none", "family_dog", "sleeping_cat", "memorial_cardinal", "nursery_moon", "pine_crest"]},
             },
         },
         "handler": _tool_create_or_update_draft,

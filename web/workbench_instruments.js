@@ -430,6 +430,16 @@
       benchStepIdx: 0,
       benchFlippedBack: false,
       benchSpotDiff: false,
+
+      // 4-Squad Maker Suite State
+      makerSuiteCache: {},
+      makerSuiteInFlight: {},
+      tsuriActiveLayerIdx: null,
+      couponPreviewSvg: "",
+      couponPreviewMeta: null,
+      couponPreviewOpen: false,
+      heirloomDrawerPanel: null,
+      heirloomExportPanel: null,
     };
 
     const $ = (id) => (typeof document !== "undefined" ? document.getElementById(id) : null);
@@ -848,6 +858,7 @@
       layer.style.height = `${Math.round(iRect.height)}px`;
       layer.classList.toggle("annotating", instState.annotating);
       renderRegionPinsOverlay();
+      syncTsuriStressOverlay(bridge.getCurrentProject());
     }
 
     function setAnnotatingMode(on) {
@@ -1508,6 +1519,447 @@
     }
 
     /* ----------------------------------------------------------------
+     * 4-Squad Maker Suite Orchestration (Stash, Heirloom, Ergo, Tsuri/Jig)
+     * ---------------------------------------------------------------- */
+
+    function getSquads() {
+      return (typeof window !== "undefined" && window.VibeCutSquads) || {};
+    }
+
+    function getCachedMakerSuite(proj) {
+      if (!proj) return null;
+      if (proj.maker_suite && typeof proj.maker_suite === "object") {
+        return proj.maker_suite;
+      }
+      const key = `${proj.project_id}:v${proj.version || 1}`;
+      return instState.makerSuiteCache[key] || null;
+    }
+
+    async function ensureMakerSuiteTelemetry(proj) {
+      if (!proj || !proj.project_id || typeof bridge.apiFetch !== "function") return null;
+      const existing = getCachedMakerSuite(proj);
+      const hasSvg = Boolean(proj.files && proj.files.cricut_svg);
+      if (existing && (!hasSvg || existing.tsuri_heatmap)) {
+        return existing;
+      }
+      const key = `${proj.project_id}:v${proj.version || 1}`;
+      if (instState.makerSuiteInFlight[key]) return instState.makerSuiteInFlight[key];
+      const p = (async () => {
+        try {
+          const res = await bridge.apiFetch(`/api/projects/${encodeURIComponent(proj.project_id)}/maker-suite`);
+          if (res && res.maker_suite) {
+            instState.makerSuiteCache[key] = res.maker_suite;
+            proj.maker_suite = res.maker_suite;
+            if (res.files && typeof res.files === "object") {
+              proj.files = { ...(proj.files || {}), ...res.files };
+            }
+            return res.maker_suite;
+          }
+        } catch (_e) {
+          // Graceful client-side fallback when offline or draft-only
+        } finally {
+          delete instState.makerSuiteInFlight[key];
+        }
+        return null;
+      })();
+      instState.makerSuiteInFlight[key] = p;
+      return p;
+    }
+
+    function syncTsuriStressOverlay(proj) {
+      const overlay = $("tsuri-heatmap-overlay");
+      const img = $("preview-25d-img");
+      const frame = $("stage-single-wrap");
+      if (!overlay) return;
+      if (
+        instState.xrayLens !== "tsuri_stress" ||
+        !proj ||
+        !img ||
+        !frame ||
+        frame.classList.contains("hidden")
+      ) {
+        overlay.classList.add("hidden");
+        return;
+      }
+      const fRect = frame.getBoundingClientRect();
+      const iRect = img.getBoundingClientRect();
+      if (!iRect.width || !iRect.height || !fRect.width) {
+        overlay.classList.add("hidden");
+        return;
+      }
+      overlay.style.left = `${Math.round(iRect.left - fRect.left)}px`;
+      overlay.style.top = `${Math.round(iRect.top - fRect.top)}px`;
+      overlay.style.width = `${Math.round(iRect.width)}px`;
+      overlay.style.height = `${Math.round(iRect.height)}px`;
+      overlay.classList.remove("hidden");
+
+      const squads = getSquads();
+      if (!squads.tsuriJig || typeof squads.tsuriJig.renderTsuriHeatmapOverlay !== "function") return;
+      const ms = getCachedMakerSuite(proj);
+      const heatmap = ms && ms.tsuri_heatmap;
+      if (heatmap) {
+        squads.tsuriJig.renderTsuriHeatmapOverlay(overlay, heatmap, instState.tsuriActiveLayerIdx);
+      } else if (proj.files && proj.files.cricut_svg) {
+        squads.tsuriJig.renderTsuriHeatmapOverlay(overlay, null, null);
+        ensureMakerSuiteTelemetry(proj).then((loaded) => {
+          if (loaded && loaded.tsuri_heatmap && instState.xrayLens === "tsuri_stress") {
+            squads.tsuriJig.renderTsuriHeatmapOverlay(overlay, loaded.tsuri_heatmap, instState.tsuriActiveLayerIdx);
+            renderStashAndTsuriJigMounts(proj, bridge.getDraftSpec());
+          }
+        });
+      } else {
+        squads.tsuriJig.renderTsuriHeatmapOverlay(overlay, null, null);
+      }
+    }
+
+    function appendInlinePendingApplyBar(hostEl, labelText) {
+      if (!hostEl || typeof bridge.hasDirtyControls !== "function" || !bridge.hasDirtyControls()) return;
+      const proj = bridge.getCurrentProject();
+      if (!proj || !proj.project_id) return;
+      const bar = document.createElement("div");
+      bar.className = "vc-maker-inline-apply-bar";
+      const span = document.createElement("span");
+      span.textContent = labelText;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-primary btn-xs";
+      btn.textContent = "Apply & Re-Certify →";
+      btn.addEventListener("click", () => {
+        if (typeof bridge.applyPendingSpecChanges === "function") {
+          bridge.applyPendingSpecChanges();
+        }
+      });
+      bar.appendChild(span);
+      bar.appendChild(btn);
+      hostEl.appendChild(bar);
+    }
+
+    function renderErgonomicsMounts(proj, spec) {
+      const squads = getSquads();
+      const mod = squads.ergonomicsTime;
+      if (!mod || typeof mod.renderErgonomicsAndTimePanel !== "function") return;
+      const sp = spec || bridge.getDraftSpec() || {};
+      const ms = getCachedMakerSuite(proj);
+      const swatches = (proj && Array.isArray(proj.swatches) && proj.swatches) || [];
+
+      const applyErgoSpecPatch = (patch) => {
+        const nextPatch = { ...(patch || {}) };
+        const effPreset = nextPatch.ergonomic_preset !== undefined ? nextPatch.ergonomic_preset : sp.ergonomic_preset;
+        const effBudget = nextPatch.time_budget_min !== undefined ? nextPatch.time_budget_min : sp.time_budget_min;
+        let capLayers = Number(nextPatch.max_layers || sp.max_layers || 10);
+        if (effPreset === "gentle_hands") {
+          capLayers = Math.min(capLayers, 8);
+          nextPatch.allow_multipiece_applique = false;
+          nextPatch.lettering_mode = "stencil_cutout";
+        }
+        if (effBudget === 30) capLayers = Math.min(capLayers, 7);
+        else if (effBudget === 45) capLayers = Math.min(capLayers, 9);
+        else if (effBudget === 60) capLayers = Math.min(capLayers, 11);
+        nextPatch.max_layers = Math.max(6, capLayers);
+        bridge.patchDraftSpec(nextPatch, "ergonomics");
+      };
+
+      const sharedOpts = {
+        spec: sp,
+        project: proj,
+        swatches,
+        swatchCatalog: bridge.getSwatchCatalog(),
+        ergonomics: ms && ms.ergonomics ? ms.ergonomics : undefined,
+        timeBudget: ms && ms.time_budget ? ms.time_budget : undefined,
+        bridge,
+        onPatchSpec: (patch) => applyErgoSpecPatch(patch),
+        onPresetChange: (nextPreset) => applyErgoSpecPatch({ ergonomic_preset: nextPreset }),
+        onTimeBudgetChange: (nextBudget) => applyErgoSpecPatch({ time_budget_min: nextBudget }),
+        onApplyContrastSwap: (_swaps, overridesMap) => {
+          if (proj && proj.files && proj.files.cricut_svg && typeof bridge.quickRecolorMulti === "function") {
+            bridge.quickRecolorMulti(overridesMap);
+          } else if (overridesMap && typeof overridesMap === "object") {
+            bridge.patchDraftSpec({ layer_color_overrides: overridesMap }, "palette");
+          }
+        },
+      };
+
+      const drawerMount = $("maker-ergonomics-drawer-mount");
+      if (drawerMount) {
+        mod.renderErgonomicsAndTimePanel(drawerMount, sharedOpts);
+      }
+      const bomMount = $("maker-ergonomics-bom-mount");
+      if (bomMount) {
+        mod.renderErgonomicsAndTimePanel(bomMount, sharedOpts);
+        if (
+          proj &&
+          proj.spec &&
+          ((sp.ergonomic_preset || "standard") !== (proj.spec.ergonomic_preset || "standard") ||
+            (sp.time_budget_min || null) !== (proj.spec.time_budget_min || null))
+        ) {
+          appendInlinePendingApplyBar(bomMount, "PENDING GENTLE-HANDS / EVENING TIME-BUDGET SPEC");
+        }
+      }
+    }
+
+    function renderHeirloomMounts(proj, spec) {
+      const squads = getSquads();
+      const mod = squads.heirloomInlay;
+      if (!mod || typeof mod.renderHeirloomAndInlayPanel !== "function") return;
+      const sp = spec || bridge.getDraftSpec() || {};
+      const statePayload = {
+        personal_inlay_motif: sp.personal_inlay_motif || "none",
+        heirloom_dedication: sp.heirloom_dedication || "",
+        heirloom_keepsake_pocket: Boolean(sp.heirloom_keepsake_pocket),
+      };
+
+      const handleHeirloomPatch = (patch) => {
+        bridge.patchDraftSpec(patch, "heirloom");
+      };
+
+      const drawerMount = $("maker-heirloom-drawer-mount");
+      if (drawerMount) {
+        if (!instState.heirloomDrawerPanel || !drawerMount.contains(instState.heirloomDrawerPanel)) {
+          instState.heirloomDrawerPanel = mod.renderHeirloomAndInlayPanel(drawerMount, {
+            ...statePayload,
+            onChange: handleHeirloomPatch,
+          });
+        } else if (typeof document === "undefined" || !instState.heirloomDrawerPanel.contains(document.activeElement)) {
+          instState.heirloomDrawerPanel.setState(statePayload);
+        }
+      }
+
+      const exportMount = $("maker-heirloom-export-mount");
+      if (exportMount) {
+        let cardWrap = exportMount.querySelector(".vc-heirloom-export-host");
+        if (!cardWrap) {
+          exportMount.innerHTML = "";
+          cardWrap = document.createElement("div");
+          cardWrap.className = "vc-heirloom-export-host";
+          exportMount.appendChild(cardWrap);
+        }
+        if (!instState.heirloomExportPanel || !cardWrap.contains(instState.heirloomExportPanel)) {
+          instState.heirloomExportPanel = mod.renderHeirloomAndInlayPanel(cardWrap, {
+            ...statePayload,
+            onChange: handleHeirloomPatch,
+          });
+        } else if (typeof document === "undefined" || !instState.heirloomExportPanel.contains(document.activeElement)) {
+          instState.heirloomExportPanel.setState(statePayload);
+        }
+        const oldBar = exportMount.querySelector(".vc-maker-inline-apply-bar");
+        if (oldBar) oldBar.remove();
+        if (
+          proj &&
+          proj.spec &&
+          ((sp.personal_inlay_motif || "none") !== (proj.spec.personal_inlay_motif || "none") ||
+            (sp.heirloom_dedication || null) !== (proj.spec.heirloom_dedication || null) ||
+            Boolean(sp.heirloom_keepsake_pocket) !== Boolean(proj.spec.heirloom_keepsake_pocket))
+        ) {
+          appendInlinePendingApplyBar(exportMount, "PENDING HEIRLOOM L00 / PERSONAL INLAY UPGRADE");
+        }
+      }
+    }
+
+    async function fetchPreviewSvgsFromDraft(spec) {
+      if (typeof bridge.apiFetch !== "function") return null;
+      const res = await bridge.apiFetch("/api/maker-suite/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ spec: spec || bridge.getDraftSpec(), include_svgs: true }),
+      });
+      return res && res.maker_suite ? res.maker_suite : null;
+    }
+
+    function renderCouponPreviewPlate(stashHost) {
+      if (!stashHost) return;
+      let plate = stashHost.querySelector(".vc-coupon-preview-plate");
+      if (!instState.couponPreviewOpen || !instState.couponPreviewSvg) {
+        if (plate) plate.remove();
+        return;
+      }
+      if (!plate) {
+        plate = document.createElement("div");
+        plate.className = "vc-coupon-preview-plate";
+        stashHost.appendChild(plate);
+      }
+      const meta = instState.couponPreviewMeta || {};
+      plate.innerHTML = "";
+      const svgBox = document.createElement("div");
+      svgBox.className = "vc-coupon-preview-svg-box";
+      svgBox.innerHTML = instState.couponPreviewSvg;
+
+      const copy = document.createElement("div");
+      copy.className = "vc-coupon-preview-meta";
+      const title = document.createElement("strong");
+      title.textContent = `1:1 SACRIFICIAL COUPON // ${meta.bridge_label || "20.0 × 20.0 MM"}`;
+      const detail = document.createElement("span");
+      detail.textContent =
+        `Calibrated to 0.000 mm CriCanvas.wasm scale · Dial: ${meta.cricut_material_setting || "Medium Cardstock (80 lb)"} · ` +
+        "Cut in free US Letter offcut corner before committing full sheet.";
+      copy.appendChild(title);
+      copy.appendChild(detail);
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "btn btn-ghost btn-xs";
+      closeBtn.textContent = "Hide Specimen";
+      closeBtn.addEventListener("click", () => {
+        instState.couponPreviewOpen = false;
+        renderCouponPreviewPlate(stashHost);
+      });
+
+      plate.appendChild(svgBox);
+      plate.appendChild(copy);
+      plate.appendChild(closeBtn);
+    }
+
+    function renderStashAndTsuriJigMounts(proj, spec) {
+      const squads = getSquads();
+      const sp = (proj && proj.spec) || spec || bridge.getDraftSpec() || {};
+      const ms = getCachedMakerSuite(proj);
+      const swatches = (proj && Array.isArray(proj.swatches) && proj.swatches) || [];
+      const finMap = (sp && sp.palette_finishes) || {};
+
+      let strictFinish = "matte";
+      let strictHex = "#C8232C";
+      const rank = { glitter: 5, metallic_foil: 4, shimmer: 3, vellum: 2, matte: 1 };
+      let bestRank = 0;
+      swatches.forEach((sw) => {
+        const hx = String(sw.swatch_hex || "#C8232C").toUpperCase();
+        const fin = String(sw.finish || finMap[hx] || "matte").toLowerCase();
+        if ((rank[fin] || 1) > bestRank) {
+          bestRank = rank[fin] || 1;
+          strictFinish = fin;
+          strictHex = hx;
+        }
+      });
+      Object.keys(finMap).forEach((hx) => {
+        const fin = String(finMap[hx] || "matte").toLowerCase();
+        if ((rank[fin] || 1) > bestRank) {
+          bestRank = rank[fin] || 1;
+          strictFinish = fin;
+          strictHex = hx.toUpperCase();
+        }
+      });
+
+      const stashMount = $("maker-stash-shield-mount");
+      if (stashMount && squads.stashCoupon && typeof squads.stashCoupon.renderStashShieldCard === "function") {
+        const wMm = Number((proj && proj.compiled_w_mm) || sp.w_mm || 127.0);
+        const hMm = Number((proj && proj.compiled_h_mm) || sp.h_mm || 177.8);
+        const layers = Number((proj && proj.layers) || sp.max_layers || 10);
+        const couponMeta = (ms && ms.test_coupon) || {};
+        const minNeck = Number(
+          couponMeta.effective_neck_mm ||
+            (ms && ms.tsuri_heatmap && ms.tsuri_heatmap.overall_min_neck_mm) ||
+            (sp.ergonomic_preset === "gentle_hands" ? 1.6 : strictFinish === "glitter" ? 1.35 : 1.15)
+        );
+        const stashPayload = {
+          trim_guide: (ms && ms.trim_guide) || {
+            card_w_mm: wMm,
+            card_h_mm: hMm,
+            placed_w_mm: wMm,
+            placed_h_mm: hMm,
+            layers,
+          },
+          coupon_meta: couponMeta,
+          min_neck_mm: minNeck,
+          paper_finish: couponMeta.paper_finish || strictFinish,
+          swatch_hex: couponMeta.swatch_hex || strictHex,
+        };
+        squads.stashCoupon.renderStashShieldCard(stashMount, stashPayload, {
+          onDownloadCouponSvg: async () => {
+            try {
+              if (proj && proj.files && proj.files.test_cut_coupon) {
+                await bridge.downloadSvgArtifact(proj.files.test_cut_coupon, "test_cut_coupon.svg");
+                bridge.toast("Downloaded 20×20 mm sacrificial test-cut coupon SVG.", "success");
+                return;
+              }
+              const previewMs = await fetchPreviewSvgsFromDraft(sp);
+              const svgTxt = previewMs && previewMs.test_coupon && previewMs.test_coupon.svg_text;
+              if (svgTxt) {
+                await bridge.downloadSvgArtifact("", "test_cut_coupon.svg", svgTxt);
+                bridge.toast("Downloaded calibrated 20×20 mm test-cut coupon SVG.", "success");
+              }
+            } catch (err) {
+              bridge.toast((err && err.message) || "Failed downloading test coupon SVG.", "error");
+            }
+          },
+          onRunCouponPreview: async () => {
+            try {
+              let svgTxt = "";
+              let metaOut = couponMeta;
+              if (proj && proj.files && proj.files.test_cut_coupon) {
+                svgTxt = await bridge.fetchArtifactText(proj.files.test_cut_coupon, proj.version || 1);
+              } else {
+                const previewMs = await fetchPreviewSvgsFromDraft(sp);
+                if (previewMs && previewMs.test_coupon) {
+                  svgTxt = previewMs.test_coupon.svg_text || "";
+                  metaOut = previewMs.test_coupon;
+                }
+              }
+              if (svgTxt) {
+                instState.couponPreviewSvg = svgTxt;
+                instState.couponPreviewMeta = metaOut;
+                instState.couponPreviewOpen = true;
+                renderCouponPreviewPlate(stashMount);
+              }
+            } catch (err) {
+              bridge.toast((err && err.message) || "Failed loading coupon preview.", "error");
+            }
+          },
+        });
+        renderCouponPreviewPlate(stashMount);
+      }
+
+      const tsuriMount = $("maker-tsuri-jig-mount");
+      if (tsuriMount && squads.tsuriJig && typeof squads.tsuriJig.renderTsuriAndJigCard === "function") {
+        tsuriMount.innerHTML = "";
+        const wMm = Number((proj && proj.compiled_w_mm) || sp.w_mm || 127.0);
+        const hMm = Number((proj && proj.compiled_h_mm) || sp.h_mm || 177.8);
+        const layers = Number((proj && proj.layers) || sp.max_layers || 10);
+        const heatmap = (ms && ms.tsuri_heatmap) || null;
+        const jigMeta = {
+          ...((ms && ms.registration_jig) || {
+            card_w_mm: wMm,
+            card_h_mm: hMm,
+            layer_count: layers,
+          }),
+          svg_url: proj && proj.files && proj.files.registration_jig ? proj.files.registration_jig : undefined,
+        };
+        squads.tsuriJig.renderTsuriAndJigCard(tsuriMount, heatmap, jigMeta, {
+          onDownloadJig: async () => {
+            try {
+              if (proj && proj.files && proj.files.registration_jig) {
+                await bridge.downloadSvgArtifact(proj.files.registration_jig, "registration_jig.svg");
+                bridge.toast("Downloaded 1:1 90° corner registration stacking jig SVG.", "success");
+                return;
+              }
+              const previewMs = await fetchPreviewSvgsFromDraft(sp);
+              const svgTxt = previewMs && previewMs.registration_jig && previewMs.registration_jig.svg_text;
+              if (svgTxt) {
+                await bridge.downloadSvgArtifact("", "registration_jig.svg", svgTxt);
+                bridge.toast("Downloaded 1:1 90° corner registration stacking jig SVG.", "success");
+              }
+            } catch (err) {
+              bridge.toast((err && err.message) || "Failed downloading corner registration jig SVG.", "error");
+            }
+          },
+          onSelectLayer: (layerIdx) => {
+            instState.tsuriActiveLayerIdx = Number.isFinite(Number(layerIdx)) ? Number(layerIdx) : null;
+            instState.xrayLens = "tsuri_stress";
+            instState.stageViewMode = "elevation";
+            bridge.switchTab("25d");
+            renderMatRulersAndTelemetry(proj, sp);
+            syncPaperTheaterVisibility(proj);
+            setTimeout(() => syncAnnotatorBounds(), 25);
+          },
+        });
+      }
+    }
+
+    function renderAllMakerSuitePanels(proj, spec) {
+      renderErgonomicsMounts(proj, spec);
+      renderHeirloomMounts(proj, spec);
+      renderStashAndTsuriJigMounts(proj, spec);
+      syncTsuriStressOverlay(proj);
+    }
+
+    /* ----------------------------------------------------------------
      * Event Wiring & Lifecycle Sync
      * ---------------------------------------------------------------- */
 
@@ -1539,7 +1991,11 @@
       document.querySelectorAll("[data-lt-lens]").forEach((btn) => {
         btn.addEventListener("click", () => {
           instState.xrayLens = btn.dataset.ltLens || "normal";
+          if (instState.xrayLens !== "tsuri_stress") {
+            instState.tsuriActiveLayerIdx = null;
+          }
           renderMatRulersAndTelemetry(bridge.getCurrentProject(), bridge.getDraftSpec());
+          syncTsuriStressOverlay(bridge.getCurrentProject());
         });
       });
 
@@ -1753,6 +2209,7 @@
         renderTactileSpecTokens(bridge.getDraftSpec());
         renderBoot3dSpecimen(bridge.getDraftSpec());
         renderMatRulersAndTelemetry(null, bridge.getDraftSpec());
+        renderAllMakerSuitePanels(null, bridge.getDraftSpec());
       },
       onDraftSpecUpdated(spec) {
         renderTactileSpecTokens(spec);
@@ -1760,6 +2217,7 @@
           renderBoot3dSpecimen(spec);
         }
         renderMatRulersAndTelemetry(bridge.getCurrentProject(), spec);
+        renderAllMakerSuitePanels(bridge.getCurrentProject(), spec);
       },
       onProjectRendered(proj, { prevProjectId = null } = {}) {
         if (!proj) {
@@ -1768,17 +2226,22 @@
           instState.parsedSvg = null;
           instState.svgCacheKey = "";
           instState.stageViewMode = "elevation";
+          instState.tsuriActiveLayerIdx = null;
+          instState.couponPreviewOpen = false;
           closePinCommentPopover();
           renderComposerRegionPins();
           renderDockedSwatchFan(null);
           renderBoot3dSpecimen(bridge.getDraftSpec());
           renderMatRulersAndTelemetry(null, bridge.getDraftSpec());
+          renderAllMakerSuitePanels(null, bridge.getDraftSpec());
           return;
         }
         if (prevProjectId !== proj.project_id) {
           instState.benchStepIdx = 0;
           instState.benchFlippedBack = false;
           instState.dockSwapLayerIdx = null;
+          instState.tsuriActiveLayerIdx = null;
+          instState.couponPreviewOpen = false;
           instState.regionPins = Array.isArray(proj.region_annotations)
             ? proj.region_annotations.map((p, i) => ({
                 id: i + 1,
@@ -1796,9 +2259,15 @@
         renderDockedSwatchFan(proj);
         renderZRebateAndSquintPhysics(proj);
         renderCricutMatQueue(proj);
+        renderAllMakerSuitePanels(proj, bridge.getDraftSpec());
         renderComposerRegionPins();
         syncPaperTheaterVisibility(proj);
         renderBenchAssemblyPlayer(proj);
+        ensureMakerSuiteTelemetry(proj).then((ms) => {
+          if (ms && bridge.getCurrentProject() && bridge.getCurrentProject().project_id === proj.project_id) {
+            renderAllMakerSuitePanels(proj, bridge.getDraftSpec());
+          }
+        });
         ensureProjectSvgLoaded(proj).then((parsed) => {
           if (parsed && bridge.getCurrentProject() && bridge.getCurrentProject().project_id === proj.project_id) {
             if (instState.stageViewMode === "theater") renderPaperTheaterStack(proj);
@@ -1819,8 +2288,11 @@
           renderBenchAssemblyPlayer(bridge.getCurrentProject());
         } else if (tabId === "bom") {
           renderZRebateAndSquintPhysics(bridge.getCurrentProject());
+          renderErgonomicsMounts(bridge.getCurrentProject(), bridge.getDraftSpec());
         } else if (tabId === "export") {
           renderCricutMatQueue(bridge.getCurrentProject());
+          renderHeirloomMounts(bridge.getCurrentProject(), bridge.getDraftSpec());
+          renderStashAndTsuriJigMounts(bridge.getCurrentProject(), bridge.getDraftSpec());
         }
       },
       applySavedUiPrefs(prefs) {
