@@ -44,6 +44,12 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from engine.maker_suite import build_maker_suite_preview
+from engine.stash_test_coupon import compile_test_cut_coupon_svg
+from engine.tsuri_heatmap_and_jig import (
+    analyze_svg_tsuri_bridge_heatmap,
+    compile_corner_registration_jig_svg,
+)
 from mcp_server.vibecut_mcp import get_studio_app_html
 from server import app as prod_app
 from vendor.py.interactive_preview import export_interactive_html
@@ -517,6 +523,9 @@ def _build_16_layer_project() -> Dict[str, Any]:
             "explorer_html": "/api/projects/proj_max16_contour/files/3d_explorer.html",
             "cricut_svg": "/api/projects/proj_max16_contour/files/cricut_joy_xtra.svg",
             "bundle_zip": "/api/projects/proj_max16_contour/files/bundle.zip",
+            "test_cut_coupon": "/api/projects/proj_max16_contour/files/test_cut_coupon.svg",
+            "registration_jig": "/api/projects/proj_max16_contour/files/registration_jig.svg",
+            "tsuri_heatmap": "/api/projects/proj_max16_contour/files/tsuri_heatmap.json",
         },
     }
 
@@ -642,6 +651,9 @@ def _build_xss_adversarial_project(payload: str, explorer_html: str) -> Dict[str
             "explorer_html": "/api/projects/proj_xss_adversary/files/3d_explorer.html",
             "cricut_svg": "/api/projects/proj_xss_adversary/files/cricut_joy_xtra.svg",
             "bundle_zip": "javascript:window.__xss=1",
+            "test_cut_coupon": "/api/projects/proj_xss_adversary/files/test_cut_coupon.svg",
+            "registration_jig": "javascript:window.__xss=1",
+            "tsuri_heatmap": "/api/projects/proj_xss_adversary/files/tsuri_heatmap.json",
         },
     }
 
@@ -671,6 +683,9 @@ MCP_HOST_HARNESS_HTML = """<!doctype html>
       activeBundle: null,
       pngDataUri: "",
       svgText: "",
+      couponSvgText: "",
+      jigSvgText: "",
+      defaultMakerSuite: null,
       explorerHtml: "<!doctype html><html><body><h3>3D Stack</h3></body></html>",
     };
 
@@ -783,12 +798,24 @@ MCP_HOST_HARNESS_HTML = """<!doctype html>
                 est_cut_min: 9.2,
                 virtual_cricut_vm: { passed: true, trust_score: 99.0, error_count: 0, warning_count: 0, cut_order_ok: true, confetti_count: 0, est_cut_min: 9.2, top_findings: [] },
               };
+            } else if (act === "maker_suite") {
+              sc = {
+                project_id: targs.project_id || "proj_mcp",
+                maker_suite: window.__hostState.defaultMakerSuite || {},
+                files: (window.__hostState.activeBundle && window.__hostState.activeBundle.files) || {},
+              };
             }
           } else if (tname === "vibecut_app_read_artifact") {
             if (targs.mode === "data_uri") {
               sc = { data_uri: window.__hostState.pngDataUri };
             } else if (targs.filename === "cricut_joy_xtra.svg") {
               sc = { text: window.__hostState.svgText };
+            } else if (targs.filename === "test_cut_coupon.svg") {
+              sc = { text: window.__hostState.couponSvgText || window.__hostState.svgText };
+            } else if (targs.filename === "registration_jig.svg") {
+              sc = { text: window.__hostState.jigSvgText || window.__hostState.svgText };
+            } else if (targs.filename === "tsuri_heatmap.json") {
+              sc = (window.__hostState.defaultMakerSuite && window.__hostState.defaultMakerSuite.tsuri_heatmap) || {};
             } else {
               sc = { text: window.__hostState.explorerHtml };
             }
@@ -808,6 +835,21 @@ MCP_HOST_HARNESS_HTML = """<!doctype html>
                   tool: msgTxt.toLowerCase().includes("build") ? "build_and_validate_shadowbox" : "none",
                   auto_run: msgTxt.toLowerCase().includes("build"),
                   args: {},
+                },
+              };
+            } else if (act === "maker_suite_preview") {
+              sc = {
+                spec: pl.spec || {},
+                maker_suite: {
+                  ...(window.__hostState.defaultMakerSuite || {}),
+                  test_coupon: {
+                    ...((window.__hostState.defaultMakerSuite && window.__hostState.defaultMakerSuite.test_coupon) || {}),
+                    svg_text: window.__hostState.couponSvgText || window.__hostState.svgText,
+                  },
+                  registration_jig: {
+                    ...((window.__hostState.defaultMakerSuite && window.__hostState.defaultMakerSuite.registration_jig) || {}),
+                    svg_text: window.__hostState.jigSvgText || window.__hostState.svgText,
+                  },
                 },
               };
             } else if (act === "stage") {
@@ -848,6 +890,9 @@ def _create_fuzz_app(temp_dir: Path) -> Tuple[FastAPI, Dict[str, Any]]:
 
     svg_16 = _build_16_layer_svg(576, 576)
     svg_tall = _build_16_layer_svg(288, 612)
+    heatmap_16 = analyze_svg_tsuri_bridge_heatmap(svg_16, target_min_neck_mm=1.0)
+    coupon_svg_16, coupon_meta_16 = compile_test_cut_coupon_svg(min_neck_mm=1.35, paper_finish="glitter", swatch_hex="#C8232C")
+    jig_svg_16, jig_meta_16 = compile_corner_registration_jig_svg(203.2, 203.2, layer_count=16)
 
     # Generate a real 3d_explorer.html through export_interactive_html with adversarial XSS swatch names & item_id!
     xss_svg_file = temp_dir / "xss_src.svg"
@@ -888,12 +933,31 @@ def _create_fuzz_app(temp_dir: Path) -> Tuple[FastAPI, Dict[str, Any]]:
     state_box: Dict[str, Any] = {
         "projects_db": projects_db,
         "svg_override": {},
+        "coupon_svg_override": {},
         "hold_stage_stream": False,
         "stream_holding": False,
         "release_held_stream": False,
         "xss_trace_mode": False,
         "png_data_uri": png_data_uri,
         "svg_16": svg_16,
+        "coupon_svg_16": coupon_svg_16,
+        "jig_svg_16": jig_svg_16,
+        "default_maker_suite_16": {
+            "trim_guide": {
+                "preset_id": "8x8",
+                "card_w_mm": 203.2,
+                "card_h_mm": 203.2,
+                "placed_w_mm": 203.2,
+                "placed_h_mm": 203.2,
+                "layers": 16,
+                "requires_guillotine_trim": True,
+                "guillotine_trim_mm": 6.35,
+                "coupon_fits_in_scrap": True,
+            },
+            "test_coupon": coupon_meta_16,
+            "registration_jig": jig_meta_16,
+            "tsuri_heatmap": heatmap_16,
+        },
         "xss_explorer_html": xss_explorer_html,
     }
 
@@ -1103,6 +1167,126 @@ def _create_fuzz_app(temp_dir: Path) -> Tuple[FastAPI, Dict[str, Any]]:
 
         return StreamingResponse(iter([f"data: {json.dumps(complete_ev)}\n\n"]), media_type="text/event-stream")
 
+    def _maker_suite_for_proj(pid: str, p: Dict[str, Any]) -> Dict[str, Any]:
+        if pid == "proj_xss_adversary" or state_box.get("xss_trace_mode"):
+            xp = XSS_PAYLOADS[0]
+            return {
+                "project_id": pid,
+                "trim_guide": {
+                    "preset_id": xp,
+                    "placed_w_mm": 127.0,
+                    "placed_h_mm": 177.8,
+                    "layers": 4,
+                    "requires_guillotine_trim": True,
+                    "guillotine_trim_mm": 6.35,
+                    "coupon_fits_in_scrap": True,
+                    "nest_2up_layout": xp,
+                    "trim_instruction": xp,
+                },
+                "test_coupon": {
+                    **coupon_meta_16,
+                    "bridge_label": xp,
+                    "cricut_material_setting": XSS_PAYLOADS[2],
+                    "swatch_hex": xp,
+                    "paper_finish": xp,
+                },
+                "ergonomics": {
+                    "preset": "gentle_hands",
+                    "gentle_hands_active": True,
+                    "ergonomic_score": 48,
+                    "passes_gentle_hands": False,
+                    "min_neck_mm": 1.15,
+                    "multipiece_count": 1,
+                    "muddy_pair_count": 1,
+                    "swap_recommendations": [
+                        {
+                            "layer_idx": 1,
+                            "from_hex": xp,
+                            "from_name": xp,
+                            "recommended_hex": "javascript:window.__xss=1",
+                            "recommended_name": XSS_PAYLOADS[1],
+                            "previous_delta_l_star": 4.2,
+                            "projected_delta_l_star": 28.5,
+                        }
+                    ],
+                    "recommended_layer_color_overrides": {"1": "#F6F1E3"},
+                    "bench_rituals": [{"title": xp, "code": XSS_PAYLOADS[2]}],
+                },
+                "time_budget": {
+                    "setup_packaway_min": 3.5,
+                    "machine_cut_and_mat_min": 12.0,
+                    "foam_assembly_min": 8.0,
+                    "total_evening_min": 23.5,
+                    "budget_min": 30,
+                    "fits_budget": False,
+                    "headroom_min": -6.5,
+                    "suggestions": [xp, XSS_PAYLOADS[1]],
+                },
+                "registration_jig": {
+                    **jig_meta_16,
+                    "svg_url": "javascript:window.__xss=1",
+                },
+                "tsuri_heatmap": {
+                    **heatmap_16,
+                    "layers": [
+                        {
+                            "layer_id": xp,
+                            "fill_hex": f"red;background:url(javascript:window.__xss=1);{xp}",
+                            "piece_count": 1,
+                            "confetti_count": 0,
+                            "min_neck_mm": 1.25,
+                            "single_piece_verified": True,
+                            "zero_confetti_verified": True,
+                            "hotspots": [[500, 500]],
+                            "hotspot_details": [{"x_1000": 500, "y_1000": 500, "neck_mm": 1.25, "kind": xp, "severity": "CAUTION"}],
+                        }
+                    ],
+                },
+            }
+        sp_obj, _ = prod_app._normalize_draft_spec_dict(p.get("spec") if isinstance(p.get("spec"), dict) else {})
+        valid_sw = [s for s in (p.get("swatches") or []) if isinstance(s, dict) and str(s.get("swatch_hex") or "").startswith("#") and len(str(s.get("swatch_hex") or "")) == 7]
+        preview = build_maker_suite_preview(
+            sp_obj,
+            swatches=valid_sw or None,
+            est_cut_min=float(p.get("est_cut_min") or 10.0),
+            mats=max(1, int(p.get("mats") or 4)),
+            include_svgs=False,
+        )
+        if (p.get("files") or {}).get("cricut_svg"):
+            preview["tsuri_heatmap"] = heatmap_16
+            preview["test_coupon"] = coupon_meta_16
+            preview["registration_jig"] = jig_meta_16
+        return preview
+
+    @app.post("/api/maker-suite/preview")
+    async def maker_suite_preview_route(request: Request) -> Any:
+        body = await request.json()
+        sp_obj, sp_dict = prod_app._normalize_draft_spec_dict(body.get("spec"))
+        try:
+            ms = build_maker_suite_preview(
+                sp_obj,
+                swatches=body.get("swatches") if isinstance(body.get("swatches"), list) else None,
+                est_cut_min=body.get("est_cut_min"),
+                mats=body.get("mats"),
+                include_svgs=bool(body.get("include_svgs", False)),
+            )
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"detail": str(exc)})
+        return {"spec": sp_dict, "maker_suite": ms}
+
+    @app.get("/api/projects/{pid}/maker-suite")
+    async def project_maker_suite_route(pid: str) -> Any:
+        p = projects_db.get(pid)
+        if not p:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        ms = _maker_suite_for_proj(pid, p)
+        return {
+            "project_id": pid,
+            "maker_suite": ms,
+            "files": p.get("files") or {},
+            "project": {k: v for k, v in p.items() if not k.startswith("_")},
+        }
+
     @app.get("/api/projects/{pid}/files/{fname}")
     async def get_file(pid: str, fname: str) -> Response:
         if fname.endswith(".png"):
@@ -1124,6 +1308,14 @@ def _create_fuzz_app(temp_dir: Path) -> Tuple[FastAPI, Dict[str, Any]]:
             if pid == "proj_tall_4x85":
                 return Response(content=svg_tall.encode("utf-8"), media_type="image/svg+xml")
             return Response(content=svg_16.encode("utf-8"), media_type="image/svg+xml")
+        if fname == "test_cut_coupon.svg":
+            if pid in state_box["coupon_svg_override"]:
+                return Response(content=state_box["coupon_svg_override"][pid].encode("utf-8"), media_type="image/svg+xml")
+            return Response(content=coupon_svg_16.encode("utf-8"), media_type="image/svg+xml")
+        if fname == "registration_jig.svg":
+            return Response(content=jig_svg_16.encode("utf-8"), media_type="image/svg+xml")
+        if fname == "tsuri_heatmap.json":
+            return Response(content=json.dumps(heatmap_16).encode("utf-8"), media_type="application/json")
         return Response(content=b"PK\x05\x06" + b"\x00" * 18, media_type="application/zip")
 
     app.mount("/", StaticFiles(directory=str(ROOT / "web"), html=True), name="web")
@@ -1202,7 +1394,11 @@ def _assert_layout_and_swiss_invariants(cdp: _FuzzCdpClient, label: str, session
           '.chat-queue-tray', '.chat-queue-item', '.composer-send-now-btn',
           '.workbench-card', '.mockup-card', '.stage-tab', '.lt-pill-btn', '.lt-annotate-btn',
           '.region-pin-chip', '.region-comment-popover', '.mat-queue-item', '.bench-ritual-card',
-          '.tactile-spec-token', '.idea-card', '.palette-chip', '.finish-badge'
+          '.tactile-spec-token', '.idea-card', '.palette-chip', '.finish-badge',
+          '.vc-stash-bridge-pill', '.vc-stash-btn', '.vc-heirloom-bay', '.vc-heirloom-badge',
+          '.vc-heirloom-motif-tile', '.vc-ergo-card', '.vc-ergo-stamp', '.vc-ergo-detent',
+          '.vc-tsuri-card', '.vc-tsuri-seal', '.vc-tsuri-hud-pill', '.vc-jig-download-btn',
+          '.vc-coupon-preview-plate'
         ];
         const seen = new Set();
         const radiusViolations = [];
@@ -1268,6 +1464,9 @@ def _run_target_1_mcp_sandbox_fuzz(cdp: _FuzzCdpClient, base_url: str, state_box
         window.__hostState.activeBundle = {json.dumps(proj_16_clean)};
         window.__hostState.pngDataUri = {json.dumps(state_box["png_data_uri"])};
         window.__hostState.svgText = {json.dumps(state_box["svg_16"])};
+        window.__hostState.couponSvgText = {json.dumps(state_box["coupon_svg_16"])};
+        window.__hostState.jigSvgText = {json.dumps(state_box["jig_svg_16"])};
+        window.__hostState.defaultMakerSuite = {json.dumps(state_box["default_maker_suite_16"])};
         window.__hostState.explorerHtml = {json.dumps(state_box["xss_explorer_html"])};
         window.__hostState.failNextInitialize = true;
         document.getElementById('mcp-app-frame').srcdoc = {json.dumps(studio_html)};
@@ -1577,6 +1776,41 @@ def _run_target_1_mcp_sandbox_fuzz(cdp: _FuzzCdpClient, base_url: str, state_box
         session_id=mcp_ctx,
     )
 
+    # Exercise all 4 Maker Suite modules inside strict sandbox="allow-scripts" MCP iframe (including Enter inside #generate-form!)
+    cdp.eval_js(
+        """
+        document.querySelector('[data-preview-tab="25d"]').click();
+        document.querySelector('[data-lt-lens="tsuri_stress"]')?.click();
+        document.querySelector('[data-preview-tab="bom"]').click();
+        document.querySelector('#maker-ergonomics-bom-mount [data-ergonomic-preset="gentle_hands"]')?.click();
+        document.querySelector('#maker-ergonomics-bom-mount [data-time-budget="45"]')?.click();
+        document.querySelector('[data-preview-tab="export"]').click();
+        document.querySelector('#maker-stash-shield-mount [data-vc-action="run-coupon-preview"]')?.click();
+        const hTiles = document.querySelectorAll('#maker-heirloom-export-mount [role="radio"]');
+        if (hTiles[2]) hTiles[2].click();
+        // Open Parameter Rack -> Show all controls -> press Enter inside heirloom dedication input inside <form id="generate-form">
+        if (document.getElementById('studio-controls-drawer').classList.contains('hidden')) {
+          document.getElementById('toggle-controls-btn').click();
+        }
+        if (document.getElementById('maker-heirloom-drawer-card').classList.contains('hidden')) {
+          document.getElementById('toggle-show-all-controls-btn').click();
+        }
+        const drawerDedIn = document.querySelector('#maker-heirloom-drawer-mount input[type="text"]');
+        if (drawerDedIn) {
+          drawerDedIn.value = 'SANDBOX ENTER TEST 2026';
+          drawerDedIn.dispatchEvent(new Event('input', { bubbles: true }));
+          drawerDedIn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return true;
+        """,
+        session_id=mcp_ctx,
+    )
+    cdp.wait_for(
+        "Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate svg'))",
+        session_id=mcp_ctx,
+    )
+
     _assert_layout_and_swiss_invariants(cdp, "Target 1D MCP Post-Fuzz", session_id=mcp_ctx)
     cdp.assert_clean_runtime("Target 1 MCP Sandbox Fuzz", session_id=mcp_ctx)
     print("[PASS] Target 1: MCP App `ui://vibecut/studio.html` Sandboxed `postMessage` JSON-RPC Fuzzing")
@@ -1696,14 +1930,31 @@ def _run_target_2_dom_xss_fuzz(cdp: _FuzzCdpClient, base_url: str, state_box: Di
             elif tab_id == "blueprint":
                 cdp.eval_js("document.getElementById('bench-flip-toggle-btn')?.click();")
             elif tab_id == "export":
-                # Verify malicious javascript: bundle_zip URL was neutralized to '#' / disabled!
+                # Verify malicious javascript: bundle_zip & registration_jig URLs are neutralized!
                 href = cdp.eval_js("return document.getElementById('download-zip-btn')?.getAttribute('href');")
                 assert href == "#", f"Expected javascript: bundle_zip href sanitized to '#', got {href!r}"
+                cdp.eval_js("document.querySelector('#maker-tsuri-jig-mount .vc-jig-download-btn')?.click();")
             cdp.assert_clean_runtime(f"Target 2D Tab {tab_id} XSS")
 
-        # 2E. Malicious compiled <svg> layers loaded into 01 LIGHT TABLE Paper Theater & 04 BENCH Flip-Back Foam Jig
+        # Exercise Tsuri Stress overlay & Heirloom dedication XSS inputs on proj_xss_adversary
+        cdp.eval_js(
+            f"""
+            document.querySelector('[data-preview-tab="25d"]').click();
+            document.querySelector('[data-lt-lens="tsuri_stress"]')?.click();
+            document.querySelector('[data-preview-tab="export"]').click();
+            const dedIn = document.querySelector('#maker-heirloom-export-mount input[type="text"]');
+            if (dedIn) {{
+              dedIn.value = {json.dumps(XSS_PAYLOADS[0])};
+              dedIn.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            }}
+            """
+        )
+        cdp.assert_clean_runtime("Target 2D Maker Suite Tsuri/Heirloom XSS")
+
+        # 2E. Malicious compiled <svg> layers & malicious test_cut_coupon.svg loaded into Paper Theater, Bench & Coupon Preview
         for idx, mal_svg in enumerate(MALICIOUS_SVG_DOCUMENTS):
             state_box["svg_override"]["proj_xss_adversary"] = mal_svg
+            state_box["coupon_svg_override"]["proj_xss_adversary"] = mal_svg
             # Bump project version so SVG cache reloads fresh
             state_box["projects_db"]["proj_xss_adversary"]["version"] = idx + 10
             cdp.eval_js(
@@ -1731,12 +1982,18 @@ def _run_target_2_dom_xss_fuzz(cdp: _FuzzCdpClient, base_url: str, state_box: Di
                 """
                 document.querySelector('[data-preview-tab="blueprint"]').click();
                 document.getElementById('bench-flip-toggle-btn')?.click();
+                document.querySelector('[data-preview-tab="export"]').click();
+                document.querySelector('#maker-stash-shield-mount [data-vc-action="run-coupon-preview"]')?.click();
                 """
             )
-            time.sleep(0.06)
+            time.sleep(0.08)
             dom_leak = cdp.eval_js(
                 """
-                const hosts = [document.getElementById('paper-theater-stack'), document.getElementById('bench-assembly-player')];
+                const hosts = [
+                  document.getElementById('paper-theater-stack'),
+                  document.getElementById('bench-assembly-player'),
+                  document.getElementById('maker-stash-shield-mount'),
+                ];
                 let badNodes = 0;
                 for (const h of hosts) {
                   if (!h) continue;
@@ -1745,11 +2002,12 @@ def _run_target_2_dom_xss_fuzz(cdp: _FuzzCdpClient, base_url: str, state_box: Di
                 return badNodes;
                 """
             )
-            assert dom_leak == 0, f"Malicious SVG #{idx} leaked {dom_leak} dangerous element(s) into Paper Theater / Bench DOM!"
-            cdp.assert_clean_runtime(f"Target 2E Malicious Compiled SVG #{idx}")
+            assert dom_leak == 0, f"Malicious SVG #{idx} leaked {dom_leak} dangerous element(s) into Paper Theater / Bench / Coupon DOM!"
+            cdp.assert_clean_runtime(f"Target 2E Malicious Compiled/Coupon SVG #{idx}")
     finally:
         state_box["xss_trace_mode"] = False
         state_box["svg_override"].pop("proj_xss_adversary", None)
+        state_box["coupon_svg_override"].pop("proj_xss_adversary", None)
 
     print("[PASS] Target 2: DOM XSS & Malicious String Escaping Fuzzing (window.__xss === undefined across all surfaces)")
 
@@ -1843,18 +2101,23 @@ def _run_target_3_strata_and_aspect_stress(cdp: _FuzzCdpClient, base_url: str) -
     assert t3_bench["second"]["mirrored"] and t3_bench["second"]["hasFoamOverlay"], f"L01 FOAM_TAPE missing foam jig: {t3_bench}"
     assert "Step 16 of 16" in t3_bench["last"]["kicker"] and t3_bench["last"]["hasFoamOverlay"], f"16L Bench step 15 failed: {t3_bench}"
 
-    # 05 MAT & CUT: 2x2 Color-Sorted Mat Queue with 16 mats & glitter/shimmer/metallic_foil/vellum/matte recipes
+    # 05 MAT & CUT: 2x2 Color-Sorted Mat Queue with 16 mats + 4-Squad Maker Suite (203.2x203.2 MM Stash diagram, 16 Tsuri rows, Heirloom)
     cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
+    cdp.wait_for("document.querySelectorAll('#maker-tsuri-jig-mount .vc-tsuri-bar-row').length === 16")
     t3_mats = cdp.eval_js(
         """
         const items = Array.from(document.querySelectorAll('#cricut-mat-queue-grid .mat-queue-item'));
         const txt = document.getElementById('cricut-mat-queue-grid')?.textContent || '';
+        const stashDiagramTxt = document.querySelector('#maker-stash-shield-mount [data-testid="stash-trim-diagram"]')?.textContent || '';
         return {
           matCount: items.length,
           hasGlitter: txt.includes('Glitter Cardstock'),
           hasFoil: txt.includes('Foil Poster Board'),
           hasShimmer: txt.includes('pearl side UP'),
           hasVellum: txt.includes('Vellum'),
+          stashHas8x8Dims: stashDiagramTxt.includes('203.2 x 203.2 MM'),
+          tsuriRows: document.querySelectorAll('#maker-tsuri-jig-mount .vc-tsuri-bar-row').length,
+          hasHeirloomBay: Boolean(document.querySelector('#maker-heirloom-export-mount .vc-heirloom-bay')),
         };
         """
     )
@@ -1864,8 +2127,11 @@ def _run_target_3_strata_and_aspect_stress(cdp: _FuzzCdpClient, base_url: str) -
         and t3_mats["hasFoil"]
         and t3_mats["hasShimmer"]
         and t3_mats["hasVellum"]
-    ), f"16-mat Color-Sorted Queue check failed: {t3_mats}"
-    _assert_layout_and_swiss_invariants(cdp, "Target 3A 16L Mat Queue")
+        and t3_mats["stashHas8x8Dims"]
+        and t3_mats["tsuriRows"] == 16
+        and t3_mats["hasHeirloomBay"]
+    ), f"16-mat Color-Sorted Queue & Maker Suite check failed: {t3_mats}"
+    _assert_layout_and_swiss_invariants(cdp, "Target 3A 16L Mat Queue & Maker Suite")
 
     # 3B. Tall narrow (4" x 8.5", 101.6 x 215.9 mm) aspect-ratio preservation without vertical clipping
     _open_project("proj_tall_4x85")
@@ -2092,6 +2358,9 @@ def _run_target_4_viewports_and_keyboard(cdp: _FuzzCdpClient, base_url: str, sta
         window.__hostState.activeBundle = {json.dumps(proj_16_clean)};
         window.__hostState.pngDataUri = {json.dumps(state_box["png_data_uri"])};
         window.__hostState.svgText = {json.dumps(state_box["svg_16"])};
+        window.__hostState.couponSvgText = {json.dumps(state_box["coupon_svg_16"])};
+        window.__hostState.jigSvgText = {json.dumps(state_box["jig_svg_16"])};
+        window.__hostState.defaultMakerSuite = {json.dumps(state_box["default_maker_suite_16"])};
         document.getElementById('mcp-app-frame').srcdoc = {json.dumps(studio_html)};
         return true;
         """
@@ -2157,7 +2426,9 @@ def _run_randomized_soak_sequences(
     pids = ["proj_max16_contour", "proj_tall_4x85", "proj_draft_zero0", "proj_xss_adversary"]
     tabs = ["25d", "3d", "bom", "blueprint", "export"]
     illums = ["daylight", "warm_2700k", "cool_6000k"]
-    lenses = ["normal", "cut_paths", "squint"]
+    lenses = ["normal", "cut_paths", "squint", "tsuri_stress"]
+    ergo_presets = ["standard", "gentle_hands"]
+    time_caps = ["none", "30", "45", "60"]
 
     for seq_idx in range(half_web):
         vw, vh = rng.choice(VIEWPORTS)
@@ -2166,6 +2437,9 @@ def _run_randomized_soak_sequences(
         tab = rng.choice(tabs)
         illum = rng.choice(illums)
         lens = rng.choice(lenses)
+        ergo_p = rng.choice(ergo_presets)
+        tcap = rng.choice(time_caps)
+        motif_idx = rng.randint(0, 5)
         z_pct = rng.choice([0, 18, 44, 64, 88, 100])
         view_mode = rng.choice(["elevation", "theater"])
         xss_note = rng.choice(XSS_PAYLOADS)
@@ -2186,6 +2460,16 @@ def _run_randomized_soak_sequences(
             document.querySelector(`[data-lt-illum="${{ {json.dumps(illum)} }}"]`)?.click();
             document.querySelector(`[data-lt-lens="${{ {json.dumps(lens)} }}"]`)?.click();
             document.querySelector(`[data-lt-view="${{ {json.dumps(view_mode)} }}"]`)?.click();
+            if ({json.dumps(tab)} === 'bom') {{
+              document.querySelector(`#maker-ergonomics-bom-mount [data-ergonomic-preset="${{ {json.dumps(ergo_p)} }}"]`)?.click();
+              document.querySelector(`#maker-ergonomics-bom-mount [data-time-budget="${{ {json.dumps(tcap)} }}"]`)?.click();
+            }} else if ({json.dumps(tab)} === 'export') {{
+              const mTiles = document.querySelectorAll('#maker-heirloom-export-mount [role="radio"]');
+              if (mTiles[{motif_idx}]) mTiles[{motif_idx}].click();
+              if ({1 if seq_idx % 3 == 0 else 0}) {{
+                document.querySelector('#maker-stash-shield-mount [data-vc-action="run-coupon-preview"]')?.click();
+              }}
+            }}
             const zEl = document.getElementById('theater-z-slider') || document.getElementById('draft-z-slider');
             if (zEl) {{
               zEl.value = String({z_pct});
@@ -2238,6 +2522,9 @@ def _run_randomized_soak_sequences(
         window.__hostState.activeBundle = {json.dumps(proj_16_clean)};
         window.__hostState.pngDataUri = {json.dumps(state_box["png_data_uri"])};
         window.__hostState.svgText = {json.dumps(state_box["svg_16"])};
+        window.__hostState.couponSvgText = {json.dumps(state_box["coupon_svg_16"])};
+        window.__hostState.jigSvgText = {json.dumps(state_box["jig_svg_16"])};
+        window.__hostState.defaultMakerSuite = {json.dumps(state_box["default_maker_suite_16"])};
         window.__hostState.explorerHtml = {json.dumps(state_box["xss_explorer_html"])};
         document.getElementById('mcp-app-frame').srcdoc = {json.dumps(studio_html)};
         return true;
@@ -2322,6 +2609,13 @@ def _run_randomized_soak_sequences(
                 edIn.value = 'Switch frame to scalloped';
                 document.getElementById('apply-edit-btn')?.click();
               }}
+              const hDedIn = document.querySelector('#maker-heirloom-drawer-mount input[type="text"]');
+              if (hDedIn) {{
+                hDedIn.value = 'SOAK DEDICATION 2026';
+                hDedIn.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                hDedIn.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', bubbles: true, cancelable: true }}));
+              }}
+              document.querySelector('#maker-ergonomics-drawer-mount [data-ergonomic-preset="gentle_hands"]')?.click();
               document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', bubbles: true, cancelable: true }}));
             }}
             document.getElementById('lt-units-toggle-btn')?.click();

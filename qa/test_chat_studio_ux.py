@@ -80,11 +80,16 @@ def test_static_and_node_ui_contracts(client: TestClient) -> None:
         'id="chat-form"',
         'id="chat-input"',
         'id="studio-controls-drawer"',
-        'id="preview-3d-iframe"',
-        'styles.css?v=20261225b',
-        'workbench_instruments.css?v=20261225b',
-        'workbench_instruments.js?v=20261225b',
-        'app.js?v=20261225b',
+        'id="preview-3d-iframe" sandbox="allow-scripts"',
+        'styles.css?v=20261226a',
+        'workbench_instruments.css?v=20261226a',
+        'maker_yearnings.css?v=20261226a',
+        'squad_stash_coupon.js?v=20261226a',
+        'squad_heirloom_inlay.js?v=20261226a',
+        'squad_ergonomics_time.js?v=20261226a',
+        'squad_tsuri_jig.js?v=20261226a',
+        'workbench_instruments.js?v=20261226a',
+        'app.js?v=20261226a',
         'id="chat-queue-tray"',
         'id="chat-send-now-btn"',
         'id="tool-trace-log"',
@@ -223,7 +228,7 @@ ideaCardinal.dataset = {
 };
 const chatTurnCalls = [];
 
-const controlCards = ["size","mode","style_profile","frame_shape","filigree_style","layer_count","palette","custom_text","font_style","lettering_mode","enable_pen_accents","allow_multipiece_applique","adaptation_fidelity"].map((k) => {
+const controlCards = ["size","mode","style_profile","frame_shape","filigree_style","layer_count","palette","custom_text","font_style","lettering_mode","enable_pen_accents","allow_multipiece_applique","adaptation_fidelity","ergonomics","heirloom"].map((k) => {
   const c = makeEl("ctrl-" + k, "section");
   c.dataset = { controlKey: k };
   c.classList.add("hidden");
@@ -1044,6 +1049,72 @@ def test_spatial_region_highlight_and_nano_banana_callouts(client: TestClient) -
     assert saved_ann_json["target_artifact"] == "source_img"
 
 
+def test_seven_maker_capabilities_end_to_end(client: TestClient) -> None:
+    """Verify all 7 Maker Suite capabilities compile together, bundle into ZIP, and pass 10/10 CriCanvas.wasm + VirtualCricutVM."""
+    turn = client.post(
+        "/api/chat/turn",
+        json={
+            "message": (
+                '5x7 arched winter fireplace shadow box with gentle hands arthritis mode, '
+                '45 minute time budget, keepsake pocket, dedication "FOR MOM 2026", and sleeping cat inlay'
+            ),
+            "draft_spec": {},
+        },
+    )
+    assert turn.status_code == 200, turn.text
+    tb = turn.json()
+    ds = tb["draft_spec"]
+    assert ds["ergonomic_preset"] == "gentle_hands"
+    assert ds["time_budget_min"] == 45
+    assert ds["max_layers"] <= 8
+    assert ds["heirloom_keepsake_pocket"] is True
+    assert ds["heirloom_dedication"] == "FOR MOM 2026"
+    assert ds["personal_inlay_motif"] == "sleeping_cat"
+    assert "ergonomics" in tb["revealed_controls"] and "heirloom" in tb["revealed_controls"]
+
+    r_prev = client.post("/api/maker-suite/preview", json={"spec": ds, "include_svgs": True})
+    assert r_prev.status_code == 200, r_prev.text
+    ms_prev = r_prev.json()["maker_suite"]
+    assert "<svg" in ms_prev["test_coupon"]["svg_text"]
+    assert "<svg" in ms_prev["registration_jig"]["svg_text"]
+    assert ms_prev["trim_guide"]["guillotine_trim_mm"] == 6.35
+
+    _, built = _post_stage_sse(
+        client,
+        "/api/projects/stage/stream",
+        {"stage": "build", "spec": {**ds, "converter_id": "v8_peel_hardened"}},
+        "maker_suite_full_build",
+    )
+    proj = built["project"]
+    pid = proj["project_id"]
+    assert proj["qa_overall"] == "PASS" and proj["wasm_pass"] is True and proj["ready_to_cut"] is True
+    assert proj["pen_layers"] >= 1, f"Expected L00 heirloom dedication Joy Pen layer, got pen_layers={proj['pen_layers']}"
+    files = proj["files"]
+    for fkey in ("test_cut_coupon", "registration_jig", "tsuri_heatmap"):
+        assert fkey in files, f"Missing {fkey} in built project files: {files}"
+        rf = client.get(files[fkey])
+        assert rf.status_code == 200, f"GET {files[fkey]} returned {rf.status_code}"
+
+    r_svg = client.get(files["cricut_svg"])
+    assert r_svg.status_code == 200
+    assert 'data-heirloom-colophon="1"' in r_svg.text
+    assert 'data-heirloom-keepsake-slots="4"' in r_svg.text
+
+    r_zip = client.get(files["bundle_zip"])
+    assert r_zip.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r_zip.content), "r") as zf:
+        znames = set(zf.namelist())
+        assert {"cricut_joy_xtra.svg", "test_cut_coupon.svg", "registration_jig.svg"}.issubset(znames), znames
+        z_svg = zf.read("cricut_joy_xtra.svg").decode("utf-8")
+        assert 'data-heirloom-colophon="1"' in z_svg and 'data-heirloom-keepsake-slots="4"' in z_svg
+
+    r_ready = client.get(f"/api/projects/{pid}/readiness")
+    assert r_ready.status_code == 200
+    rep = r_ready.json()
+    assert rep["ready_to_cut"] is True
+    assert rep["virtual_cricut_vm"]["passed"] is True, rep["virtual_cricut_vm"]
+
+
 def main() -> int:
     t0 = time.perf_counter()
     orig_projects_dir = server_app.PROJECTS_DIR
@@ -1054,6 +1125,7 @@ def main() -> int:
         ("Chat Image Upload + Legacy /generate & /resume Compatibility", test_chat_upload_and_legacy_endpoints),
         ("Progressive Control Disclosure, Dirty Sync & Severe Blocker 409 Guard", test_progressive_disclosure_and_blocker_guard),
         ("Spatial Region Highlight & Native Nano Banana Dual-Image Callouts", test_spatial_region_highlight_and_nano_banana_callouts),
+        ("All 7 Maker Suite Capabilities Compiled & Certified End-to-End", test_seven_maker_capabilities_end_to_end),
     ]
 
     with tempfile.TemporaryDirectory(prefix="cardstock_chat_ux_") as td:

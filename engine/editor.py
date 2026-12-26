@@ -27,6 +27,7 @@ from contracts import (
     prompt_requests_pen_accents,
     validate_and_normalize_spec,
 )
+from engine.maker_suite import apply_maker_spec_constraints, parse_maker_suite_nl_patch
 from engine.orchestrator import orchestrate_project_ctx, upgrade_cubic_baseline_ctx
 from engine.progress import ProgressCallback, ProgressReporter
 from engine.store import (
@@ -82,6 +83,15 @@ def _plan_edit_against_spec(
     """Parse an edit prompt, apply it to old_spec, and route creative NL edits or raise ValueError on no-ops."""
     muts = prompt_brief.parse_edit(clean_edit)
     plan = prompt_brief.apply_edit_to_spec(old_spec, muts, valid_converter_ids=_valid_converter_ids())
+    maker_patch, maker_changes = parse_maker_suite_nl_patch(clean_edit)
+    if maker_patch:
+        patched_dict = plan["spec"].to_dict()
+        patched_dict.update(maker_patch)
+        patched_sp, _ = apply_maker_spec_constraints(CraftSpec.from_dict(patched_dict))
+        plan["spec"] = patched_sp
+        plan["changes"] = list(plan["changes"]) + maker_changes
+        if "personal_inlay_motif" in maker_patch or "ergonomic_preset" in maker_patch or "time_budget_min" in maker_patch:
+            plan["needs_redecompose"] = True
     if not plan["changes"]:
         if _is_creative_nl_edit(clean_edit) or prompt_requests_pen_accents(clean_edit):
             new_sp = replace(
@@ -398,7 +408,7 @@ def reconvert_project(
     if wasm_audit_fn is None or not callable(wasm_audit_fn):
         raise ValueError("wasm_audit_fn is required for Joy Xtra certification.")
 
-    norm_spec = validate_and_normalize_spec(new_spec)
+    norm_spec, _ = apply_maker_spec_constraints(validate_and_normalize_spec(new_spec))
     if norm_spec.converter_id not in _valid_converter_ids():
         raise ValueError(f"Unknown converter_id: {norm_spec.converter_id!r}")
 
@@ -592,7 +602,7 @@ def resume_project(
         if clean_notes:
             merged_spec = replace(merged_spec, adaptation_notes=clean_notes)
 
-        new_spec = validate_and_normalize_spec(merged_spec)
+        new_spec, _ = apply_maker_spec_constraints(validate_and_normalize_spec(merged_spec))
         if new_spec.converter_id not in _valid_converter_ids():
             raise ValueError(f"Unknown converter_id: {new_spec.converter_id!r}")
 

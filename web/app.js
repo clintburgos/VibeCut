@@ -282,6 +282,11 @@
       zone_foam_mm: 0.80,
       font_style: "auto",
       lettering_mode: "stencil_cutout",
+      ergonomic_preset: "standard",
+      time_budget_min: null,
+      heirloom_dedication: null,
+      heirloom_keepsake_pocket: false,
+      personal_inlay_motif: "none",
       swarm_personas: 3,
       medium_autonomy: true,
       max_orchestration_rounds: 3,
@@ -392,6 +397,22 @@
       checkpoint: "adapted",
       specFields: ["adaptation_latitude", "converter_id"],
       keywords: ["faithful", "balanced", "bold", "fidelity", "converter"],
+    },
+    ergonomics: {
+      key: "ergonomics",
+      label: "Gentle-Hands & Time Budget",
+      widget: "panel",
+      checkpoint: "adapted",
+      specFields: ["ergonomic_preset", "time_budget_min"],
+      keywords: ["gentle_hands", "arthritis", "low dexterity", "time budget", "30 min", "45 min", "60 min"],
+    },
+    heirloom: {
+      key: "heirloom",
+      label: "Heirloom L00 & Story Inlay",
+      widget: "panel",
+      checkpoint: "adapted",
+      specFields: ["personal_inlay_motif", "heirloom_dedication", "heirloom_keepsake_pocket"],
+      keywords: ["heirloom", "dedication", "colophon", "keepsake pocket", "inlay", "dog", "cat", "cardinal", "moon", "pine"],
     },
   };
 
@@ -1079,6 +1100,7 @@
     if (clean === "/api/swatches") return mcpCallServerTool("vibecut_app_get_state", { action: "swatches" });
     if (clean === "/api/chat/turn") return mcpCallServerTool("vibecut_app_studio_action", { action: "chat_turn", payload: bodyObj });
     if (clean === "/api/optimize-prompt") return mcpCallServerTool("vibecut_app_studio_action", { action: "optimize_prompt", payload: bodyObj });
+    if (clean === "/api/maker-suite/preview") return mcpCallServerTool("vibecut_app_studio_action", { action: "maker_suite_preview", payload: bodyObj });
     if (clean === "/api/cricut/status") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "status" });
     if (clean === "/api/cricut/cut-state") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "cut_state" });
     if (clean === "/api/cricut/launch-bridge") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "launch_bridge", confirmed_by_user: true, ...bodyObj });
@@ -1129,6 +1151,8 @@
     }
     const mRead = clean.match(/^\/api\/projects\/([^/]+)\/readiness$/);
     if (mRead) return mcpCallServerTool("vibecut_app_get_state", { action: "readiness", project_id: decodeURIComponent(mRead[1]) });
+    const mMaker = clean.match(/^\/api\/projects\/([^/]+)\/maker-suite$/);
+    if (mMaker) return mcpCallServerTool("vibecut_app_get_state", { action: "maker_suite", project_id: decodeURIComponent(mMaker[1]) });
     const mSend = clean.match(/^\/api\/projects\/([^/]+)\/cricut\/send$/);
     if (mSend) return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "send_to_design_space", project_id: decodeURIComponent(mSend[1]), confirmed_by_user: true, ...bodyObj });
     const mExp = clean.match(/^\/api\/projects\/([^/]+)\/export-local$/);
@@ -1310,7 +1334,13 @@
         } else {
           rank = Math.max(rank, 1);
         }
-      } else if (key === "size" || key === "enable_pen_accents" || key === "allow_multipiece_applique") {
+      } else if (
+        key === "size" ||
+        key === "enable_pen_accents" ||
+        key === "allow_multipiece_applique" ||
+        key === "ergonomics" ||
+        (key === "heirloom" && (cur.personal_inlay_motif || "none") !== (base.personal_inlay_motif || "none"))
+      ) {
         rank = Math.max(rank, 1);
       } else if (key === "layer_count") {
         const oldL = Number(base.max_layers || 10);
@@ -1394,6 +1424,19 @@
     if ((cur.adaptation_latitude || "balanced") !== (base.adaptation_latitude || "balanced") || (cur.converter_id || "") !== (base.converter_id || "")) {
       nextDirty.add("adaptation_fidelity");
     }
+    if (
+      (cur.ergonomic_preset || "standard") !== (base.ergonomic_preset || "standard") ||
+      (cur.time_budget_min || null) !== (base.time_budget_min || null)
+    ) {
+      nextDirty.add("ergonomics");
+    }
+    if (
+      (cur.personal_inlay_motif || "none") !== (base.personal_inlay_motif || "none") ||
+      (cur.heirloom_dedication || null) !== (base.heirloom_dedication || null) ||
+      Boolean(cur.heirloom_keepsake_pocket) !== Boolean(base.heirloom_keepsake_pocket)
+    ) {
+      nextDirty.add("heirloom");
+    }
 
     state.dirtyControls = nextDirty;
     syncSidebarApplyBar();
@@ -1468,7 +1511,7 @@
     }
     if (els.sidebarControlsSubtitle) {
       els.sidebarControlsSubtitle.textContent = state.showAllControls
-        ? "All 13 VibeCut parameters unlocked."
+        ? "All 15 VibeCut parameters unlocked."
         : count > 0
           ? `${count} active parameter${count === 1 ? "" : "s"} revealed.`
           : "Emergent 1:1 die-cut tolerances.";
@@ -1603,6 +1646,11 @@
         zone_foam_mm: Number(sp.zone_foam_mm || 0.8),
         font_style: sp.font_style || "auto",
         lettering_mode: sp.allow_multipiece_applique ? (sp.lettering_mode || "stencil_cutout") : "stencil_cutout",
+        ergonomic_preset: sp.ergonomic_preset || "standard",
+        time_budget_min: sp.time_budget_min != null ? Number(sp.time_budget_min) : null,
+        heirloom_dedication: sp.heirloom_dedication || null,
+        heirloom_keepsake_pocket: Boolean(sp.heirloom_keepsake_pocket),
+        personal_inlay_motif: sp.personal_inlay_motif || "none",
         converter_id: sp.converter_id,
         mode: sp.mode,
         adaptation_latitude: sp.adaptation_latitude,
@@ -5399,6 +5447,11 @@
         zone_foam_mm: Number(sp.zone_foam_mm || 0.8),
         font_style: sp.font_style || "auto",
         lettering_mode: sp.allow_multipiece_applique ? (sp.lettering_mode || "stencil_cutout") : "stencil_cutout",
+        ergonomic_preset: sp.ergonomic_preset || "standard",
+        time_budget_min: sp.time_budget_min != null ? Number(sp.time_budget_min) : null,
+        heirloom_dedication: sp.heirloom_dedication || null,
+        heirloom_keepsake_pocket: Boolean(sp.heirloom_keepsake_pocket),
+        personal_inlay_motif: sp.personal_inlay_motif || "none",
         converter_id: sp.converter_id,
         mode: sp.mode,
         adaptation_latitude: sp.adaptation_latitude,
@@ -6325,7 +6378,43 @@
       getFocusedArtifactKey: () => state.focusedArtifactKey,
       getActiveTab: () => state.activePreviewTab,
       isCompareSplit: () => Boolean(state.compareSplitMode),
+      hasDirtyControls: () => state.dirtyControls.size > 0,
+      applyPendingSpecChanges: () => handleSidebarApplyChanges(),
+      apiFetch: (url, opts) => apiFetch(url, opts),
       fetchArtifactText: (url, ver) => fetchArtifactText(url, ver),
+      downloadSvgArtifact: async (url, fallbackFilename, rawSvgText) => {
+        if (rawSvgText && typeof Blob !== "undefined" && typeof URL !== "undefined") {
+          const blob = new Blob([rawSvgText], { type: "image/svg+xml;charset=utf-8" });
+          const blobUrl = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = blobUrl;
+          a.download = fallbackFilename || "vibecut_artifact.svg";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+          return;
+        }
+        const safeUrl = sanitizeSafeUrl(url);
+        if (!safeUrl) return;
+        if (IS_MCP_APP_HOST) {
+          await triggerMcpDownload(safeUrl, fallbackFilename || "vibecut_artifact.svg");
+          return;
+        }
+        const dlHref = withDownloadParam(safeUrl);
+        if (!dlHref || dlHref === "#") return;
+        const a = document.createElement("a");
+        a.href = dlHref;
+        a.download = fallbackFilename || "vibecut_artifact.svg";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      },
+      quickRecolorMulti: (overridesMap) => {
+        if (!overridesMap || typeof overridesMap !== "object") return;
+        state.pendingLayerSwaps = { ...overridesMap };
+        applyPendingLayerSwaps(false);
+      },
       switchTab: (tabId) => switchPreviewTab(tabId),
       toast: (msg, kind) => showToast(msg, kind),
       openLightTablePreview: () => {

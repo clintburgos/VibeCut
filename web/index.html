@@ -18,8 +18,9 @@
       } catch (_e) {}
     })();
   </script>
-  <link rel="stylesheet" href="styles.css?v=20261225b" />
-  <link rel="stylesheet" href="workbench_instruments.css?v=20261225b" />
+  <link rel="stylesheet" href="styles.css?v=20261226a" />
+  <link rel="stylesheet" href="workbench_instruments.css?v=20261226a" />
+  <link rel="stylesheet" href="maker_yearnings.css?v=20261226a" />
 </head>
 <body>
   <div class="atelier-shell">
@@ -274,6 +275,14 @@
                   </select>
                 </div>
               </div>
+            </section>
+
+            <section class="drawer-card emergent-control-card hidden" id="maker-ergonomics-drawer-card" data-control-key="ergonomics">
+              <div id="maker-ergonomics-drawer-mount"></div>
+            </section>
+
+            <section class="drawer-card emergent-control-card hidden" id="maker-heirloom-drawer-card" data-control-key="heirloom">
+              <div id="maker-heirloom-drawer-mount"></div>
             </section>
 
             <!-- Power-User Controls (shown only when "Show all controls" is toggled on) -->
@@ -768,6 +777,9 @@
                     <button type="button" class="lt-pill-btn" data-lt-lens="squint" aria-pressed="false" title="Perceptual luminance Squint Test for adjacent-layer contrast">
                       Squint L*
                     </button>
+                    <button type="button" class="lt-pill-btn" data-lt-lens="tsuri_stress" aria-pressed="false" title="Anti-scam Tsuri bridge caliper &amp; 1-piece structural proof">
+                      Tsuri Stress
+                    </button>
                   </div>
                 </div>
 
@@ -803,6 +815,7 @@
                     <div id="stage-single-wrap" class="stage-media-frame">
                       <img id="preview-25d-img" alt="Cardstock visual stage mockup" />
                       <div id="region-annotator-layer" class="region-annotator-layer hidden" aria-label="Mockup Region Highlighter"></div>
+                      <div id="tsuri-heatmap-overlay" class="tsuri-heatmap-overlay hidden" aria-label="Tsuri Structural Bridge Stress Caliper Overlay"></div>
                     </div>
 
                     <!-- Spatial Region Comment Popover -->
@@ -922,6 +935,7 @@
 
               <section id="z-rebate-gauge-card" class="workbench-card hidden"></section>
               <section id="squint-contrast-strip" class="workbench-card hidden"></section>
+              <div id="maker-ergonomics-bom-mount"></div>
 
               <section class="workbench-card">
                 <div class="workbench-card-header">
@@ -1006,6 +1020,8 @@
                 <div id="cricut-mat-queue-grid" class="mat-queue-grid"></div>
               </section>
 
+              <div id="maker-stash-shield-mount"></div>
+
               <section class="workbench-card">
                 <div class="workbench-card-header">
                   <div>
@@ -1033,6 +1049,9 @@
                   </ol>
                 </details>
               </section>
+
+              <div id="maker-tsuri-jig-mount"></div>
+              <div id="maker-heirloom-export-mount"></div>
 
               <section id="cricut-export-card" class="workbench-card">
                 <div class="workbench-card-header">
@@ -1124,7 +1143,11 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="workbench_instruments.js?v=20261225b"></script>
-  <script src="app.js?v=20261225b"></script>
+  <script src="squad_stash_coupon.js?v=20261226a"></script>
+  <script src="squad_heirloom_inlay.js?v=20261226a"></script>
+  <script src="squad_ergonomics_time.js?v=20261226a"></script>
+  <script src="squad_tsuri_jig.js?v=20261226a"></script>
+  <script src="workbench_instruments.js?v=20261226a"></script>
+  <script src="app.js?v=20261226a"></script>
 </body>
 </html>

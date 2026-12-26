@@ -1,0 +1,127 @@
+/* VibeCut — Seven Maker Yearnings Integration Stylesheet (Swiss Die-Cut Industrialism)
+ * Single responsibility: Styles the Light-Table Tsuri Stress caliper lens overlay, inline 20x20 mm
+ * test-coupon preview plate, and zero-double-border drawer mounts across Light & Dark themes.
+ */
+
+.tsuri-heatmap-overlay {
+  position: absolute;
+  pointer-events: none;
+  z-index: 18;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.tsuri-heatmap-overlay.hidden {
+  display: none !important;
+}
+
+.tsuri-heatmap-overlay .vc-tsuri-hud-pill {
+  left: 6px;
+  right: 6px;
+  justify-content: center;
+  font-size: 9px;
+  letter-spacing: 0.03em;
+  padding: 2px 6px;
+  white-space: nowrap;
+  max-width: calc(100% - 12px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.joy-xtra-mat-bezel[data-xray-lens="tsuri_stress"] #preview-25d-img {
+  filter: contrast(1.06) saturate(0.82);
+}
+
+/* Avoid double card borders when Squad Gamma / Squad Beta panels mount inside .drawer-card */
+#maker-ergonomics-drawer-card .vc-ergo-card,
+#maker-heirloom-drawer-card .vc-heirloom-bay {
+  border: none !important;
+  padding: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+#maker-stash-shield-mount,
+#maker-tsuri-jig-mount,
+#maker-heirloom-export-mount,
+#maker-ergonomics-bom-mount {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+#maker-stash-shield-mount:empty,
+#maker-tsuri-jig-mount:empty,
+#maker-heirloom-export-mount:empty,
+#maker-ergonomics-bom-mount:empty {
+  display: none;
+}
+
+.vc-coupon-preview-plate {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 2px;
+  background: var(--paper-bg-deep, #ede6d8);
+  border: 1px dashed var(--paper-border-strong, #9c917b);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.vc-coupon-preview-plate.hidden {
+  display: none !important;
+}
+
+.vc-coupon-preview-svg-box {
+  width: 84px;
+  height: 84px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  border-radius: 2px;
+  background: var(--mat-surface, #123528);
+  border: 1px solid var(--paper-border-strong, #9c917b);
+}
+
+.vc-coupon-preview-svg-box svg {
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+}
+
+.vc-coupon-preview-meta {
+  flex: 1 1 180px;
+  min-width: 0;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--ink-primary, #171614);
+}
+
+.vc-coupon-preview-meta strong {
+  display: block;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  margin-bottom: 2px;
+}
+
+.vc-maker-inline-apply-bar {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 2px;
+  background: var(--vc-signal-soft, rgba(255, 77, 28, 0.1));
+  border: 1px solid var(--vc-signal, #ff4d1c);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  font-weight: 700;
+}

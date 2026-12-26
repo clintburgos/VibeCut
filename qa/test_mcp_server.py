@@ -348,6 +348,54 @@ def test_stdio_mcp_roundtrip_and_guards() -> None:
             art_co = rpc("tools/call", {"name": "vibecut_app_read_artifact", "arguments": {"project_id": pid, "filename": "region_callout.png", "mode": "data_uri"}})
             assert art_co["structuredContent"]["data_uri"].startswith("data:image/")
 
+            # Maker Suite stdio MCP roundtrip + path-confinement & malformed-input hardening
+            ms_prev = rpc("tools/call", {
+                "name": "vibecut_app_studio_action",
+                "arguments": {
+                    "action": "maker_suite_preview",
+                    "payload": {
+                        "spec": {
+                            "prompt": "5x7 winter hearth",
+                            "ergonomic_preset": "gentle_hands",
+                            "time_budget_min": 45,
+                            "heirloom_dedication": "FOR MAYA 2026",
+                            "heirloom_keepsake_pocket": True,
+                            "personal_inlay_motif": "sleeping_cat",
+                        },
+                        "include_svgs": True,
+                    },
+                },
+            })
+            assert not ms_prev.get("isError"), ms_prev
+            ms_sc = ms_prev["structuredContent"]["maker_suite"]
+            assert "<svg" in ms_sc["test_coupon"]["svg_text"] and "<svg" in ms_sc["registration_jig"]["svg_text"]
+
+            ms_bad = rpc("tools/call", {
+                "name": "vibecut_app_studio_action",
+                "arguments": {"action": "maker_suite_preview", "payload": {"swatches": "not-a-list"}},
+            })
+            assert ms_bad.get("isError") is True
+
+            ms_state = rpc("tools/call", {
+                "name": "vibecut_app_get_state",
+                "arguments": {"action": "maker_suite", "project_id": pid},
+            })
+            assert not ms_state.get("isError"), ms_state
+            assert isinstance(ms_state["structuredContent"]["maker_suite"]["tsuri_heatmap"], dict)
+
+            for mf_name, mf_mode in (("test_cut_coupon.svg", "text"), ("registration_jig.svg", "text"), ("tsuri_heatmap.json", "json")):
+                mf_res = rpc("tools/call", {
+                    "name": "vibecut_app_read_artifact",
+                    "arguments": {"project_id": pid, "filename": mf_name, "mode": mf_mode},
+                })
+                assert not mf_res.get("isError"), (mf_name, mf_res)
+
+            trav_res = rpc("tools/call", {
+                "name": "vibecut_app_get_state",
+                "arguments": {"action": "maker_suite", "project_id": "../escape"},
+            })
+            assert trav_res.get("isError") is True
+
             # 5. vibecut_recolor_or_resume
             rec_res = rpc("tools/call", {
                 "name": "vibecut_recolor_or_resume",
