@@ -98,13 +98,22 @@ def test_static_and_node_ui_contracts(client: TestClient) -> None:
         'data-preview-tab="blueprint"',
         'data-preview-tab="export"',
         'id="lt-view-mode-cluster"',
+        'id="t0-paper-diorama"',
+        'id="t0-diorama-light-toggle"',
+        'id="chat-thread-toggle-btn"',
+        'id="lt-warm-toggle-btn"',
+        'id="lt-inspect-menu-btn"',
+        'id="lt-inspect-menu"',
+        'id="assemble-depth-disclosure"',
+        'id="assemble-jig-disclosure"',
+        'id="cut-stash-disclosure"',
         'id="maker-ergonomics-drawer-mount"',
         'id="maker-heirloom-drawer-mount"',
         "Turn an idea into layered cuttable paper.",
-        "Christmas Eve Fireplace Card",
-        "Nutcracker &amp; Poinsettia Tree",
-        "Winter Cardinal &amp; Holly Wreath",
-        "Snowy Cabin Under Aurora",
+        "Christmas Eve Fireplace",
+        "Nutcracker &amp; Pine Tree",
+        "Winter Cardinal Wreath",
+        "Snowy Cabin Aurora",
     ):
         assert needle in html, f"Home HTML missing expected element/copy: {needle!r}"
 
@@ -135,6 +144,20 @@ def test_static_and_node_ui_contracts(client: TestClient) -> None:
     assert lp_m is not None
     lp_body = lp_m.group(0)
     assert "state.selectedSampleId = null" in lp_body and "renderSamplesGrid()" in lp_body and "clearUploadedFile(false)" in lp_body
+
+    # Verify zero duplicate <img> thumbnails in appendStageMockupCard() & renderArtifactFlipStrip()
+    mockup_fn_m = re.search(r"function appendStageMockupCard\([\s\S]*?\n  \}\n", app_txt)
+    assert mockup_fn_m is not None, "Missing appendStageMockupCard in web/app.js"
+    mockup_fn = mockup_fn_m.group(0)
+    for forbidden in ('createElement("img")', "createElement('img')", "<img", "mockup-media-single", "mockup-media-pair"):
+        assert forbidden not in mockup_fn, f"Duplicate media markup {forbidden!r} found in appendStageMockupCard()"
+    assert "chat-stage-receipt" in mockup_fn
+
+    flip_fn_m = re.search(r"function renderArtifactFlipStrip\([\s\S]*?\n  \}\n", app_txt)
+    assert flip_fn_m is not None, "Missing renderArtifactFlipStrip in web/app.js"
+    flip_fn = flip_fn_m.group(0)
+    for forbidden in ('createElement("img")', "createElement('img')", "<img"):
+        assert forbidden not in flip_fn, f"Duplicate thumbnail {forbidden!r} found in renderArtifactFlipStrip()"
 
     assert client.get("/styles.css").status_code == 200
     assert client.get("/app.js").status_code == 200
@@ -364,14 +387,30 @@ vm.runInNewContext(code, sandbox);
     }
     return null;
   };
+  const findByTag = (node, tagUpper) => {
+    if (!node) return null;
+    if (node.tagName === tagUpper) return node;
+    for (const ch of node.children || []) {
+      const hit = findByTag(ch, tagUpper);
+      if (hit) return hit;
+    }
+    return null;
+  };
   assert.ok(
     findByText(dom["preview-panel-export"], "Virtual Cricut: PASS · 98/100") ||
     findByText(dom["export-vm-trust-text"], "Virtual Cricut: PASS · 98/100"),
     "Export preflight missing Virtual Cricut VM trust pill"
   );
   assert.ok(findByText(dom["chat-messages"], "Virtual Cricut: PASS · 98/100"), "Build chat card missing Virtual Cricut VM trust pill");
+  assert.strictEqual(findByTag(dom["chat-messages"], "IMG"), null, "appendStageMockupCard must not render duplicate <img> thumbnails");
+  assert.strictEqual(findByTag(dom["artifact-flip-strip"], "IMG"), null, "renderArtifactFlipStrip must not render <img> thumbnails");
   assert.ok(!dom["stage-pane"].classList.contains("hidden"), "Stage pane must become visible when a project is loaded");
   assert.ok(!dom["atelier-main"].classList.contains("atelier-main--no-stage"), "no-stage class must clear once project is active");
+  assert.strictEqual(dom["chat-thread-toggle-btn"].getAttribute("aria-expanded"), "false", "Thread must start collapsed when stage is active");
+  dom["chat-thread-toggle-btn"].dispatch("click");
+  assert.strictEqual(dom["chat-thread-toggle-btn"].getAttribute("aria-expanded"), "true", "Thread toggle button must expand thread");
+  dom["chat-thread-toggle-btn"].dispatch("click");
+  assert.strictEqual(dom["chat-thread-toggle-btn"].getAttribute("aria-expanded"), "false", "Thread toggle button must collapse thread");
 
   dom["edit-prompt-input"].value = "stale";
   dom["saved-projects-list"].children[1].dispatch("click");

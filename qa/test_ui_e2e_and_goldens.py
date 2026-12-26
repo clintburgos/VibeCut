@@ -839,13 +839,29 @@ def run_suite(update_goldens: bool = False) -> int:
                 const main = document.getElementById('atelier-main');
                 const sb = document.getElementById('studio-controls-drawer');
                 const st = document.getElementById('stage-pane');
+                const chatPane = document.getElementById('chat-pane');
+                const topbar = document.querySelector('.topbar');
+                const diorama = document.getElementById('t0-paper-diorama');
+                const lightBtn = document.getElementById('t0-diorama-light-toggle');
                 const imgs = document.querySelectorAll('#chat-pane img').length;
+                const cards = Array.from(document.querySelectorAll('.idea-card'));
+                const unboxedCards = cards.length === 4 && cards.every(c => {
+                  const cs = getComputedStyle(c);
+                  return parseFloat(cs.borderTopWidth) === 0 && parseFloat(cs.borderLeftWidth) === 0 && parseFloat(cs.borderRightWidth) === 0;
+                });
+                const topbarBottom = topbar ? topbar.getBoundingClientRect().bottom : 0;
+                const dioramaRect = diorama ? diorama.getBoundingClientRect() : null;
                 return {
                   minimal: main.classList.contains('atelier-main--minimal'),
                   noStage: main.classList.contains('atelier-main--no-stage'),
                   noSidebar: main.classList.contains('atelier-main--no-sidebar'),
                   sbHidden: sb.classList.contains('hidden'),
                   stHidden: st.classList.contains('hidden'),
+                  hasDiorama: Boolean(diorama && dioramaRect && dioramaRect.height >= 200),
+                  dioramaNotClipped: Boolean(dioramaRect && dioramaRect.top >= topbarBottom - 0.5),
+                  chatScrollTop: chatPane ? chatPane.scrollTop : -1,
+                  hasLightToggle: Boolean(lightBtn && lightBtn.getAttribute('aria-pressed') === 'false'),
+                  unboxedCards,
                   imgs,
                   previewSvgs: document.querySelectorAll('.idea-card .idea-preview-svg').length,
                   ideaDots: document.querySelectorAll('.idea-card .idea-dots').length,
@@ -856,10 +872,36 @@ def run_suite(update_goldens: bool = False) -> int:
                 };
             """)
             assert j1["minimal"] and j1["noStage"] and j1["noSidebar"] and j1["sbHidden"] and j1["stHidden"], f"Journey 1 calm t=0 entry failed: {j1}"
-            assert j1["previewSvgs"] == 4 and j1["ideaDots"] == 4 and j1["brandWordmark"] == "VibeCut" and j1["noBootClutter"], f"Journey 1 starter cards / VibeCut brand check failed: {j1}"
+            assert j1["hasDiorama"] and j1["dioramaNotClipped"] and j1["chatScrollTop"] == 0 and j1["hasLightToggle"], f"Journey 1 diorama geometry/toggle failed: {j1}"
+            assert j1["unboxedCards"] and j1["previewSvgs"] == 4 and j1["ideaDots"] == 4 and j1["brandWordmark"] == "VibeCut" and j1["noBootClutter"], f"Journey 1 starter cards / VibeCut brand check failed: {j1}"
             assert j1["imgs"] == 0, f"Journey 1 eager thumbnail spam detected: {j1['imgs']} images"
             assert not j1["overflow"], f"Journey 1 horizontal overflow at 1440x900: {j1}"
             assert j1["theme"] == "dark"
+
+            # Verify #t0-diorama-light-toggle and hover palette preview on .idea-card (and reset to clean default)
+            j1_interact = cdp.eval_js("""
+                const diorama = document.getElementById('t0-paper-diorama');
+                const lightBtn = document.getElementById('t0-diorama-light-toggle');
+                lightBtn.click();
+                const warmState = diorama.dataset.dioramaLight;
+                const warmPressed = lightBtn.getAttribute('aria-pressed');
+                lightBtn.click();
+                const dayState = diorama.dataset.dioramaLight;
+                const dayPressed = lightBtn.getAttribute('aria-pressed');
+
+                const pineCard = document.querySelector('.idea-card[data-idea-scene="pine"]');
+                pineCard.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+                const hoverScene = diorama.dataset.scene;
+                const hoverColor = diorama.style.getPropertyValue('--diorama-c1');
+                pineCard.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true, relatedTarget: document.body }));
+                const resetScene = diorama.dataset.scene;
+                const resetColor = diorama.style.getPropertyValue('--diorama-c1');
+                return { warmState, warmPressed, dayState, dayPressed, hoverScene, hoverColor, resetScene, resetColor };
+            """)
+            assert j1_interact["warmState"] == "warm_2700k" and j1_interact["warmPressed"] == "true", j1_interact
+            assert j1_interact["dayState"] == "daylight" and j1_interact["dayPressed"] == "false", j1_interact
+            assert j1_interact["hoverScene"] == "pine" and bool(j1_interact["hoverColor"]), j1_interact
+            assert j1_interact["resetScene"] == "hearth" and j1_interact["resetColor"] == "", j1_interact
             _assert_or_update_golden("01_minimal_entry_1440_dark.png", cdp.screenshot_png(), update_goldens)
 
             # Light mode 1440x900
@@ -872,8 +914,15 @@ def run_suite(update_goldens: bool = False) -> int:
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
             cdp.set_viewport(1024, 768)
             cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
-            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
-            assert cdp.eval_js("return document.querySelectorAll('.idea-card .idea-preview-svg').length === 4 && document.querySelectorAll('.idea-card .idea-dots').length === 4;")
+            assert cdp.eval_js("""
+                const tb = document.querySelector('.topbar').getBoundingClientRect().bottom;
+                const dr = document.getElementById('t0-paper-diorama').getBoundingClientRect();
+                const cp = document.getElementById('chat-pane');
+                return document.documentElement.scrollWidth <= window.innerWidth &&
+                  document.querySelectorAll('.idea-card .idea-preview-svg').length === 4 &&
+                  document.querySelectorAll('.idea-card .idea-dots').length === 4 &&
+                  cp.scrollTop === 0 && dr.top >= tb - 0.5;
+            """)
             _assert_or_update_golden("03_minimal_entry_1024_dark.png", cdp.screenshot_png(), update_goldens)
 
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); location.reload();")
@@ -885,7 +934,13 @@ def run_suite(update_goldens: bool = False) -> int:
             cdp.set_viewport(390, 844)
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
             cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
-            assert cdp.eval_js("return document.documentElement.scrollWidth <= window.innerWidth && (document.querySelector('.topbar')?.getBoundingClientRect().height || 0) <= 64;")
+            assert cdp.eval_js("""
+                const tb = document.querySelector('.topbar').getBoundingClientRect();
+                const dr = document.getElementById('t0-paper-diorama').getBoundingClientRect();
+                const cp = document.getElementById('chat-pane');
+                return document.documentElement.scrollWidth <= window.innerWidth &&
+                  tb.height <= 64 && cp.scrollTop === 0 && dr.top >= tb.bottom - 0.5;
+            """)
             _assert_or_update_golden("03c_minimal_entry_390_dark.png", cdp.screenshot_png(), update_goldens)
 
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); location.reload();")
@@ -909,20 +964,29 @@ def run_suite(update_goldens: bool = False) -> int:
             """)
             cdp.wait_for("document.querySelectorAll('.quick-reply-pill').length >= 1")
             j2 = cdp.eval_js("""
+                const main = document.getElementById('atelier-main');
                 const sb = document.getElementById('studio-controls-drawer');
                 const st = document.getElementById('stage-pane');
+                const chatPane = document.getElementById('chat-pane');
+                const chatScroll = document.getElementById('chat-scroll');
+                const cpRect = chatPane.getBoundingClientRect();
                 const visKeys = Array.from(document.querySelectorAll('.emergent-control-card[data-control-key]'))
                   .filter(el => !el.classList.contains('hidden'))
                   .map(el => el.dataset.controlKey);
                 return {
                   sbHidden: sb.classList.contains('hidden'),
                   stHidden: st.classList.contains('hidden'),
+                  noStage: main.classList.contains('atelier-main--no-stage'),
+                  chatCentered: Math.abs((cpRect.left + cpRect.right) / 2 - window.innerWidth / 2) <= 24,
+                  chatScrollOpen: getComputedStyle(chatScroll).display !== 'none' && chatScroll.getBoundingClientRect().height > 60,
+                  threadToggleHidden: document.getElementById('chat-thread-toggle-btn').classList.contains('hidden'),
                   visKeys,
                   overflow: document.documentElement.scrollWidth > window.innerWidth,
                 };
             """)
             assert not j2["sbHidden"], "Options drawer should appear once clarifying controls are revealed on desktop"
-            assert j2["stHidden"], "Stage pane remains hidden before any craft artifact is generated"
+            assert j2["stHidden"] and j2["noStage"], "Stage pane remains hidden before any craft artifact is generated"
+            assert j2["chatCentered"] and j2["chatScrollOpen"] and j2["threadToggleHidden"], f"Pre-stage clarify chat layout failed: {j2}"
             assert set(["size", "frame_shape", "palette"]).issubset(set(j2["visKeys"])), f"Expected core clarified controls, got {j2['visKeys']}"
             assert "enable_pen_accents" not in j2["visKeys"] and "allow_multipiece_applique" not in j2["visKeys"], f"Unrelated controls leaked: {j2['visKeys']}"
             assert not j2["overflow"]
@@ -968,8 +1032,26 @@ def run_suite(update_goldens: bool = False) -> int:
             """)
             cdp.wait_for("!document.getElementById('stage-pane').classList.contains('hidden') && document.querySelectorAll('#stage-hero-objects-list .hero-obj-pill').length >= 3")
             j3 = cdp.eval_js("""
+                const stagePane = document.getElementById('stage-pane');
+                const chatPane = document.getElementById('chat-pane');
+                const chatScroll = document.getElementById('chat-scroll');
+                const threadBtn = document.getElementById('chat-thread-toggle-btn');
+                const bezel = document.getElementById('joy-xtra-mat-bezel');
+                const inspectMenu = document.getElementById('lt-inspect-menu');
+                const inspectBtn = document.getElementById('lt-inspect-menu-btn');
+                const sessionPill = document.getElementById('active-session-pill');
+                const chatFormRect = document.getElementById('chat-form').getBoundingClientRect();
+                const chatSendRect = document.getElementById('chat-send-btn').getBoundingClientRect();
                 return {
                   noStage: document.getElementById('atelier-main').classList.contains('atelier-main--no-stage'),
+                  stageWidthRatio: stagePane.getBoundingClientRect().width / window.innerWidth,
+                  bezelHeight: bezel.getBoundingClientRect().height,
+                  chatBarInViewport: chatFormRect.top >= 0 && chatFormRect.bottom <= window.innerHeight && chatSendRect.top >= 0 && chatSendRect.bottom <= window.innerHeight && chatSendRect.height > 20,
+                  chatScrollCollapsed: getComputedStyle(chatScroll).display === 'none' && !chatPane.classList.contains('chat-thread-open'),
+                  threadBtnVisible: !threadBtn.classList.contains('hidden') && threadBtn.getAttribute('aria-expanded') === 'false',
+                  chatImgs: document.querySelectorAll('#chat-messages img').length,
+                  sessionPillHidden: getComputedStyle(sessionPill).display === 'none',
+                  inspectMenuClosed: inspectMenu.classList.contains('hidden') && inspectBtn.getAttribute('aria-expanded') === 'false',
                   heroes: Array.from(document.querySelectorAll('#stage-hero-objects-list .hero-obj-pill')).map(el => el.textContent),
                   buildBtnVisible: !document.getElementById('stage-build-cut-btn').classList.contains('hidden'),
                   imgLoaded: Boolean(document.getElementById('preview-25d-img')?.getAttribute('src')),
@@ -977,8 +1059,25 @@ def run_suite(update_goldens: bool = False) -> int:
                 };
             """)
             assert not j3["noStage"] and len(j3["heroes"]) >= 3 and j3["buildBtnVisible"] and j3["imgLoaded"] and not j3["overflow"], f"Journey 3 failed: {j3}"
+            assert j3["stageWidthRatio"] >= 0.95 and j3["bezelHeight"] >= 340, f"Full-canvas stage / bezel height check failed: {j3}"
+            assert j3["chatBarInViewport"], f"Floating prompt bar clipped off-screen at 1440x900: {j3}"
+            assert j3["chatScrollCollapsed"] and j3["threadBtnVisible"] and j3["chatImgs"] == 0, f"Floating chat / zero-duplication check failed: {j3}"
+            assert j3["sessionPillHidden"] and j3["inspectMenuClosed"], f"Session pill / inspect menu default check failed: {j3}"
+
+            # Verify #chat-thread-toggle-btn toggles #chat-scroll cleanly, then collapse before golden
+            j3_toggle = cdp.eval_js("""
+                const btn = document.getElementById('chat-thread-toggle-btn');
+                const chatPane = document.getElementById('chat-pane');
+                const chatScroll = document.getElementById('chat-scroll');
+                btn.click();
+                const opened = chatPane.classList.contains('chat-thread-open') && getComputedStyle(chatScroll).display !== 'none' && btn.getAttribute('aria-expanded') === 'true';
+                btn.click();
+                const closed = !chatPane.classList.contains('chat-thread-open') && getComputedStyle(chatScroll).display === 'none' && btn.getAttribute('aria-expanded') === 'false';
+                return { opened, closed };
+            """)
+            assert j3_toggle["opened"] and j3_toggle["closed"], f"Chat thread toggle failed: {j3_toggle}"
             _assert_or_update_golden("05_detailed_mockup_heroes_1440_dark.png", cdp.screenshot_png(), update_goldens)
-            print("[PASS] Journey 3: Detailed Prompt -> Stage Unfolds + Mockup + Key Scene Elements")
+            print("[PASS] Journey 3: Detailed Prompt -> Full-Canvas Stage + Floating Prompt Bar + Key Scene Elements")
 
             # ---------------------------------------------------------------
             # Journey 4: Two-Speed Options Drawer Sync & Pending Apply Bar
@@ -1038,6 +1137,30 @@ def run_suite(update_goldens: bool = False) -> int:
             cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
             cdp.wait_for("document.getElementById('export-vm-trust-text')?.textContent?.includes('PASS')")
             cdp.eval_js("if (!document.getElementById('studio-controls-drawer').classList.contains('hidden')) document.getElementById('close-controls-btn').click();")
+            j5_calm = cdp.eval_js("""
+                const cf = document.getElementById('chat-form').getBoundingClientRect();
+                const cs = document.getElementById('chat-send-btn').getBoundingClientRect();
+                return {
+                  stageWidthRatio: document.getElementById('stage-pane').getBoundingClientRect().width / window.innerWidth,
+                  chatImgs: document.querySelectorAll('#chat-messages img').length,
+                  chatBarInViewport: cf.top >= 0 && cf.bottom <= window.innerHeight && cs.top >= 0 && cs.bottom <= window.innerHeight && cs.height > 20,
+                  sessionPillHidden: getComputedStyle(document.getElementById('active-session-pill')).display === 'none',
+                  chatScrollCollapsed: getComputedStyle(document.getElementById('chat-scroll')).display === 'none',
+                  cutDisclosuresClosed: ['cut-stash-disclosure', 'qa-checks-section', 'cricut-export-details']
+                    .every(id => !document.getElementById(id)?.open),
+                  assembleDisclosuresClosed: ['assemble-depth-disclosure', 'assemble-jig-disclosure']
+                    .every(id => !document.getElementById(id)?.open),
+                };
+            """)
+            assert (
+                j5_calm["sessionPillHidden"]
+                and j5_calm["chatBarInViewport"]
+                and j5_calm["chatScrollCollapsed"]
+                and j5_calm["cutDisclosuresClosed"]
+                and j5_calm["assembleDisclosuresClosed"]
+                and j5_calm["stageWidthRatio"] >= 0.95
+                and j5_calm["chatImgs"] == 0
+            ), j5_calm
             _assert_or_update_golden("06_built_light_table_1440_dark.png", cdp.screenshot_png(), update_goldens)
 
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); location.reload();")
@@ -1196,15 +1319,27 @@ def run_suite(update_goldens: bool = False) -> int:
                 window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x1, clientY: y1, button: 0 }));
                 const popIn = document.getElementById('region-popover-input');
                 popIn.value = 'Replace top wreath with a glowing golden crescent moon';
+                const popEl = document.getElementById('region-comment-popover');
+                const chatEl = document.getElementById('chat-pane');
+                const saveBtn = document.getElementById('region-popover-save-btn');
+                const applyBtn = document.getElementById('region-popover-apply-btn');
+                const sr = saveBtn.getBoundingClientRect();
+                const ar = applyBtn.getBoundingClientRect();
+                const hitSave = document.elementFromPoint(sr.left + sr.width / 2, sr.top + sr.height / 2);
+                const hitApply = document.elementFromPoint(ar.left + ar.width / 2, ar.top + ar.height / 2);
                 return {
                   annotating: document.getElementById('stage-annotate-toggle-btn').classList.contains('active'),
                   pinCount: document.querySelectorAll('#region-annotator-layer .region-box-pin').length,
-                  popoverVisible: !document.getElementById('region-comment-popover').classList.contains('hidden'),
+                  popoverVisible: !popEl.classList.contains('hidden'),
+                  popAboveChat: Number(getComputedStyle(popEl).zIndex || 0) > Number(getComputedStyle(chatEl).zIndex || 0),
+                  saveClickable: Boolean(hitSave && (hitSave === saveBtn || saveBtn.contains(hitSave))),
+                  applyClickable: Boolean(hitApply && (hitApply === applyBtn || applyBtn.contains(hitApply))),
                   title: document.getElementById('region-popover-title').textContent,
                   overflow: document.documentElement.scrollWidth > window.innerWidth,
                 };
             """)
             assert j8_pin["annotating"] and j8_pin["pinCount"] == 1 and j8_pin["popoverVisible"], f"Journey 8 pin failed: {j8_pin}"
+            assert j8_pin["popAboveChat"] and j8_pin["saveClickable"] and j8_pin["applyClickable"], f"Journey 8 popover z-index / overlap check failed: {j8_pin}"
             assert "Region #1" in j8_pin["title"] and "Upper-Center" in j8_pin["title"] and not j8_pin["overflow"]
             _assert_or_update_golden("12_region_highlight_comment_1440_dark.png", cdp.screenshot_png(), update_goldens)
 
@@ -1218,12 +1353,18 @@ def run_suite(update_goldens: bool = False) -> int:
             prev_stage_calls = len(mock_state["stage_calls"])
             cdp.eval_js("document.getElementById('region-popover-save-btn').click();")
             cdp.wait_for("document.querySelectorAll('#composer-region-pins .region-pin-chip').length === 1")
+            ann_deadline = time.monotonic() + 5.0
+            while len(mock_state["annotation_calls"]) < 1 and time.monotonic() < ann_deadline:
+                time.sleep(0.02)
             assert len(mock_state["annotation_calls"]) >= 1, "Expected POST /api/projects/{id}/annotations"
             cdp.eval_js("""
                 document.querySelector('#region-annotator-layer .region-box-pin').click();
                 document.getElementById('region-popover-apply-btn').click();
             """)
             cdp.wait_for("document.getElementById('composer-region-pins').classList.contains('hidden')")
+            stage_deadline = time.monotonic() + 5.0
+            while len(mock_state["stage_calls"]) <= prev_stage_calls and time.monotonic() < stage_deadline:
+                time.sleep(0.02)
             assert len(mock_state["stage_calls"]) > prev_stage_calls
             last_stage_call = mock_state["stage_calls"][-1]
             assert isinstance(last_stage_call.get("region_annotations"), list) and len(last_stage_call["region_annotations"]) == 1, (
@@ -1244,19 +1385,25 @@ def run_suite(update_goldens: bool = False) -> int:
 
             cdp.eval_js("""
                 if (!document.getElementById('studio-controls-drawer').classList.contains('hidden')) document.getElementById('close-controls-btn').click();
-                document.querySelector('[data-lt-illum="warm_2700k"]').click();
+                document.getElementById('lt-warm-toggle-btn').click();
                 document.querySelector('[data-lt-view="theater"]').click();
             """)
             cdp.wait_for("document.querySelectorAll('#paper-theater-stack svg.paper-theater-plane').length === 4")
             j9_info = cdp.eval_js("""
+                const warmBtn = document.getElementById('lt-warm-toggle-btn');
                 return {
                   illum: document.getElementById('joy-xtra-mat-bezel').dataset.illumination,
+                  warmPressed: warmBtn.getAttribute('aria-pressed'),
+                  warmActive: warmBtn.classList.contains('active'),
+                  inspectClosed: document.getElementById('lt-inspect-menu').classList.contains('hidden'),
+                  bezelHeight: document.getElementById('joy-xtra-mat-bezel').getBoundingClientRect().height,
                   planes: document.querySelectorAll('#paper-theater-stack svg.paper-theater-plane').length,
                   dockTabs: document.querySelectorAll('#swatch-dock-fan .dock-paper-tab').length,
                   overflow: document.documentElement.scrollWidth > window.innerWidth,
                 };
             """)
-            assert j9_info["illum"] == "warm_2700k" and j9_info["planes"] == 4 and j9_info["dockTabs"] == 4 and not j9_info["overflow"], j9_info
+            assert j9_info["illum"] == "warm_2700k" and j9_info["warmPressed"] == "true" and j9_info["warmActive"] and j9_info["inspectClosed"], j9_info
+            assert j9_info["bezelHeight"] >= 340 and j9_info["planes"] == 4 and j9_info["dockTabs"] == 4 and not j9_info["overflow"], j9_info
             _assert_or_update_golden("14_paper_theater_2700k_1440_dark.png", cdp.screenshot_png(), update_goldens)
 
             cdp.eval_js("document.getElementById('theme-toggle-btn').click();")
@@ -1266,7 +1413,13 @@ def run_suite(update_goldens: bool = False) -> int:
 
             # Verify 1024x768 Light & Dark on active 3D Layers preview
             cdp.set_viewport(1024, 768)
-            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            assert cdp.eval_js("""
+                const cf = document.getElementById('chat-form').getBoundingClientRect();
+                const cs = document.getElementById('chat-send-btn').getBoundingClientRect();
+                return document.documentElement.scrollWidth <= window.innerWidth &&
+                  cf.top >= 0 && cf.bottom <= window.innerHeight &&
+                  cs.top >= 0 && cs.bottom <= window.innerHeight && cs.height > 20;
+            """), "Floating prompt bar clipped or overflowed at 1024x768"
             _assert_or_update_golden("16_paper_theater_2700k_1024_light.png", cdp.screenshot_png(), update_goldens)
 
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); document.documentElement.dataset.theme = 'dark';")
@@ -1278,19 +1431,37 @@ def run_suite(update_goldens: bool = False) -> int:
             # Journey 10: Assemble Phase (Face-Down Foam Flip + Frame Depth + Contrast) & Cut Mat Queue
             # ---------------------------------------------------------------
             cdp.set_viewport(1440, 900)
+            assert cdp.eval_js("""
+                const drawer = document.getElementById('studio-controls-drawer');
+                const cf = document.getElementById('chat-form').getBoundingClientRect();
+                const cs = document.getElementById('chat-send-btn').getBoundingClientRect();
+                return drawer.classList.contains('hidden') &&
+                  cf.top >= 0 && cf.bottom <= window.innerHeight &&
+                  cs.top >= 0 && cs.bottom <= window.innerHeight && cs.height > 20;
+            """), "Options drawer unexpectedly reopened on 1024->1440 resize or chat bar clipped"
             cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
             assert cdp.eval_js("return !document.getElementById('cricut-mat-queue-card').classList.contains('hidden') && document.querySelectorAll('#cricut-mat-queue-grid .mat-queue-item').length === 4;")
 
             cdp.eval_js("document.querySelector('[data-preview-tab=\"blueprint\"]').click();")
             cdp.wait_for("!document.getElementById('bench-assembly-player').classList.contains('hidden')")
             j10_assemble = cdp.eval_js("""
-                return {
+                const depthDet = document.getElementById('assemble-depth-disclosure');
+                const jigDet = document.getElementById('assemble-jig-disclosure');
+                const depthClosedByDefault = Boolean(depthDet && !depthDet.open);
+                const jigClosedByDefault = Boolean(jigDet && !jigDet.open);
+                if (depthDet && !depthDet.open) depthDet.open = true;
+                const res = {
+                  depthClosedByDefault,
+                  jigClosedByDefault,
                   zRebateVisible: !document.getElementById('z-rebate-gauge-card').classList.contains('hidden'),
                   zRebateText: document.getElementById('z-rebate-gauge-card').textContent,
                   squintVisible: !document.getElementById('squint-contrast-strip').classList.contains('hidden'),
                   squintPairs: document.querySelectorAll('#squint-contrast-strip .squint-pair-chip').length,
                 };
+                if (depthDet) depthDet.open = false;
+                return res;
             """)
+            assert j10_assemble["depthClosedByDefault"] and j10_assemble["jigClosedByDefault"], j10_assemble
             assert j10_assemble["zRebateVisible"] and "SANNAHED" in j10_assemble["zRebateText"] and j10_assemble["squintVisible"] and j10_assemble["squintPairs"] == 3, j10_assemble
 
             cdp.eval_js("""
@@ -1314,7 +1485,13 @@ def run_suite(update_goldens: bool = False) -> int:
             _assert_or_update_golden("19_bench_assembly_flipped_1440_light.png", cdp.screenshot_png(), update_goldens)
 
             cdp.set_viewport(1024, 768)
-            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            assert cdp.eval_js("""
+                const cf = document.getElementById('chat-form').getBoundingClientRect();
+                const cs = document.getElementById('chat-send-btn').getBoundingClientRect();
+                return document.documentElement.scrollWidth <= window.innerWidth &&
+                  cf.top >= 0 && cf.bottom <= window.innerHeight &&
+                  cs.top >= 0 && cs.bottom <= window.innerHeight && cs.height > 20;
+            """), "Assemble floating prompt bar clipped or overflowed at 1024x768"
             _assert_or_update_golden("20_bench_assembly_flipped_1024_light.png", cdp.screenshot_png(), update_goldens)
 
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); document.documentElement.dataset.theme = 'dark';")
@@ -1331,12 +1508,22 @@ def run_suite(update_goldens: bool = False) -> int:
             # ---------------------------------------------------------------
             cdp.set_viewport(1440, 900)
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); document.documentElement.dataset.theme = 'dark';")
-            cdp.eval_js("""
+            j11_menu = cdp.eval_js("""
                 document.querySelector('[data-preview-tab="25d"]').click();
                 document.querySelector('[data-lt-view="elevation"]').click();
+                const menuBtn = document.getElementById('lt-inspect-menu-btn');
+                const menu = document.getElementById('lt-inspect-menu');
+                const initiallyClosed = menu.classList.contains('hidden') && menuBtn.getAttribute('aria-expanded') === 'false';
+                menuBtn.click();
+                const openedForIllum = !menu.classList.contains('hidden') && menuBtn.getAttribute('aria-expanded') === 'true';
                 document.querySelector('[data-lt-illum="daylight"]').click();
+                const closedAfterIllum = menu.classList.contains('hidden') && menuBtn.getAttribute('aria-expanded') === 'false';
+                menuBtn.click();
                 document.querySelector('[data-lt-lens="tsuri_stress"]').click();
+                const closedAfterLens = menu.classList.contains('hidden') && menuBtn.getAttribute('aria-expanded') === 'false';
+                return { initiallyClosed, openedForIllum, closedAfterIllum, closedAfterLens };
             """)
+            assert all(j11_menu.values()), f"Inspect menu lifecycle failed: {j11_menu}"
             cdp.wait_for("""
                 (() => {
                   const ov = document.getElementById('tsuri-heatmap-overlay');
@@ -1405,17 +1592,31 @@ def run_suite(update_goldens: bool = False) -> int:
             cdp.eval_js("document.querySelector('[data-preview-tab=\"blueprint\"]').click();")
             cdp.wait_for("Boolean(document.querySelector('#maker-tsuri-jig-mount .vc-tsuri-card'))")
             j11_assemble = cdp.eval_js("""
+                const jigDet = document.getElementById('assemble-jig-disclosure');
+                const jigClosedByDefault = Boolean(jigDet && !jigDet.open);
+                if (jigDet && !jigDet.open) jigDet.querySelector('summary').click();
                 return {
+                  jigClosedByDefault,
+                  jigOpened: Boolean(jigDet && jigDet.open),
                   hasJigSchematic: Boolean(document.querySelector('#maker-tsuri-jig-mount .vc-jig-schematic-wrap svg')),
                   tsuriRows: document.querySelectorAll('#maker-tsuri-jig-mount .vc-tsuri-bar-row').length,
                   overflow: document.documentElement.scrollWidth > window.innerWidth,
                 };
             """)
-            assert j11_assemble["hasJigSchematic"] and j11_assemble["tsuriRows"] == 4 and not j11_assemble["overflow"], j11_assemble
+            assert j11_assemble["jigClosedByDefault"] and j11_assemble["jigOpened"] and j11_assemble["hasJigSchematic"] and j11_assemble["tsuriRows"] == 4 and not j11_assemble["overflow"], j11_assemble
 
             # Verify Squad Alpha (Stash Shield 20x20mm Coupon & US Letter Trim) in 3 Cut
             cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
             cdp.wait_for("Boolean(document.querySelector('#maker-stash-shield-mount .vc-stash-shield-root'))")
+            j11_cut_defaults = cdp.eval_js("""
+                const stashDet = document.getElementById('cut-stash-disclosure');
+                const qaDet = document.getElementById('qa-checks-section');
+                const bridgeDet = document.getElementById('cricut-export-details');
+                const allClosed = Boolean(stashDet && !stashDet.open && qaDet && !qaDet.open && bridgeDet && !bridgeDet.open);
+                if (stashDet && !stashDet.open) stashDet.querySelector('summary').click();
+                return { allClosed, stashOpened: Boolean(stashDet && stashDet.open) };
+            """)
+            assert j11_cut_defaults["allClosed"] and j11_cut_defaults["stashOpened"], j11_cut_defaults
             cdp.eval_js("document.querySelector('#maker-stash-shield-mount [data-vc-action=\"run-coupon-preview\"]').click();")
             cdp.wait_for("Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate svg'))")
             j11_export = cdp.eval_js("""
@@ -1458,9 +1659,12 @@ def run_suite(update_goldens: bool = False) -> int:
                 const toggleBtn = document.getElementById('mcp-toggle-chat-deck-btn');
                 const stagePane = document.getElementById('stage-pane');
                 const chatPane = document.getElementById('chat-pane');
+                const toolbar = document.getElementById('light-table-toolbar');
+                const toolbarRight = toolbar ? toolbar.getBoundingClientRect().right : 0;
                 return {
                   topbarH,
                   actionsRight,
+                  toolbarRight,
                   innerWidth: window.innerWidth,
                   toggleVisible: getComputedStyle(toggleBtn).display !== 'none',
                   toggleText: toggleBtn.textContent.trim(),
@@ -1470,6 +1674,7 @@ def run_suite(update_goldens: bool = False) -> int:
                 };
             """)
             assert j12_stage["topbarH"] <= 64 and j12_stage["actionsRight"] <= j12_stage["innerWidth"], f"Topbar clipped at 390px: {j12_stage}"
+            assert j12_stage["toolbarRight"] <= j12_stage["innerWidth"] + 0.5, f"Toolbar clipped at 390px: {j12_stage}"
             assert j12_stage["toggleVisible"] and j12_stage["toggleText"] == "Chat", j12_stage
             assert j12_stage["stageShown"] and j12_stage["chatHidden"] and not j12_stage["overflow"], j12_stage
 
@@ -1485,10 +1690,27 @@ def run_suite(update_goldens: bool = False) -> int:
                 layer.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x0, clientY: y0, button: 0 }));
                 window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x1, clientY: y1 }));
                 window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x1, clientY: y1, button: 0 }));
-                const pr = document.getElementById('region-comment-popover').getBoundingClientRect();
-                return { left: pr.left, right: pr.right, width: pr.width, overflow: document.documentElement.scrollWidth > window.innerWidth };
+                const popEl = document.getElementById('region-comment-popover');
+                const applyBtn = document.getElementById('region-popover-apply-btn');
+                const well = document.querySelector('.mat-canvas-well');
+                const pr = popEl.getBoundingClientRect();
+                const ar = applyBtn.getBoundingClientRect();
+                const wr = well ? well.getBoundingClientRect() : null;
+                const hitApply = document.elementFromPoint(ar.left + ar.width / 2, ar.top + ar.height / 2);
+                return {
+                  left: pr.left,
+                  right: pr.right,
+                  width: pr.width,
+                  popBottom: pr.bottom,
+                  applyBottom: ar.bottom,
+                  applyClickable: Boolean(hitApply && (hitApply === applyBtn || applyBtn.contains(hitApply))),
+                  insideWell: Boolean(!wr || (pr.bottom <= wr.bottom + 1 && ar.bottom <= wr.bottom + 1)),
+                  inViewport: ar.bottom <= window.innerHeight && ar.top >= 0,
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
             """)
             assert j12_pop["left"] >= 0 and j12_pop["right"] <= 390.5 and not j12_pop["overflow"], f"Clamped popover failed at 390px: {j12_pop}"
+            assert j12_pop["applyClickable"] and j12_pop["insideWell"] and j12_pop["inViewport"], f"Popover/Apply Edit clipped at 390px: {j12_pop}"
             _assert_or_update_golden("26_mcp_sidepane_stage_390_dark.png", cdp.screenshot_png(), update_goldens)
 
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); document.documentElement.dataset.theme = 'light';")
@@ -1508,6 +1730,8 @@ def run_suite(update_goldens: bool = False) -> int:
                 const actionsRight = Math.max(0, ...Array.from(document.querySelectorAll('.topbar-actions > *'))
                   .filter(el => getComputedStyle(el).display !== 'none')
                   .map(el => el.getBoundingClientRect().right));
+                const chatScroll = document.getElementById('chat-scroll');
+                const threadToggle = document.getElementById('chat-thread-toggle-btn');
                 return {
                   expanded: main.classList.contains('mcp-chat-expanded'),
                   ariaExpanded: toggleBtn.getAttribute('aria-expanded'),
@@ -1516,12 +1740,14 @@ def run_suite(update_goldens: bool = False) -> int:
                   innerWidth: window.innerWidth,
                   stageHidden: getComputedStyle(document.getElementById('stage-pane')).display === 'none',
                   chatShown: getComputedStyle(document.getElementById('chat-pane')).display !== 'none',
+                  chatScrollShown: getComputedStyle(chatScroll).display !== 'none' && chatScroll.getBoundingClientRect().height > 100,
+                  threadToggleHidden: getComputedStyle(threadToggle).display === 'none' || threadToggle.classList.contains('hidden'),
                   overflow: document.documentElement.scrollWidth > window.innerWidth,
                 };
             """)
             assert j12_chat["expanded"] and j12_chat["ariaExpanded"] == "true" and j12_chat["toggleText"] == "Stage", j12_chat
             assert j12_chat["actionsRight"] <= j12_chat["innerWidth"], f"Topbar clipped in 390px chat view: {j12_chat}"
-            assert j12_chat["stageHidden"] and j12_chat["chatShown"] and not j12_chat["overflow"], j12_chat
+            assert j12_chat["stageHidden"] and j12_chat["chatShown"] and j12_chat["chatScrollShown"] and j12_chat["threadToggleHidden"] and not j12_chat["overflow"], j12_chat
             _assert_or_update_golden("28_mcp_sidepane_chat_390_dark.png", cdp.screenshot_png(), update_goldens)
 
             cdp.eval_js("document.getElementById('mcp-toggle-chat-deck-btn').click();")
