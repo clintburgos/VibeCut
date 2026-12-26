@@ -413,9 +413,69 @@ def decompose(
                 pad_px=int(res.get("pad_px", 0)),
                 bondings=res.get("bondings"),
                 multipiece_indices=mp_idxs_dec,
+                true_aperture_bboxes_px=res.get("true_aperture_bboxes_px"),
+                true_aperture_mask=res.get("true_aperture_mask"),
             )
             if punched_log:
+                touched = {int(li) for entry in punched_log for li in entry.get("punched_layers", [])}
                 res["masks"] = punched_m
+                eff_ppm_dec = float(res.get("ppm", ppm))
+                tw_dec = float(res.get("target_w_mm", w_mm))
+                th_dec = float(res.get("target_h_mm", h_mm))
+                mp_set_dec = set(mp_idxs_dec)
+                raw_vd = res.get("vector_layer_paths_pt")
+                raw_vr = res.get("vector_rings_mm")
+                vec_d_list = list(raw_vd) if isinstance(raw_vd, list) else None
+                vec_r_list = list(raw_vr) if isinstance(raw_vr, list) else None
+                vec_d_dict = dict(raw_vd) if isinstance(raw_vd, dict) else None
+                vec_r_dict = dict(raw_vr) if isinstance(raw_vr, dict) else None
+                for li in sorted(touched):
+                    if not (0 <= li < len(punched_m)):
+                        continue
+                    has_vd = (
+                        (vec_d_list is not None and li < len(vec_d_list) and bool(vec_d_list[li]))
+                        or (vec_d_dict is not None and bool(vec_d_dict.get(li) or vec_d_dict.get(str(li))))
+                    )
+                    has_vr = (
+                        (vec_r_list is not None and li < len(vec_r_list) and bool(vec_r_list[li]))
+                        or (vec_r_dict is not None and bool(vec_r_dict.get(li) or vec_r_dict.get(str(li))))
+                    )
+                    if not (has_vd or has_vr):
+                        continue
+                    art = condition_organic_silhouette_16ppm(
+                        punched_m[li],
+                        w_mm=tw_dec,
+                        h_mm=th_dec,
+                        src_ppm=eff_ppm_dec,
+                        target_ppm=16.0,
+                        min_neck_mm=0.0,
+                        anchor_to_bottom_or_frame=False,
+                        allow_applique_islands=(li in mp_set_dec),
+                        fill_hex=(res["colors"][li] if li < len(res.get("colors") or []) else "#3B4A54"),
+                        name=f"L{li:02d}_BackedWindow_Punched",
+                    )
+                    if vec_d_list is not None and li < len(vec_d_list):
+                        vec_d_list[li] = str(art.get("d_pt") or "")
+                    if vec_d_dict is not None:
+                        if li in vec_d_dict:
+                            vec_d_dict[li] = str(art.get("d_pt") or "")
+                        elif str(li) in vec_d_dict:
+                            vec_d_dict[str(li)] = str(art.get("d_pt") or "")
+                    if vec_r_list is not None and li < len(vec_r_list):
+                        vec_r_list[li] = list(art.get("rings_mm") or [])
+                    if vec_r_dict is not None:
+                        if li in vec_r_dict:
+                            vec_r_dict[li] = list(art.get("rings_mm") or [])
+                        elif str(li) in vec_r_dict:
+                            vec_r_dict[str(li)] = list(art.get("rings_mm") or [])
+                if vec_d_list is not None:
+                    res["vector_layer_paths_pt"] = vec_d_list
+                elif vec_d_dict is not None:
+                    res["vector_layer_paths_pt"] = vec_d_dict
+                if vec_r_list is not None:
+                    res["vector_rings_mm"] = vec_r_list
+                elif vec_r_dict is not None:
+                    res["vector_rings_mm"] = vec_r_dict
     else:
         res = backend.decompose(
             img_rgb,
@@ -455,10 +515,21 @@ def compress(
     target_layers: int,
     ppm: float = 5.0,
     mode: str = "shadowbox_framed",
-) -> Tuple[List[np.ndarray], List[str], List[Dict[str, Any]]]:
+    protected_indices: Optional[Sequence[int]] = None,
+    amodal_protected_indices: Optional[Sequence[int]] = None,
+    return_kept_indices: bool = False,
+) -> Any:
     """Compress interior layers using detail-preserving 72-swatch exact-revealed CIELAB optimization."""
     return compress_stack_detail_preserving(
-        masks, colors, pen_draw_paths, target_layers, ppm=ppm, mode=mode
+        masks,
+        colors,
+        pen_draw_paths,
+        target_layers,
+        ppm=ppm,
+        mode=mode,
+        protected_indices=protected_indices,
+        amodal_protected_indices=amodal_protected_indices,
+        return_kept_indices=return_kept_indices,
     )
 
 
@@ -470,10 +541,22 @@ def compress_preserving_multipiece(
     target_layers: int,
     ppm: float = 5.0,
     mode: str = "shadowbox_framed",
-) -> Tuple[List[np.ndarray], List[str], List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
+    protected_indices: Optional[Sequence[int]] = None,
+    amodal_protected_indices: Optional[Sequence[int]] = None,
+    return_kept_indices: bool = False,
+) -> Any:
     """Compress structural interior layers while preserving multi-piece FLAT_GLUE appliqué layers intact."""
     return compress_stack_preserving_multipiece(
-        masks, colors, pen_draw_paths, multipiece_layers, target_layers, ppm=ppm, mode=mode
+        masks,
+        colors,
+        pen_draw_paths,
+        multipiece_layers,
+        target_layers,
+        ppm=ppm,
+        mode=mode,
+        protected_indices=protected_indices,
+        amodal_protected_indices=amodal_protected_indices,
+        return_kept_indices=return_kept_indices,
     )
 
 
@@ -2675,6 +2758,7 @@ def _weld_shadowbox_banner(
     palette_finishes: Optional[Dict[str, str]] = None,
     prompt: str = "",
     style_profile: str = "classic",
+    amodal_protected_indices: Optional[Sequence[int]] = None,
 ) -> Dict[str, Any]:
     """Weld a cut-only contrasting greeting plaque + cut letters cleanly inside a shadowbox lower aperture."""
     clean_text = " ".join((custom_text or "").strip().split())
@@ -3272,6 +3356,7 @@ def weld_banner(
     palette_finishes: Optional[Dict[str, str]] = None,
     prompt: str = "",
     style_profile: str = "classic",
+    amodal_protected_indices: Optional[Sequence[int]] = None,
 ) -> Dict[str, Any]:
     """Weld a continuous multi-word custom text banner onto a die-cut stack or shadowbox lower aperture."""
     if str(mode or "").strip().lower() == "shadowbox_framed":
@@ -3741,12 +3826,15 @@ def weld_banner(
             )
 
     # Drop any small (< 140 mm^2) interior scrap layer that ends up >=75% buried behind the welded banner plaque
+    # (exempting active amodal_completed base/subpart layers).
+    kept_indices_out = list(range(len(out_m)))
     if pinned >= 2 and len(out_m) > pinned + 2:
         plaque_mask = out_m[-pinned] > 0
         pen_hosts = {int(p["host_layer_idx"]) for p in out_p}
+        amodal_prot_set = {int(idx) for idx in (amodal_protected_indices or ())}
         keep = [0, 1]
         for i in range(2, len(out_m) - pinned):
-            if i in pen_hosts:
+            if i in pen_hosts or i in amodal_prot_set:
                 keep.append(i)
                 continue
             area_mm2 = float(out_m[i].sum()) / max(ppm_b * ppm_b, 1e-6)
@@ -3756,6 +3844,7 @@ def weld_banner(
             keep.append(i)
         keep.extend(range(len(out_m) - pinned, len(out_m)))
         if len(keep) < len(out_m):
+            kept_indices_out = list(keep)
             idx_map = {old: new for new, old in enumerate(keep)}
             out_m = [out_m[i] for i in keep]
             out_c = [out_c[i] for i in keep]
@@ -3802,6 +3891,7 @@ def weld_banner(
     res["letters_rings_mm"] = letters_rings_mm
     res["plaque_paper_finish"] = top_finish
     res["min_peel_neck_mm"] = float(min_peel_neck_mm_out)
+    res["kept_indices"] = kept_indices_out
     return res
 
 
@@ -3866,6 +3956,8 @@ def synthesize_hybrid_planes(
             pad_px=pad_px,
             bondings=hyb.get("bondings"),
             multipiece_indices=hyb.get("multipiece_layer_indices"),
+            true_aperture_bboxes_px=hyb.get("true_aperture_bboxes_px"),
+            true_aperture_mask=hyb.get("true_aperture_mask"),
         )
         if punched_log:
             touched = {int(li) for entry in punched_log for li in entry.get("punched_layers", [])}

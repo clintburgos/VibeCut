@@ -23,6 +23,7 @@ from contracts import (
     PERSISTED_PROJECT_FILES,
     PROJECT_ID_RE,
     ProjectNotFoundError,
+    normalize_object_assemblies,
     read_svg_compiled_dims_mm,
 )
 from engine.maker_suite import materialize_project_maker_suite
@@ -257,6 +258,36 @@ def _compact_text_boxes(text_boxes: List[Dict[str, Any]]) -> List[Dict[str, Any]
         if not isinstance(tb, dict):
             continue
         out.append({k: v for k, v in tb.items() if k != "fg_mask"})
+    return out
+
+
+def _normalize_true_aperture_bboxes_px(raw: Any) -> Optional[List[Any]]:
+    """Normalize true-aperture pixel bboxes (4-tuples or dicts with bbox_px and coord_order) using pure stdlib."""
+    if raw is None or not isinstance(raw, (list, tuple)):
+        return None
+    out: List[Any] = []
+    for item in raw:
+        if isinstance(item, (list, tuple)) and len(item) == 4:
+            try:
+                c0, c1, c2, c3 = (int(round(float(v))) for v in item)
+            except (TypeError, ValueError):
+                continue
+            if c2 > c0 and c3 > c1:
+                out.append((c0, c1, c2, c3))
+        elif isinstance(item, dict):
+            bb = item.get("bbox_px") if item.get("bbox_px") is not None else item.get("bbox")
+            if not isinstance(bb, (list, tuple)) or len(bb) != 4:
+                continue
+            try:
+                c0, c1, c2, c3 = (int(round(float(v))) for v in bb)
+            except (TypeError, ValueError):
+                continue
+            if c2 > c0 and c3 > c1:
+                ic = dict(item)
+                raw_order = str(ic.get("coord_order") or "yxyx").strip().lower()
+                ic["coord_order"] = "xyxy" if raw_order == "xyxy" else "yxyx"
+                ic["bbox_px"] = (c0, c1, c2, c3)
+                out.append(ic)
     return out
 
 
@@ -499,6 +530,14 @@ def load_editable_state(project_dir: Path) -> Dict[str, Any]:
                 if isinstance(payload.get("interior_vector_rings_mm"), list)
                 else None
             ),
+            "interior_object_assemblies": (
+                normalize_object_assemblies(payload["interior_object_assemblies"])
+                if isinstance(payload.get("interior_object_assemblies"), list)
+                else None
+            ),
+            "interior_true_aperture_bboxes_px": _normalize_true_aperture_bboxes_px(
+                payload.get("interior_true_aperture_bboxes_px")
+            ),
             "text_boxes": list(payload.get("text_boxes", [])),
             "pad_px": int(payload.get("pad_px", 25)),
             "ppm": ppm_val,
@@ -738,6 +777,13 @@ def persist_project(
         if isinstance(raw_int_bondings, list) and len(raw_int_bondings) == len(ctx["interior_masks"])
         else []
     )
+    raw_int_oa = ctx.get("interior_object_assemblies")
+    int_oa_out = (
+        normalize_object_assemblies(raw_int_oa)
+        if isinstance(raw_int_oa, (list, tuple))
+        else None
+    )
+    int_tap_out = _normalize_true_aperture_bboxes_px(ctx.get("interior_true_aperture_bboxes_px"))
     state_meta = {
         "project_id": project_id,
         "version": version,
@@ -756,6 +802,8 @@ def persist_project(
             else ctx.get("interior_layer_meta")
         ),
         "interior_vector_rings_mm": json_safe(ctx.get("interior_vector_rings_mm")),
+        "interior_object_assemblies": json_safe(int_oa_out),
+        "interior_true_aperture_bboxes_px": json_safe(int_tap_out),
         "text_boxes": json_safe(_compact_text_boxes(ctx.get("text_boxes", []))),
         "pad_px": int(ctx.get("pad_px", 25)),
         "ppm": float(ctx["ppm"]),

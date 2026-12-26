@@ -12,6 +12,8 @@ from contracts import (
     CraftSpec,
     DEFAULT_ZONE_FOAM_MM,
     VALID_STYLE_PROFILES,
+    VALID_SUPPORT_MODES,
+    VALID_TRUE_APERTURE_KINDS,
     format_region_annotations_prompt,
     normalize_region_annotations,
     resolve_env_gemini_api_key,
@@ -118,6 +120,60 @@ DIRECTOR_PLAN_SCHEMA: Dict[str, Any] = {
             },
         },
         "composition_moves": {"type": "array", "items": {"type": "string"}},
+        "object_assemblies": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["assembly_id", "name", "base_z_idx", "parts"],
+                "properties": {
+                    "assembly_id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "bbox_1000": {
+                        "type": "array",
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "items": {"type": "integer"},
+                    },
+                    "base_z_idx": {"type": "integer"},
+                    "parts": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["z_idx", "part_role", "support_mode"],
+                            "properties": {
+                                "z_idx": {"type": "integer"},
+                                "part_role": {"type": "string"},
+                                "support_mode": {
+                                    "type": "string",
+                                    "enum": list(VALID_SUPPORT_MODES),
+                                },
+                                "parent_z_idx": {"type": ["integer", "null"]},
+                            },
+                        },
+                    },
+                    "true_apertures": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["kind"],
+                            "properties": {
+                                "kind": {
+                                    "type": "string",
+                                    "enum": list(VALID_TRUE_APERTURE_KINDS),
+                                },
+                                "reveals_z_idx": {"type": ["integer", "null"]},
+                                "bbox_1000": {
+                                    "type": "array",
+                                    "minItems": 4,
+                                    "maxItems": 4,
+                                    "items": {"type": "integer"},
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
         "pen_accents": {"type": "array"},
         "frame_recommendation": {
             "type": "object",

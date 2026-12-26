@@ -3926,10 +3926,15 @@ def punch_backed_windows_multi_layer(
     min_window_area_mm2: float = 8.0,
     min_window_width_mm: float = 2.1,
     min_wall_mm: float = 1.28,
+    true_aperture_bboxes_px: Optional[Sequence[Dict[str, Any]]] = None,
+    true_aperture_mask: Optional[np.ndarray] = None,
 ) -> Tuple[List[np.ndarray], List[Dict[str, Any]]]:
-    """Punch luminous/backed_window openings cleanly through ALL opaque foreground layers covering them."""
+    """Punch luminous/backed_window & true-aperture openings cleanly through ALL opaque layers above reveals_z_idx."""
     out = [(m > 0).copy() for m in masks]
-    if len(out) < 3 or adapted_rgb is None or float(ppm) <= 0.0:
+    has_true_ap = bool(true_aperture_bboxes_px) or (
+        isinstance(true_aperture_mask, np.ndarray) and bool(true_aperture_mask.any())
+    )
+    if len(out) < 3 or (adapted_rgb is None and not has_true_ap) or float(ppm) <= 0.0:
         return out, []
     H, W = out[0].shape[:2]
     pad = max(0, int(pad_px))
@@ -3960,13 +3965,15 @@ def punch_backed_windows_multi_layer(
         )
         if is_explicit_bw or is_luminous_base:
             glow_indices.append(g)
-    if not glow_indices:
+    if not glow_indices and not has_true_ap:
         return out, []
 
-    in_rgb = _fit_cover_rgb_u8(adapted_rgb, in_w, in_h)
-    in_lab = cv2.cvtColor(in_rgb.astype(np.float32) / 255.0, cv2.COLOR_RGB2Lab)
-    full_lab = np.zeros((H, W, 3), dtype=np.float32)
-    full_lab[pad : pad + in_h, pad : pad + in_w] = in_lab
+    full_lab: Optional[np.ndarray] = None
+    if adapted_rgb is not None:
+        in_rgb = _fit_cover_rgb_u8(adapted_rgb, in_w, in_h)
+        in_lab = cv2.cvtColor(in_rgb.astype(np.float32) / 255.0, cv2.COLOR_RGB2Lab)
+        full_lab = np.zeros((H, W, 3), dtype=np.float32)
+        full_lab[pad : pad + in_h, pad : pad + in_w] = in_lab
     in_roi = np.zeros((H, W), dtype=bool)
     in_roi[pad : pad + in_h, pad : pad + in_w] = True
 
@@ -3980,6 +3987,8 @@ def punch_backed_windows_multi_layer(
     punched_log: List[Dict[str, Any]] = []
 
     for g in glow_indices:
+        if full_lab is None:
+            break
         glow_sheet = out[g]
         if not glow_sheet.any():
             continue
@@ -4117,6 +4126,123 @@ def punch_backed_windows_multi_layer(
                     "punched_layers": [int(li) for li in covering],
                     "area_mm2": round(float(accepted_win.sum()) / p2, 1),
                     "width_mm": round(max_w_mm, 2),
+                })
+
+    # Also punch declared true apertures T_ap for BOTH reveals_z_idx == 0 AND reveals_z_idx > 0
+    # cleanly through all covering opaque layers strictly above reveals_z_idx.
+    t_ap_full_arg = (
+        (true_aperture_mask > 0)
+        if (isinstance(true_aperture_mask, np.ndarray) and true_aperture_mask.shape == (H, W))
+        else None
+    )
+    ap_min_area_px = max(4, int(round(min(float(min_window_area_mm2), 4.0) * p2)))
+    ap_min_width_mm = min(float(min_window_width_mm), 1.35)
+    ap_tasks: List[Tuple[int, np.ndarray]] = []
+    for ap_rec in (true_aperture_bboxes_px or ()):
+        if not isinstance(ap_rec, dict):
+            continue
+        rz = max(0, int(ap_rec.get("reveals_z_idx", 0)))
+        if rz >= len(out) - 1:
+            continue
+        bpx = ap_rec.get("bbox_px")
+        if not isinstance(bpx, (list, tuple)) or len(bpx) != 4:
+            continue
+        if str(ap_rec.get("coord_order") or "").lower() == "xyxy":
+            ax0, ay0, ax1, ay1 = [int(v) for v in bpx]
+        else:
+            ay0, ax0, ay1, ax1 = [int(v) for v in bpx]
+        ay0, ay1 = max(0, min(H, ay0)), max(0, min(H, ay1))
+        ax0, ax1 = max(0, min(W, ax0)), max(0, min(W, ax1))
+        if ay1 <= ay0 or ax1 <= ax0:
+            continue
+        roi_ap = np.zeros((H, W), dtype=bool)
+        roi_ap[ay0:ay1, ax0:ax1] = True
+        roi_ap &= in_roi
+        if not roi_ap.any():
+            continue
+        if t_ap_full_arg is not None and (roi_ap & t_ap_full_arg).any():
+            ap_cand = roi_ap & t_ap_full_arg
+        else:
+            ap_cand = np.zeros((H, W), dtype=bool)
+            for u_li in range(rz + 1, len(out)):
+                if u_li in mp_set or not out[u_li].any():
+                    continue
+                holes_u = binary_fill_holes(out[u_li]) & (~out[u_li]) & roi_ap
+                if holes_u.any():
+                    ap_cand |= holes_u
+            if full_lab is not None and 0 <= rz < len(pal_lab):
+                d_rz = np.linalg.norm(full_lab - pal_lab[rz][None, None, :], axis=2)
+                d_up_ap = np.full((H, W), 999.0, dtype=np.float32)
+                for u_li in range(rz + 1, len(out)):
+                    if u_li in mp_set or not out[u_li].any():
+                        continue
+                    dj_ap = np.linalg.norm(full_lab - pal_lab[u_li][None, None, :], axis=2)
+                    d_up_ap = np.where(out[u_li], np.minimum(d_up_ap, dj_ap), d_up_ap)
+                ap_cand |= (roi_ap & out[rz] & (d_rz <= 26.0) & ((d_rz + 3.0) < d_up_ap))
+        if ap_cand.any():
+            ap_tasks.append((rz, ap_cand))
+    if (not true_aperture_bboxes_px) and t_ap_full_arg is not None and t_ap_full_arg.any():
+        ap_tasks.append((0, t_ap_full_arg & in_roi))
+
+    for rz, ap_region in ap_tasks:
+        n_ap, cc_ap, st_ap, _ = cv2.connectedComponentsWithStats(ap_region.astype(np.uint8), connectivity=8)
+        for cid_a in range(1, n_ap):
+            area_a = int(st_ap[cid_a, cv2.CC_STAT_AREA])
+            if area_a < ap_min_area_px:
+                continue
+            x0a = int(st_ap[cid_a, cv2.CC_STAT_LEFT])
+            y0a = int(st_ap[cid_a, cv2.CC_STAT_TOP])
+            cwa = int(st_ap[cid_a, cv2.CC_STAT_WIDTH])
+            cha = int(st_ap[cid_a, cv2.CC_STAT_HEIGHT])
+            sub_a = (cc_ap[y0a : y0a + cha, x0a : x0a + cwa] == cid_a).astype(np.uint8)
+            dt_a = cv2.distanceTransform(np.pad(sub_a, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
+            max_wa_mm = 2.0 * float(dt_a.max()) / float(ppm)
+            if max_wa_mm < ap_min_width_mm:
+                continue
+            win_a = np.zeros((H, W), dtype=bool)
+            win_a[y0a : y0a + cha, x0a : x0a + cwa] = sub_a > 0
+            cov_ap = [
+                li for li in range(rz + 1, len(out))
+                if li not in mp_set and int((out[li] & win_a).sum()) >= max(4, int(0.15 * area_a))
+            ]
+            if cov_ap and bondings is not None and len(bondings) == len(out):
+                cov_set_a = set(cov_ap)
+                min_cov_a = min(cov_ap)
+                for u_li in range(min_cov_a + 1, len(out)):
+                    if u_li in cov_set_a or u_li in mp_set:
+                        continue
+                    if str(bondings[u_li]).upper() == "FLAT_GLUE" and bool((out[u_li] & win_a).any()):
+                        cov_ap.append(u_li)
+                        cov_set_a.add(u_li)
+                cov_ap.sort()
+            if not cov_ap:
+                continue
+            accepted_a: Optional[np.ndarray] = None
+            for inset_i in range(2):
+                if inset_i == 0:
+                    w_try = win_a
+                else:
+                    er_sub_a = cv2.erode(sub_a, k3, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+                    if int(er_sub_a.sum()) < ap_min_area_px:
+                        break
+                    dt_ea = cv2.distanceTransform(np.pad(er_sub_a, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
+                    if (2.0 * float(dt_ea.max()) / float(ppm)) < max(1.15, ap_min_width_mm - 0.15):
+                        break
+                    w_try = np.zeros((H, W), dtype=bool)
+                    w_try[y0a : y0a + cha, x0a : x0a + cwa] = er_sub_a > 0
+                if all(_local_punch_is_peel_safe(out[li], w_try, ppm, min_wall_mm=min_wall_mm) for li in cov_ap):
+                    accepted_a = w_try
+                    break
+            if accepted_a is not None:
+                for li in cov_ap:
+                    out[li] = out[li] & (~accepted_a)
+                punched_log.append({
+                    "glow_layer": int(rz),
+                    "reveals_z_idx": int(rz),
+                    "punched_layers": [int(li) for li in cov_ap],
+                    "area_mm2": round(float(accepted_a.sum()) / p2, 1),
+                    "width_mm": round(max_wa_mm, 2),
+                    "is_true_aperture": True,
                 })
 
     return out, punched_log

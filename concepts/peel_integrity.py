@@ -1,7 +1,7 @@
 """Own mat-peel structural hardening, ghost-layer pruning, and SVG-feedback fracture patching."""
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -18,6 +18,49 @@ from vendor.py.geom_ops import _keep_largest_cc
 from vendor.py.peel_integrity_hardener import harden_stack_for_mat_peel
 
 
+def _ap_open_mask_for_layer(
+    shape_hw: Tuple[int, int],
+    layer_idx: int,
+    cur_mask: np.ndarray,
+    true_aperture_bboxes_px: Optional[Sequence[Any]],
+) -> Optional[np.ndarray]:
+    if not true_aperture_bboxes_px:
+        return None
+    H, W = int(shape_hw[0]), int(shape_hw[1])
+    ap_z: Optional[np.ndarray] = None
+    for rec in true_aperture_bboxes_px:
+        if isinstance(rec, dict):
+            rz = int(rec.get("reveals_z_idx", 0))
+            bpx = rec.get("bbox_px") if rec.get("bbox_px") is not None else rec.get("bbox")
+            xyxy = str(rec.get("coord_order") or "").strip().lower() == "xyxy"
+        elif isinstance(rec, (list, tuple)) and len(rec) == 4:
+            rz = 0
+            bpx = rec
+            xyxy = False
+        else:
+            continue
+        if int(layer_idx) <= rz or not isinstance(bpx, (list, tuple)) or len(bpx) != 4:
+            continue
+        try:
+            vals = [int(round(float(v))) for v in bpx]
+        except (TypeError, ValueError):
+            continue
+        if xyxy:
+            x1, y1, x2, y2 = vals
+        else:
+            y1, x1, y2, x2 = vals
+        rx1, ry1 = max(0, x1 - 1), max(0, y1 - 1)
+        rx2, ry2 = min(W, x2 + 1), min(H, y2 + 1)
+        if rx2 > rx1 and ry2 > ry1:
+            if ap_z is None:
+                ap_z = np.zeros((H, W), dtype=bool)
+            ap_z[ry1:ry2, rx1:rx2] = True
+    if ap_z is None:
+        return None
+    ap_open = ap_z & (~(cur_mask > 0))
+    return ap_open if ap_open.any() else None
+
+
 def _cushion_marginal_peel_pinches(
     masks: List[np.ndarray],
     bondings: List[str],
@@ -29,6 +72,7 @@ def _cushion_marginal_peel_pinches(
     glitter_layer_indices: Optional[List[int]] = None,
     style_profile: str = "classic",
     text_layer_idx: Optional[int] = None,
+    true_aperture_bboxes_px: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Tuple[List[np.ndarray], int]:
     """Locally cushion residual pinch necks (<1.40mm classic / <1.15mm contour_relief) inside safe support envelopes."""
     eff_style = str(style_profile or "classic").strip().lower()
@@ -90,6 +134,9 @@ def _cushion_marginal_peel_pinches(
                     hole_recs.append((cch == lb, ha))
 
         eff_prot = prot & (~occ_above[i])
+        ap_open_i = _ap_open_mask_for_layer((H, W), i, m_cur, true_aperture_bboxes_px)
+        if ap_open_i is not None:
+            eff_prot = eff_prot | ap_open_i
         support_env = (out[i - 1] | m_cur) & base_sheet
         hidden_env = base_sheet & occ_above[i] & (~eff_prot)
         vis_env = support_env & (~eff_prot)
@@ -201,6 +248,11 @@ def harden_stack(
     text_layer_idx: Optional[int] = None,
     palette_finishes: Optional[Dict[str, str]] = None,
     style_profile: str = "classic",
+    support_layer_indices: Optional[Dict[int, int]] = None,
+    amodal_protected_indices: Optional[Sequence[int]] = None,
+    true_aperture_bboxes_px: Optional[Sequence[Dict[str, Any]]] = None,
+    layer_metadata: Optional[Sequence[Dict[str, Any]]] = None,
+    layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
 ):
     """Prune un-handleable ghost layers and reinforce sub-threshold bridge necks inside base sheet."""
     eff_style = str(style_profile or "classic").strip().lower()
@@ -237,10 +289,15 @@ def harden_stack(
         protect_bboxes_px=protect_bboxes_px,
         multipiece_layer_indices=multipiece_layer_indices,
         hero_bboxes_px=hero_bboxes_px,
+        support_layer_indices=support_layer_indices,
         text_layer_idx=text_layer_idx,
         glitter_layer_indices=glitter_idxs,
         palette_finishes=norm_fin,
         style_profile=eff_style,
+        amodal_protected_indices=amodal_protected_indices,
+        true_aperture_bboxes_px=true_aperture_bboxes_px,
+        layer_metadata=layer_metadata,
+        layer_meta=layer_meta,
     )
     remapped_mp = (
         hard_log.get("multipiece_layer_indices")
@@ -257,13 +314,34 @@ def harden_stack(
             if norm_fin.get(_hx) == "glitter":
                 remapped_glitter.append(_gi)
     remapped_txt: Optional[int] = None
+    kept_l = hard_log.get("kept_indices") if isinstance(hard_log, dict) else None
     if text_layer_idx is not None:
-        kept_l = hard_log.get("kept_indices") if isinstance(hard_log, dict) else None
         if isinstance(kept_l, list):
             if int(text_layer_idx) in kept_l:
                 remapped_txt = kept_l.index(int(text_layer_idx))
         elif len(out_masks) == len(masks) and 0 <= int(text_layer_idx) < len(out_masks):
             remapped_txt = int(text_layer_idx)
+    remapped_true_ap: Optional[List[Any]] = None
+    if true_aperture_bboxes_px:
+        if isinstance(kept_l, list):
+            o2n = {int(oi): int(ni) for ni, oi in enumerate(kept_l)}
+            remapped_true_ap = []
+            for ap_rec in true_aperture_bboxes_px:
+                if isinstance(ap_rec, (list, tuple)) and len(ap_rec) == 4:
+                    remapped_true_ap.append(tuple(ap_rec))
+                    continue
+                if not isinstance(ap_rec, dict):
+                    continue
+                ap_c = dict(ap_rec)
+                orz = int(ap_c.get("reveals_z_idx", 0))
+                if orz in o2n:
+                    ap_c["reveals_z_idx"] = o2n[orz]
+                else:
+                    low = [o2n[o] for o in o2n if o <= orz]
+                    ap_c["reveals_z_idx"] = max(low) if low else 0
+                remapped_true_ap.append(ap_c)
+        else:
+            remapped_true_ap = [dict(r) if isinstance(r, dict) else r for r in true_aperture_bboxes_px]  # type: ignore[misc]
     out_masks, cushioned = _cushion_marginal_peel_pinches(
         out_masks,
         out_bondings,
@@ -275,6 +353,7 @@ def harden_stack(
         glitter_layer_indices=remapped_glitter,
         style_profile=eff_style,
         text_layer_idx=remapped_txt,
+        true_aperture_bboxes_px=remapped_true_ap,
     )
     if cushioned > 0 and isinstance(hard_log, dict):
         hard_log["reinforced_iterations"] = int(hard_log.get("reinforced_iterations", 0)) + int(cushioned)
@@ -291,6 +370,7 @@ def patch_svg_fractures(
     is_led: bool = False,
     hero_bboxes_px: Optional[List[Tuple[int, int, int, int]]] = None,
     text_layer_idx: Optional[int] = None,
+    true_aperture_bboxes_px: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> List[np.ndarray]:
     """Bridge post-Potrace detached SVG fragments back to their main core using exact EDT nearest pixels."""
     out = [m.copy() for m in masks]
@@ -346,6 +426,9 @@ def patch_svg_fractures(
         for j in range(lidx + 1, len(out)):
             occ_above |= (out[j] > 0)
         eff_protect = protect_zone & (~occ_above)
+        ap_open_mp = _ap_open_mask_for_layer((H, W), lidx, m_orig > 0, true_aperture_bboxes_px)
+        if ap_open_mp is not None:
+            eff_protect = eff_protect | ap_open_mp
         allowed = (base_sheet > 0) & (~eff_protect)
         r_mp = max(2, int(round((0.60 + 0.12 * max(0, int(pass_idx) - 1)) * float(ppm))))
         k_mp = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_mp + 1, 2 * r_mp + 1))
@@ -528,6 +611,9 @@ def patch_svg_fractures(
             occ_above |= (out[j] > 0)
         # Only protect text pixels where layer lidx is actually visible; hidden backing under a higher text host can bridge safely!
         eff_protect = protect_zone & (~occ_above)
+        ap_open_l = _ap_open_mask_for_layer((H, W), lidx, m_u8 > 0, true_aperture_bboxes_px)
+        if ap_open_l is not None:
+            eff_protect = eff_protect | ap_open_l
         main_r = cv2.resize(main_svg.astype(np.uint8), (W, H), interpolation=cv2.INTER_NEAREST) > 0
         main_target = (main_r & (~eff_protect)) if (main_r & (~eff_protect)).any() else main_r
         if not main_target.any():
@@ -925,6 +1011,7 @@ def smooth_for_cut_budget(
     protect_bboxes_px: Optional[List[Tuple[int, int, int, int]]] = None,
     pen_draw_paths: Optional[List[Dict[str, Any]]] = None,
     multipiece_layer_indices: Optional[List[int]] = None,
+    true_aperture_bboxes_px: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> List[np.ndarray]:
     """Gently smooth micro-notches and fill tiny interior pinholes to reduce blade lifts and cut time."""
     if len(masks) < 2:
@@ -979,9 +1066,11 @@ def smooth_for_cut_budget(
                 continue
             cand[cc_h == lbl] = True
 
-        # Preserve protected text zones and pen-hosting keepout halos verbatim inside (out[i-1] | orig) & base_sheet
-        if protect_zone.any():
-            cand = np.where(protect_zone, orig, cand)
+        # Preserve protected text zones, true apertures, and pen-hosting keepout halos verbatim inside (out[i-1] | orig) & base_sheet
+        ap_open_s = _ap_open_mask_for_layer((H, W), i, orig, true_aperture_bboxes_px)
+        eff_prot_s = (protect_zone | ap_open_s) if ap_open_s is not None else protect_zone
+        if eff_prot_s.any():
+            cand = np.where(eff_prot_s, orig, cand)
         pen_keep_i = pen_keep_masks.get(i)
         if pen_keep_i is not None:
             cand = cand | pen_keep_i

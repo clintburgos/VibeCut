@@ -26,6 +26,7 @@ from contracts import (
     DEFAULT_ZONE_FOAM_MM,
     GENTLE_HANDS_MIN_PEEL_NECK_MM,
     GeminiSourcePayload,
+    LayerStackMetadata,
     MAX_LAYERS,
     MIN_LAYERS,
     VALID_FONT_STYLES,
@@ -34,6 +35,7 @@ from contracts import (
     frame_layer_overhead,
     map_sub_stack_to_canonical_bonding,
     normalize_hex_color,
+    normalize_object_assemblies,
     normalize_palette_finishes,
     normalize_paper_finish,
     prompt_requests_pen_accents,
@@ -86,6 +88,37 @@ def _normalize_vector_rings_mm(vrings: Any, n_layers: int) -> Optional[List[Any]
     return None
 
 
+_LAYER_META_CANONICAL_KEYS: Tuple[str, ...] = (
+    "ramp_group",
+    "texture_op",
+    "depth_zone_id",
+    "sub_stack_bonding",
+    "layer_thickness_mm",
+    "paper_finish",
+    "amodal_completed",
+    "support_mode",
+    "parent_z_idx",
+    "support_layer_idx",
+    "assembly_ids",
+    "part_role",
+)
+
+
+def _normalize_layer_meta_entry(entry: Any) -> Dict[str, Any]:
+    """Normalize canonical LayerStackMetadata fields while preserving auxiliary layer keys (pure stdlib)."""
+    if not isinstance(entry, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for k, v in entry.items():
+        if k in _LAYER_META_CANONICAL_KEYS:
+            continue
+        out[k] = list(v) if isinstance(v, list) else (dict(v) if isinstance(v, dict) else v)
+    norm_meta = LayerStackMetadata.from_dict(entry).to_dict()
+    for k, v in norm_meta.items():
+        out[k] = list(v) if isinstance(v, list) else v
+    return out
+
+
 def _get_layer_metadata(ctx: Dict[str, Any]) -> Any:
     """Return canonical layer_metadata with fallback to legacy layer_meta."""
     lm = ctx.get("layer_metadata")
@@ -101,12 +134,464 @@ def _set_layer_metadata(ctx: Dict[str, Any], value: Any, *, interior: bool = Fal
             ctx["interior_layer_metadata"] = None
             ctx["interior_layer_meta"] = None
         return
-    copied = [dict(m) if isinstance(m, dict) else {} for m in value]
+    copied = [_normalize_layer_meta_entry(m) for m in value]
     ctx["layer_metadata"] = copied
-    ctx["layer_meta"] = [dict(m) for m in copied]
+    ctx["layer_meta"] = [_normalize_layer_meta_entry(m) for m in copied]
     if interior:
-        ctx["interior_layer_metadata"] = [dict(m) for m in copied]
-        ctx["interior_layer_meta"] = [dict(m) for m in copied]
+        ctx["interior_layer_metadata"] = [_normalize_layer_meta_entry(m) for m in copied]
+        ctx["interior_layer_meta"] = [_normalize_layer_meta_entry(m) for m in copied]
+
+
+def _derive_support_layer_indices(ctx: Dict[str, Any], n_layers: Optional[int] = None) -> Dict[int, int]:
+    """Derive clean {child_layer_idx: support_layer_idx} mapping from ctx or layer_metadata."""
+    n_m = int(n_layers) if n_layers is not None else len(ctx.get("masks") or [])
+    if n_m <= 0:
+        return {}
+    out: Dict[int, int] = {}
+    raw_sup = ctx.get("support_layer_indices")
+    if isinstance(raw_sup, dict):
+        for k, v in raw_sup.items():
+            if v is None or isinstance(k, bool) or isinstance(v, bool):
+                continue
+            try:
+                ki, vi = int(k), int(v)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= ki < n_m and 0 <= vi < n_m and ki != vi:
+                out[ki] = vi
+    elif isinstance(raw_sup, (list, tuple)):
+        for ki, v in enumerate(raw_sup):
+            if v is None or isinstance(v, bool) or ki >= n_m:
+                continue
+            try:
+                vi = int(v)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= vi < n_m and ki != vi:
+                out[ki] = vi
+
+    lm = _get_layer_metadata(ctx)
+    if isinstance(lm, list):
+        z_to_layer: Dict[int, int] = {}
+        for i, entry in enumerate(lm):
+            if i >= n_m or not isinstance(entry, dict):
+                continue
+            raw_z = entry.get("z_idx")
+            if raw_z is not None and not isinstance(raw_z, bool):
+                try:
+                    z_to_layer[int(raw_z)] = i
+                except (TypeError, ValueError):
+                    pass
+        for i, entry in enumerate(lm):
+            if i >= n_m or i in out or not isinstance(entry, dict):
+                continue
+            raw_sli = entry.get("support_layer_idx")
+            if raw_sli is not None and not isinstance(raw_sli, bool):
+                try:
+                    sli = int(raw_sli)
+                    if 0 <= sli < n_m and sli != i:
+                        out[i] = sli
+                        continue
+                except (TypeError, ValueError):
+                    pass
+            raw_pz = entry.get("parent_z_idx")
+            if raw_pz is not None and not isinstance(raw_pz, bool):
+                try:
+                    pz = int(raw_pz)
+                except (TypeError, ValueError):
+                    continue
+                if pz in z_to_layer:
+                    si = z_to_layer[pz]
+                    if 0 <= si < n_m and si != i:
+                        out[i] = si
+                elif not z_to_layer and 0 <= pz < i and pz < n_m:
+                    out[i] = pz
+    return out
+
+
+def _derive_amodal_protected_indices(ctx: Dict[str, Any], n_layers: Optional[int] = None) -> List[int]:
+    """Derive sorted layer indices protected as active amodal bases/subparts."""
+    n_m = int(n_layers) if n_layers is not None else len(ctx.get("masks") or [])
+    if n_m <= 0:
+        return []
+    prot: set[int] = set()
+    raw_ap = ctx.get("amodal_protected_indices")
+    if isinstance(raw_ap, (list, tuple, set)):
+        for x in raw_ap:
+            if isinstance(x, bool):
+                continue
+            try:
+                xi = int(x)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= xi < n_m:
+                prot.add(xi)
+    lm = _get_layer_metadata(ctx)
+    if isinstance(lm, list):
+        for i, entry in enumerate(lm):
+            if i >= n_m or not isinstance(entry, dict):
+                continue
+            sm = str(entry.get("support_mode") or "").strip().lower()
+            if entry.get("amodal_completed") is True or sm in ("amodal_base", "occluded_subpart"):
+                prot.add(i)
+    return sorted(prot)
+
+
+def _normalize_true_aperture_bboxes_px(raw: Any) -> Optional[List[Any]]:
+    """Normalize true-aperture pixel bboxes (4-tuples or dicts with bbox_px and coord_order) using pure stdlib."""
+    if raw is None or not isinstance(raw, (list, tuple)):
+        return None
+    out: List[Any] = []
+    for item in raw:
+        if isinstance(item, (list, tuple)) and len(item) == 4:
+            try:
+                c0, c1, c2, c3 = (int(round(float(v))) for v in item)
+            except (TypeError, ValueError):
+                continue
+            if c2 > c0 and c3 > c1:
+                out.append((c0, c1, c2, c3))
+        elif isinstance(item, dict):
+            bb = item.get("bbox_px") if item.get("bbox_px") is not None else item.get("bbox")
+            if not isinstance(bb, (list, tuple)) or len(bb) != 4:
+                continue
+            try:
+                c0, c1, c2, c3 = (int(round(float(v))) for v in bb)
+            except (TypeError, ValueError):
+                continue
+            if c2 > c0 and c3 > c1:
+                ic = dict(item)
+                raw_order = str(ic.get("coord_order") or "yxyx").strip().lower()
+                ic["coord_order"] = "xyxy" if raw_order == "xyxy" else "yxyx"
+                ic["bbox_px"] = (c0, c1, c2, c3)
+                out.append(ic)
+    return out
+
+
+def _shift_true_aperture_bboxes_px(raw: Any, dx: int, dy: int) -> Any:
+    """Translate true_aperture_bboxes_px by integer (dx, dy) respecting coord_order ('xyxy' vs default 'yxyx')."""
+    norm = _normalize_true_aperture_bboxes_px(raw)
+    if norm is None:
+        return None
+    idx_x, idx_y = int(dx), int(dy)
+    if idx_x == 0 and idx_y == 0:
+        return norm
+    out: List[Any] = []
+    for item in norm:
+        if isinstance(item, tuple) and len(item) == 4:
+            y0, x0, y1, x1 = item
+            out.append((y0 + idx_y, x0 + idx_x, y1 + idx_y, x1 + idx_x))
+        elif isinstance(item, dict) and isinstance(item.get("bbox_px"), tuple):
+            c0, c1, c2, c3 = item["bbox_px"]
+            ic = dict(item)
+            coord_order = str(ic.get("coord_order") or "yxyx").strip().lower()
+            if coord_order == "xyxy":
+                ic["coord_order"] = "xyxy"
+                ic["bbox_px"] = (c0 + idx_x, c1 + idx_y, c2 + idx_x, c3 + idx_y)
+            else:
+                ic["coord_order"] = "yxyx"
+                ic["bbox_px"] = (c0 + idx_y, c1 + idx_x, c2 + idx_y, c3 + idx_x)
+            out.append(ic)
+    return out
+
+
+def _resolve_remapped_parent_idx(
+    old_child: int,
+    raw_parent: Any,
+    old_to_new: Dict[int, int],
+    new_child: int,
+    parent_chain: Dict[int, int],
+) -> Optional[int]:
+    """Resolve a parent layer index across pruning/remapping, walking surviving ancestors if needed."""
+    if raw_parent is None or isinstance(raw_parent, bool):
+        return None
+    try:
+        cur_p: Optional[int] = int(raw_parent)
+    except (TypeError, ValueError):
+        return None
+    seen: set[int] = {int(old_child)}
+    while cur_p is not None and cur_p not in seen:
+        seen.add(cur_p)
+        if cur_p in old_to_new:
+            cand = int(old_to_new[cur_p])
+            if 0 <= cand < new_child:
+                return cand
+        cur_p = parent_chain.get(cur_p)
+    return None
+
+
+def _remap_object_native_state(
+    ctx: Dict[str, Any],
+    mapped_old: Sequence[Optional[int]],
+    *,
+    pad_meta: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Remap layer_metadata (incl. parent_z_idx), support_layer_indices, amodal_protected_indices, object_assemblies, and true_aperture_bboxes_px 1:1 across mask index changes."""
+    old_to_new: Dict[int, int] = {}
+    for ni, oi in enumerate(mapped_old):
+        if oi is not None and not isinstance(oi, bool):
+            o_int = int(oi)
+            if o_int not in old_to_new:
+                old_to_new[o_int] = ni
+
+    cur_lm = _get_layer_metadata(ctx)
+    cur_sup = ctx.get("support_layer_indices")
+    parent_chain: Dict[int, int] = {}
+    z_to_old_layer: Dict[int, int] = {}
+    if isinstance(cur_lm, list):
+        for oi, entry in enumerate(cur_lm):
+            if not isinstance(entry, dict):
+                continue
+            raw_z = entry.get("z_idx")
+            if raw_z is not None and not isinstance(raw_z, bool):
+                try:
+                    z_to_old_layer[int(raw_z)] = oi
+                except (TypeError, ValueError):
+                    pass
+    if isinstance(cur_sup, dict):
+        for ok, ov in cur_sup.items():
+            if ov is None or isinstance(ok, bool) or isinstance(ov, bool):
+                continue
+            try:
+                parent_chain[int(ok)] = int(ov)
+            except (TypeError, ValueError):
+                pass
+    elif isinstance(cur_sup, (list, tuple)):
+        for ok, ov in enumerate(cur_sup):
+            if ov is None or isinstance(ov, bool):
+                continue
+            try:
+                parent_chain[int(ok)] = int(ov)
+            except (TypeError, ValueError):
+                pass
+    if isinstance(cur_lm, list):
+        for oi, entry in enumerate(cur_lm):
+            if not isinstance(entry, dict) or oi in parent_chain:
+                continue
+            raw_s = entry.get("support_layer_idx")
+            if raw_s is not None and not isinstance(raw_s, bool):
+                try:
+                    si = int(raw_s)
+                    if 0 <= si < oi:
+                        parent_chain[oi] = si
+                        continue
+                except (TypeError, ValueError):
+                    pass
+            raw_p = entry.get("parent_z_idx")
+            if raw_p is not None and not isinstance(raw_p, bool):
+                try:
+                    pz = int(raw_p)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= pz < oi and (not z_to_old_layer or z_to_old_layer.get(pz, pz) == pz):
+                    parent_chain[oi] = pz
+                elif pz in z_to_old_layer and 0 <= z_to_old_layer[pz] < oi:
+                    parent_chain[oi] = z_to_old_layer[pz]
+
+    if isinstance(cur_lm, list):
+        remapped_lm = _remap_layer_seq(cur_lm, mapped_old, pad_value=pad_meta or {})
+        for ni, entry in enumerate(remapped_lm):
+            if not isinstance(entry, dict):
+                continue
+            oi_raw = mapped_old[ni] if ni < len(mapped_old) else None
+            oi_int = int(oi_raw) if (oi_raw is not None and not isinstance(oi_raw, bool)) else ni
+            if "layer_idx" in entry:
+                entry["layer_idx"] = ni
+            if "z_idx" in entry:
+                entry["z_idx"] = ni
+            old_sup = entry.get("support_layer_idx")
+            new_sup = _resolve_remapped_parent_idx(oi_int, old_sup, old_to_new, ni, parent_chain)
+            if new_sup is not None:
+                entry["support_layer_idx"] = new_sup
+                if "parent_z_idx" in entry:
+                    entry["parent_z_idx"] = new_sup
+            else:
+                entry.pop("support_layer_idx", None)
+                old_pz = entry.get("parent_z_idx")
+                if old_pz is not None and not isinstance(old_pz, bool):
+                    try:
+                        pz_int = int(old_pz)
+                    except (TypeError, ValueError):
+                        pz_int = -1
+                    mapped_pz_src = (
+                        z_to_old_layer[pz_int]
+                        if (
+                            pz_int in z_to_old_layer
+                            and z_to_old_layer.get(pz_int, pz_int) != pz_int
+                            and pz_int not in old_to_new
+                        )
+                        else pz_int
+                    )
+                    new_pz = _resolve_remapped_parent_idx(oi_int, mapped_pz_src, old_to_new, ni, parent_chain)
+                    if new_pz is not None:
+                        entry["parent_z_idx"] = new_pz
+                    else:
+                        entry.pop("parent_z_idx", None)
+        _set_layer_metadata(ctx, remapped_lm)
+
+    if isinstance(cur_sup, dict):
+        new_sup_map: Dict[int, int] = {}
+        for ok, ov in cur_sup.items():
+            if ov is None or isinstance(ok, bool) or isinstance(ov, bool):
+                continue
+            try:
+                oki = int(ok)
+            except (TypeError, ValueError):
+                continue
+            if oki not in old_to_new:
+                continue
+            nki = old_to_new[oki]
+            nvi = _resolve_remapped_parent_idx(oki, ov, old_to_new, nki, parent_chain)
+            if nvi is not None:
+                new_sup_map[nki] = nvi
+        ctx["support_layer_indices"] = new_sup_map
+    elif isinstance(cur_sup, (list, tuple)):
+        new_sup_map = {}
+        for oki, ov in enumerate(cur_sup):
+            if ov is None or isinstance(ov, bool) or oki not in old_to_new:
+                continue
+            nki = old_to_new[oki]
+            nvi = _resolve_remapped_parent_idx(oki, ov, old_to_new, nki, parent_chain)
+            if nvi is not None:
+                new_sup_map[nki] = nvi
+        ctx["support_layer_indices"] = new_sup_map
+
+    cur_ap = ctx.get("amodal_protected_indices")
+    if isinstance(cur_ap, (list, tuple, set)):
+        ctx["amodal_protected_indices"] = sorted({
+            old_to_new[int(i)]
+            for i in cur_ap
+            if not isinstance(i, bool) and int(i) in old_to_new
+        })
+
+    cur_oa = ctx.get("object_assemblies")
+    if isinstance(cur_oa, list):
+        remapped_asms: List[Dict[str, Any]] = []
+        for asm in cur_oa:
+            if not isinstance(asm, dict):
+                continue
+            raw_parts = asm.get("parts")
+            new_parts: List[Dict[str, Any]] = []
+            seen_pz: set[int] = set()
+            if isinstance(raw_parts, (list, tuple)):
+                for pt in raw_parts:
+                    if not isinstance(pt, dict) or pt.get("z_idx") is None or isinstance(pt.get("z_idx"), bool):
+                        continue
+                    try:
+                        oz = int(pt["z_idx"])
+                    except (TypeError, ValueError):
+                        continue
+                    if oz not in old_to_new:
+                        continue
+                    nz = int(old_to_new[oz])
+                    if nz in seen_pz:
+                        continue
+                    seen_pz.add(nz)
+                    np_dict = dict(pt)
+                    np_dict["z_idx"] = nz
+                    if "layer_idx" in np_dict:
+                        np_dict["layer_idx"] = nz
+                    old_pt_sup = np_dict.get("support_layer_idx")
+                    new_pt_sup = _resolve_remapped_parent_idx(oz, old_pt_sup, old_to_new, nz, parent_chain)
+                    if new_pt_sup is not None:
+                        np_dict["support_layer_idx"] = new_pt_sup
+                    else:
+                        np_dict.pop("support_layer_idx", None)
+                    old_pt_pz = np_dict.get("parent_z_idx")
+                    new_pt_pz = _resolve_remapped_parent_idx(oz, old_pt_pz, old_to_new, nz, parent_chain)
+                    if new_pt_pz is not None:
+                        np_dict["parent_z_idx"] = new_pt_pz
+                    else:
+                        np_dict.pop("parent_z_idx", None)
+                    new_parts.append(np_dict)
+            if raw_parts and not new_parts:
+                continue
+            asm_c = dict(asm)
+            asm_c["parts"] = new_parts
+            raw_bz = asm_c.get("base_z_idx")
+            if raw_bz is not None and not isinstance(raw_bz, bool):
+                try:
+                    ob = int(raw_bz)
+                except (TypeError, ValueError):
+                    ob = -1
+                if ob in old_to_new:
+                    asm_c["base_z_idx"] = int(old_to_new[ob])
+                elif new_parts:
+                    amodal_bases = [
+                        int(p["z_idx"]) for p in new_parts
+                        if str(p.get("support_mode") or "").strip().lower() == "amodal_base"
+                    ]
+                    asm_c["base_z_idx"] = amodal_bases[0] if amodal_bases else min(int(p["z_idx"]) for p in new_parts)
+            elif new_parts:
+                amodal_bases = [
+                    int(p["z_idx"]) for p in new_parts
+                    if str(p.get("support_mode") or "").strip().lower() == "amodal_base"
+                ]
+                asm_c["base_z_idx"] = amodal_bases[0] if amodal_bases else min(int(p["z_idx"]) for p in new_parts)
+            raw_aps = asm_c.get("true_apertures")
+            if isinstance(raw_aps, (list, tuple)):
+                new_aps: List[Dict[str, Any]] = []
+                for ap in raw_aps:
+                    if not isinstance(ap, dict):
+                        continue
+                    ap_c = dict(ap)
+                    raw_rz = ap_c.get("reveals_z_idx")
+                    if raw_rz is not None and not isinstance(raw_rz, bool):
+                        try:
+                            orz = int(raw_rz)
+                        except (TypeError, ValueError):
+                            orz = 0
+                        if orz in old_to_new:
+                            ap_c["reveals_z_idx"] = int(old_to_new[orz])
+                        else:
+                            low_cands = [int(old_to_new[ok]) for ok in old_to_new if ok <= orz]
+                            ap_c["reveals_z_idx"] = max(low_cands) if low_cands else 0
+                    new_aps.append(ap_c)
+                asm_c["true_apertures"] = new_aps
+            remapped_asms.append(asm_c)
+        ctx["object_assemblies"] = normalize_object_assemblies(remapped_asms)
+
+    cur_tap = ctx.get("true_aperture_bboxes_px")
+    if isinstance(cur_tap, list):
+        remapped_tap: List[Any] = []
+        for rec in cur_tap:
+            if isinstance(rec, dict):
+                rec_c = dict(rec)
+                raw_rz = rec_c.get("reveals_z_idx")
+                if raw_rz is not None and not isinstance(raw_rz, bool):
+                    try:
+                        orz = int(raw_rz)
+                    except (TypeError, ValueError):
+                        orz = 0
+                    if orz in old_to_new:
+                        rec_c["reveals_z_idx"] = int(old_to_new[orz])
+                    else:
+                        low_cands = [int(old_to_new[ok]) for ok in old_to_new if ok <= orz]
+                        rec_c["reveals_z_idx"] = max(low_cands) if low_cands else 0
+                remapped_tap.append(rec_c)
+            else:
+                remapped_tap.append(rec)
+        ctx["true_aperture_bboxes_px"] = _normalize_true_aperture_bboxes_px(remapped_tap)
+
+
+def _shift_object_native_indices(
+    ctx: Dict[str, Any],
+    delta: int,
+    *,
+    n_new: Optional[int] = None,
+    pad_front_meta: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Shift layer_metadata, support_layer_indices, and amodal_protected_indices when front layers are inserted/removed."""
+    d_int = int(delta)
+    if d_int == 0:
+        return
+    tot = int(n_new) if n_new is not None else len(ctx.get("masks") or [])
+    if tot <= 0:
+        return
+    if d_int > 0:
+        mapped_old: List[Optional[int]] = ([None] * min(d_int, tot)) + list(range(max(0, tot - d_int)))
+    else:
+        mapped_old = list(range(-d_int, tot - d_int))
+    _remap_object_native_state(ctx, mapped_old, pad_meta=pad_front_meta or {})
 
 
 def _point_in_ring_mm(px: float, py: float, ring: Sequence[Tuple[float, float]]) -> bool:
@@ -440,10 +925,10 @@ def _sync_multipiece_and_swatches(ctx: Dict[str, Any]) -> None:
             "spacer_layers": int(pl.get("spacer_layers", 0)) if isinstance(pl, dict) else 0,
         }
         l_meta = layer_meta_list[lidx] if (0 <= lidx < len(layer_meta_list) and isinstance(layer_meta_list[lidx], dict)) else {}
-        for opt_k in ("ramp_group", "texture_op", "depth_zone_id", "sub_stack_bonding", "layer_thickness_mm", "paper_finish"):
+        for opt_k in _LAYER_META_CANONICAL_KEYS:
             val = s.get(opt_k) if s.get(opt_k) is not None else l_meta.get(opt_k)
             if val is not None:
-                row[opt_k] = val
+                row[opt_k] = list(val) if isinstance(val, (list, tuple)) else val
         if "sub_stack_bonding" not in row and 0 <= lidx < len(sub_stack_list) and sub_stack_list[lidx]:
             row["sub_stack_bonding"] = str(sub_stack_list[lidx])
         if is_active_mp:
@@ -808,6 +1293,8 @@ def _on_adapt_scene(ctx: Dict[str, Any]) -> str:
             plan_dict["composition_strategy"] = str(plan_dict["rationale"] or "")
         if "raw_plan" not in plan_dict:
             plan_dict["raw_plan"] = dict(raw_plan) if isinstance(raw_plan, dict) else {}
+        if isinstance(plan_dict.get("object_assemblies"), list):
+            plan_dict["object_assemblies"] = normalize_object_assemblies(plan_dict["object_assemblies"])
     else:
         adapted_rgb, plan_dict = scene_adapter.adapt_scene(
             ctx["img_rgb"],
@@ -868,6 +1355,11 @@ def _on_skip_adapt_scene(ctx: Dict[str, Any]) -> str:
             if isinstance(plan, dict) and isinstance(plan.get("focal_heroes"), list)
             else None
         )
+        saved_object_assemblies = (
+            normalize_object_assemblies(plan["object_assemblies"])
+            if isinstance(plan, dict) and isinstance(plan.get("object_assemblies"), list)
+            else None
+        )
         peeler_res = scene_adapter.peel_scene(
             ctx["adapted_rgb"],
             plan,
@@ -885,6 +1377,8 @@ def _on_skip_adapt_scene(ctx: Dict[str, Any]) -> str:
                 plan["hero_summaries"] = saved_hero_summaries
             if saved_focal_heroes is not None:
                 plan["focal_heroes"] = saved_focal_heroes
+            if saved_object_assemblies is not None:
+                plan["object_assemblies"] = saved_object_assemblies
     return "SceneAdapter.adapted"
 
 
@@ -932,6 +1426,22 @@ def _on_decompose(ctx: Dict[str, Any]) -> str:
     n_dec = len(dec["masks"])
     raw_dec_lm = dec.get("layer_metadata") if dec.get("layer_metadata") is not None else dec.get("layer_meta")
     _set_layer_metadata(ctx, raw_dec_lm if isinstance(raw_dec_lm, list) else None, interior=True)
+    ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, n_dec)
+    ctx["interior_support_layer_indices"] = dict(ctx["support_layer_indices"])
+    ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, n_dec)
+    ctx["interior_amodal_protected_indices"] = list(ctx["amodal_protected_indices"])
+    raw_tap = (
+        dec.get("true_aperture_bboxes_px")
+        if dec.get("true_aperture_bboxes_px") is not None
+        else dec.get("true_aperture_boxes")
+    )
+    norm_tap = _normalize_true_aperture_bboxes_px(raw_tap)
+    ctx["true_aperture_bboxes_px"] = norm_tap
+    ctx["interior_true_aperture_bboxes_px"] = _normalize_true_aperture_bboxes_px(norm_tap)
+    if isinstance(dec.get("object_assemblies"), list):
+        norm_oa = normalize_object_assemblies(dec["object_assemblies"])
+        ctx["object_assemblies"] = norm_oa
+        ctx["interior_object_assemblies"] = normalize_object_assemblies(norm_oa)
     raw_ssb = dec.get("sub_stack_bondings")
     if isinstance(raw_ssb, list) and len(raw_ssb) == n_dec:
         ctx["sub_stack_bondings"] = [str(b) for b in raw_ssb]
@@ -977,7 +1487,18 @@ def _on_decompose(ctx: Dict[str, Any]) -> str:
     ctx["pin_centers"] = []
     ctx["pin_centers_mm"] = []
     ctx["pinned_tail"] = int(dec.get("banner_layers_pinned") or 0)
-    ctx["budget_compressed"] = False
+    plan_z_planes = (ctx.get("adaptation_plan") or {}).get("z_planes") or []
+    plan_z_swatches = {
+        str(p.get("swatch_hex") or "").strip().upper()
+        for p in plan_z_planes
+        if isinstance(p, dict) and str(p.get("swatch_hex") or "").strip()
+    }
+    ctx["budget_compressed"] = bool(
+        dec.get("budget_compressed")
+        or dec.get("compressed")
+        or (plan_z_swatches and n_dec < len(plan_z_swatches))
+        or (plan_z_planes and target_int < len(plan_z_planes) and n_dec < len(plan_z_planes))
+    )
     ctx["hero_shift_dx_px"] = 0
     ctx["hero_shift_dy_px"] = 0
     for _tk in (
@@ -1025,20 +1546,64 @@ def _on_prepare_edit_stack(ctx: Dict[str, Any]) -> str:
     )
     ctx["interior_bondings"] = list(full_interior_bondings)
 
+    int_lm = ctx.get("interior_layer_metadata") if ctx.get("interior_layer_metadata") is not None else ctx.get("interior_layer_meta")
+    int_sup = ctx.get("interior_support_layer_indices")
+    int_ap = ctx.get("interior_amodal_protected_indices")
+    int_tap = ctx.get("interior_true_aperture_bboxes_px")
+    int_oa = ctx.get("interior_object_assemblies")
+    if isinstance(int_lm, list) and len(int_lm) == len(raw_masks):
+        _set_layer_metadata(ctx, int_lm)
+    if int_sup is not None:
+        ctx["support_layer_indices"] = dict(int_sup) if isinstance(int_sup, dict) else int_sup
+    if int_ap is not None:
+        ctx["amodal_protected_indices"] = list(int_ap)
+    if int_tap is not None:
+        ctx["true_aperture_bboxes_px"] = _normalize_true_aperture_bboxes_px(int_tap)
+    if isinstance(int_oa, list):
+        ctx["object_assemblies"] = normalize_object_assemblies(int_oa)
+    raw_amodal_prot = _derive_amodal_protected_indices(ctx, len(raw_masks))
+
     target_int = max(
         3,
         min(int(MAX_LAYERS), int(sp.max_layers)) - total_layer_overhead(sp.mode, sp.frame_shape, sp.custom_text),
     )
     mp_persisted = [dict(m) for m in (ctx.get("interior_multipiece_layers") or [])] if sp.allow_multipiece_applique else []
     compressed = False
+    comp_kept_idxs: Optional[List[int]] = None
     bondings = list(full_interior_bondings)
     if len(masks) > target_int:
         if mp_persisted:
-            masks, cols, pens, mp_persisted, bondings = layer_stack.compress_preserving_multipiece(
-                masks, cols, pens, mp_persisted, target_int, ppm=base_ppm, mode=sp.mode
+            comp_kw = _filter_kwargs(
+                layer_stack.compress_preserving_multipiece,
+                {
+                    "protected_indices": raw_amodal_prot or None,
+                    "amodal_protected_indices": raw_amodal_prot or None,
+                    "return_kept_indices": True,
+                },
             )
+            comp_res = layer_stack.compress_preserving_multipiece(
+                masks, cols, pens, mp_persisted, target_int, ppm=base_ppm, mode=sp.mode, **comp_kw
+            )
+            if isinstance(comp_res, tuple) and len(comp_res) >= 6:
+                masks, cols, pens, mp_persisted, bondings, comp_kept_idxs = comp_res[:6]
+            else:
+                masks, cols, pens, mp_persisted, bondings = comp_res[:5]
         else:
-            masks, cols, pens = layer_stack.compress(masks, cols, pens, target_int, ppm=base_ppm, mode=sp.mode)
+            comp_kw = _filter_kwargs(
+                layer_stack.compress,
+                {
+                    "protected_indices": raw_amodal_prot or None,
+                    "amodal_protected_indices": raw_amodal_prot or None,
+                    "return_kept_indices": True,
+                },
+            )
+            comp_res = layer_stack.compress(
+                masks, cols, pens, target_int, ppm=base_ppm, mode=sp.mode, **comp_kw
+            )
+            if isinstance(comp_res, tuple) and len(comp_res) >= 4:
+                masks, cols, pens, comp_kept_idxs = comp_res[:4]
+            else:
+                masks, cols, pens = comp_res[:3]
             bondings = layer_stack.assign_physical_bondings(masks, base_ppm, sp.mode)
         compressed = True
 
@@ -1053,21 +1618,57 @@ def _on_prepare_edit_stack(ctx: Dict[str, Any]) -> str:
     ctx["pen_draw_paths"] = pens
     ctx["bondings"] = bondings
     ctx["desired_bondings"] = list(bondings)
-    int_lm = ctx.get("interior_layer_metadata") if ctx.get("interior_layer_metadata") is not None else ctx.get("interior_layer_meta")
-    _set_layer_metadata(
-        ctx,
-        int_lm if (not compressed and isinstance(int_lm, list) and len(int_lm) == len(masks)) else None,
-    )
     int_ssb = ctx.get("interior_sub_stack_bondings")
-    if not compressed and isinstance(int_ssb, list) and len(int_ssb) == len(masks):
-        ctx["sub_stack_bondings"] = list(int_ssb)
-    elif not compressed:
-        derived_edit_ssb = _derive_sub_stack_bondings_from_meta(int_lm, len(masks), bondings)
-        ctx["sub_stack_bondings"] = derived_edit_ssb
-        if derived_edit_ssb is not None:
-            ctx["interior_sub_stack_bondings"] = list(derived_edit_ssb)
+    if not compressed:
+        _set_layer_metadata(
+            ctx,
+            int_lm if (isinstance(int_lm, list) and len(int_lm) == len(masks)) else None,
+        )
+        ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(masks))
+        ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, len(masks))
+        if int_tap is not None:
+            ctx["true_aperture_bboxes_px"] = _normalize_true_aperture_bboxes_px(int_tap)
+        if isinstance(int_ssb, list) and len(int_ssb) == len(masks):
+            ctx["sub_stack_bondings"] = list(int_ssb)
+        else:
+            derived_edit_ssb = _derive_sub_stack_bondings_from_meta(int_lm, len(masks), bondings)
+            ctx["sub_stack_bondings"] = derived_edit_ssb
+            if derived_edit_ssb is not None:
+                ctx["interior_sub_stack_bondings"] = list(derived_edit_ssb)
     else:
-        ctx["sub_stack_bondings"] = None
+        mapped_comp: Optional[List[Optional[int]]] = None
+        if isinstance(comp_kept_idxs, (list, tuple)) and len(comp_kept_idxs) == len(masks):
+            mapped_comp = [int(i) for i in comp_kept_idxs]
+        else:
+            _, _, cand_mapped = _preserve_unmodified_vector_state(
+                raw_masks, masks, None, None, return_mapping=True
+            )
+            if isinstance(cand_mapped, list) and len(cand_mapped) == len(masks) and any(x is not None for x in cand_mapped):
+                mapped_comp = cand_mapped
+        if mapped_comp is not None:
+            has_valid_lm = isinstance(int_lm, list) and len(int_lm) == len(raw_masks)
+            if has_valid_lm:
+                ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(raw_masks))
+                ctx["amodal_protected_indices"] = list(raw_amodal_prot)
+            else:
+                _set_layer_metadata(ctx, None)
+                ctx["support_layer_indices"] = {}
+                ctx["amodal_protected_indices"] = []
+            _remap_object_native_state(ctx, mapped_comp)
+            if has_valid_lm:
+                ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(masks))
+                ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, len(masks))
+                if isinstance(int_ssb, list) and len(int_ssb) == len(raw_masks):
+                    ctx["sub_stack_bondings"] = _remap_layer_seq(int_ssb, mapped_comp, pad_value="FLAT_GLUE")
+                else:
+                    ctx["sub_stack_bondings"] = _derive_sub_stack_bondings_from_meta(_get_layer_metadata(ctx), len(masks), bondings)
+            else:
+                ctx["sub_stack_bondings"] = None
+        else:
+            _set_layer_metadata(ctx, None)
+            ctx["support_layer_indices"] = {}
+            ctx["amodal_protected_indices"] = []
+            ctx["sub_stack_bondings"] = None
     int_vr = _normalize_vector_rings_mm(ctx.get("interior_vector_rings_mm"), len(masks))
     ctx["vector_rings_mm"] = list(int_vr) if (not compressed and isinstance(int_vr, list)) else None
     ctx["vector_layer_paths_pt"] = None
@@ -1099,9 +1700,148 @@ def _on_prepare_edit_stack(ctx: Dict[str, Any]) -> str:
     return "LayerStack.ready"
 
 
+def _remap_plan_assemblies_to_interior(
+    plan_assemblies: Any,
+    int_lm: Any,
+    n_int: int,
+) -> List[Dict[str, Any]]:
+    """Remap or filter uncompressed plan object_assemblies to persisted interior layer indices."""
+    norm_asms = normalize_object_assemblies(plan_assemblies)
+    if not norm_asms or n_int <= 0:
+        return norm_asms if n_int <= 0 else []
+
+    old_to_new: Dict[int, int] = {}
+    role_to_new: Dict[Tuple[str, str], int] = {}
+    if isinstance(int_lm, list) and len(int_lm) == n_int:
+        for li, entry in enumerate(int_lm):
+            if not isinstance(entry, dict):
+                continue
+            raw_z = entry.get("z_idx")
+            if raw_z is not None and not isinstance(raw_z, bool):
+                try:
+                    zi = int(raw_z)
+                    if zi >= 0 and zi not in old_to_new:
+                        old_to_new[zi] = li
+                except (TypeError, ValueError):
+                    pass
+            prole = str(entry.get("part_role") or "").strip()
+            aids = entry.get("assembly_ids")
+            if prole and isinstance(aids, (list, tuple)):
+                for aid in aids:
+                    aid_s = str(aid or "").strip()
+                    if aid_s:
+                        role_to_new.setdefault((aid_s, prole), li)
+
+    has_meta_map = bool(old_to_new or role_to_new)
+    out: List[Dict[str, Any]] = []
+    for asm in norm_asms:
+        aid = str(asm.get("assembly_id") or "").strip()
+        raw_parts = asm.get("parts") or []
+        new_parts: List[Dict[str, Any]] = []
+        seen_pz: set[int] = set()
+        part_old_to_new: Dict[int, int] = {}
+        for pt in raw_parts:
+            if not isinstance(pt, dict) or pt.get("z_idx") is None or isinstance(pt.get("z_idx"), bool):
+                continue
+            oz = int(pt["z_idx"])
+            prole = str(pt.get("part_role") or "").strip()
+            if has_meta_map:
+                nz = old_to_new.get(oz)
+                if nz is None and aid and prole:
+                    nz = role_to_new.get((aid, prole))
+            else:
+                nz = oz if 0 <= oz < n_int else None
+            if nz is None or not (0 <= nz < n_int):
+                continue
+            part_old_to_new.setdefault(oz, nz)
+            if nz in seen_pz:
+                continue
+            seen_pz.add(nz)
+            pt_c = dict(pt)
+            pt_c["z_idx"] = nz
+            if "layer_idx" in pt_c:
+                pt_c["layer_idx"] = nz
+            for pk in ("support_layer_idx", "parent_z_idx"):
+                raw_p = pt_c.get(pk)
+                if raw_p is None or isinstance(raw_p, bool):
+                    pt_c.pop(pk, None)
+                    continue
+                op = int(raw_p)
+                if has_meta_map:
+                    np_idx = part_old_to_new.get(op, old_to_new.get(op))
+                else:
+                    np_idx = op if 0 <= op < n_int else None
+                if np_idx is not None and 0 <= np_idx < nz:
+                    pt_c[pk] = np_idx
+                else:
+                    pt_c.pop(pk, None)
+            new_parts.append(pt_c)
+        if raw_parts and not new_parts:
+            continue
+        asm_c = dict(asm)
+        asm_c["parts"] = new_parts
+        raw_bz = asm_c.get("base_z_idx")
+        if raw_bz is not None and not isinstance(raw_bz, bool):
+            ob = int(raw_bz)
+            nb = part_old_to_new.get(ob, old_to_new.get(ob) if has_meta_map else (ob if 0 <= ob < n_int else None))
+            if nb is not None and 0 <= nb < n_int:
+                asm_c["base_z_idx"] = nb
+            elif new_parts:
+                amodal_bases = [int(p["z_idx"]) for p in new_parts if p.get("support_mode") == "amodal_base"]
+                asm_c["base_z_idx"] = amodal_bases[0] if amodal_bases else min(int(p["z_idx"]) for p in new_parts)
+            else:
+                asm_c.pop("base_z_idx", None)
+        raw_aps = asm_c.get("true_apertures")
+        if isinstance(raw_aps, list):
+            new_aps: List[Dict[str, Any]] = []
+            for ap in raw_aps:
+                if not isinstance(ap, dict):
+                    continue
+                ap_c = dict(ap)
+                raw_rz = ap_c.get("reveals_z_idx")
+                if raw_rz is not None and not isinstance(raw_rz, bool):
+                    orz = int(raw_rz)
+                    if has_meta_map:
+                        if orz in old_to_new and 0 <= old_to_new[orz] < n_int:
+                            ap_c["reveals_z_idx"] = old_to_new[orz]
+                        else:
+                            low = [old_to_new[k] for k in old_to_new if k <= orz and 0 <= old_to_new[k] < n_int]
+                            ap_c["reveals_z_idx"] = max(low) if low else 0
+                    else:
+                        ap_c["reveals_z_idx"] = orz if 0 <= orz < n_int else 0
+                new_aps.append(ap_c)
+            asm_c["true_apertures"] = new_aps
+        out.append(asm_c)
+    return normalize_object_assemblies(out)
+
+
 def _on_prepare_layers_resume(ctx: Dict[str, Any]) -> str:
     """Single-concept SyncRule: resume directly from persisted interior layers (zero raster regen or decomposition)."""
     ctx["spec"] = validate_and_normalize_spec(ctx["spec"])
+    raw_masks = ctx.get("interior_masks") or []
+    n_int = len(raw_masks)
+    int_oa = ctx.get("interior_object_assemblies")
+    norm_int_oa = normalize_object_assemblies(int_oa) if isinstance(int_oa, list) else []
+    cur_oa = ctx.get("object_assemblies")
+    norm_cur_oa = normalize_object_assemblies(cur_oa) if isinstance(cur_oa, list) else []
+    if norm_int_oa:
+        ctx["object_assemblies"] = norm_int_oa
+    elif norm_cur_oa:
+        ctx["object_assemblies"] = norm_cur_oa
+    elif not isinstance(int_oa, list):
+        plan = ctx.get("adaptation_plan")
+        if isinstance(plan, dict) and isinstance(plan.get("object_assemblies"), list) and plan["object_assemblies"]:
+            int_lm = (
+                ctx.get("interior_layer_metadata")
+                if ctx.get("interior_layer_metadata") is not None
+                else ctx.get("interior_layer_meta")
+            )
+            ctx["object_assemblies"] = _remap_plan_assemblies_to_interior(
+                plan["object_assemblies"], int_lm, n_int
+            )
+    int_tap = ctx.get("interior_true_aperture_bboxes_px")
+    if int_tap is not None:
+        ctx["true_aperture_bboxes_px"] = _normalize_true_aperture_bboxes_px(int_tap)
     return _on_prepare_edit_stack(ctx)
 
 
@@ -1122,6 +1862,10 @@ def _on_weld_eyelet(ctx: Dict[str, Any]) -> str:
     ctx["target_h_mm"] = new_h_mm
     ctx["hero_shift_dx_px"] = int(ctx.get("hero_shift_dx_px", 0)) + int(dx)
     ctx["hero_shift_dy_px"] = int(ctx.get("hero_shift_dy_px", 0)) + int(dy)
+    if (int(dx) != 0 or int(dy) != 0) and ctx.get("true_aperture_bboxes_px") is not None:
+        ctx["true_aperture_bboxes_px"] = _shift_true_aperture_bboxes_px(
+            ctx["true_aperture_bboxes_px"], int(dx), int(dy)
+        )
     return "LayerStack.shaped"
 
 
@@ -1183,6 +1927,10 @@ def _on_harden_stack(ctx: Dict[str, Any]) -> str:
         if t_fin != "glitter":
             matte_text_snapshot = old_masks[t_idx_pre]
     mp_in = list(ctx.get("multipiece_layer_indices") or []) if sp.allow_multipiece_applique else None
+    sup_map = _derive_support_layer_indices(ctx, len(old_masks))
+    amodal_prot = _derive_amodal_protected_indices(ctx, len(old_masks))
+    eff_lm_h = _get_layer_metadata(ctx)
+    tap_boxes = _normalize_true_aperture_bboxes_px(ctx.get("true_aperture_bboxes_px"))
     hard_kw = _filter_kwargs(
         peel_integrity.harden_stack,
         {
@@ -1190,6 +1938,11 @@ def _on_harden_stack(ctx: Dict[str, Any]) -> str:
             "palette_finishes": getattr(sp, "palette_finishes", None),
             "style_profile": style_prof,
             "lettering_mode": str(getattr(sp, "lettering_mode", "stencil_cutout") or "stencil_cutout"),
+            "support_layer_indices": sup_map or None,
+            "amodal_protected_indices": amodal_prot or None,
+            "true_aperture_bboxes_px": tap_boxes,
+            "layer_metadata": eff_lm_h,
+            "layer_meta": eff_lm_h,
         },
     )
     masks, cols, bondings, pens, hard_log = peel_integrity.harden_stack(
@@ -1256,13 +2009,23 @@ def _on_harden_stack(ctx: Dict[str, Any]) -> str:
     ctx["vector_rings_mm"] = new_vr
     if new_vp is not None:
         ctx["vector_layer_paths_pt"] = new_vp
-    if len(masks) != len(old_masks):
-        cur_lm = _get_layer_metadata(ctx)
-        if isinstance(cur_lm, list):
-            _set_layer_metadata(ctx, _remap_layer_seq(cur_lm, mapped_old, pad_value={}))
+    non_identity_keep = bool(
+        isinstance(kept_idxs, list)
+        and len(kept_idxs) == len(masks)
+        and list(kept_idxs) != list(range(len(old_masks)))
+    )
+    if len(masks) != len(old_masks) or non_identity_keep:
+        ctx["support_layer_indices"] = sup_map
+        ctx["amodal_protected_indices"] = amodal_prot
+        _remap_object_native_state(ctx, mapped_old)
+        ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(masks))
+        ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, len(masks))
         cur_ssb = ctx.get("sub_stack_bondings")
         if isinstance(cur_ssb, list):
             ctx["sub_stack_bondings"] = _remap_layer_seq(cur_ssb, mapped_old, pad_value="FLAT_GLUE")
+    else:
+        ctx["support_layer_indices"] = sup_map
+        ctx["amodal_protected_indices"] = amodal_prot
     if sp.allow_multipiece_applique and isinstance(hard_log, dict) and "multipiece_layer_indices" in hard_log:
         remapped_mp = sorted({int(i) for i in hard_log["multipiece_layer_indices"] if 0 <= int(i) < len(masks)})
         ctx["multipiece_layer_indices"] = remapped_mp
@@ -1317,6 +2080,10 @@ def _on_weld_banner(ctx: Dict[str, Any]) -> str:
                 "font_style": str(getattr(sp, "font_style", "auto") or "auto"),
                 "lettering_mode": str(getattr(sp, "lettering_mode", "stencil_cutout") or "stencil_cutout"),
                 "style_profile": str(getattr(sp, "style_profile", "classic") or "classic"),
+                "layer_metadata": _get_layer_metadata(ctx),
+                "support_layer_indices": _derive_support_layer_indices(ctx),
+                "amodal_protected_indices": _derive_amodal_protected_indices(ctx),
+                "true_aperture_bboxes_px": ctx.get("true_aperture_bboxes_px"),
             },
         )
     )
@@ -1335,30 +2102,65 @@ def _on_weld_banner(ctx: Dict[str, Any]) -> str:
     ctx["bondings"] = b_res["bondings"]
     ctx["desired_bondings"] = list(ctx["bondings"])
     n_pin_sb = int(b_res.get("banner_layers_pinned", 2))
+    mapped_wb: Optional[List[int]] = None
+    if isinstance(b_res.get("kept_indices"), list):
+        mapped_wb = [int(i) for i in b_res["kept_indices"]]
+        _remap_object_native_state(ctx, mapped_wb)
     is_contour_sb = str(getattr(sp, "style_profile", "classic") or "classic").strip().lower() == "contour_relief"
     cur_ssb_sb = ctx.get("sub_stack_bondings")
-    if isinstance(cur_ssb_sb, list) and len(cur_ssb_sb) + n_pin_sb == len(ctx["masks"]):
-        ssb_ext = list(cur_ssb_sb)
-        for bi_add in ctx["bondings"][-n_pin_sb:]:
-            ssb_ext.append(
-                "FOAM_SPACER"
-                if str(bi_add).strip().upper() == "FOAM_TAPE"
-                else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
-            )
-        ctx["sub_stack_bondings"] = ssb_ext
+    if isinstance(cur_ssb_sb, list):
+        if mapped_wb is not None and len(mapped_wb) == len(ctx["masks"]) and len(cur_ssb_sb) + n_pin_sb != len(ctx["masks"]):
+            ssb_ext = _remap_layer_seq(cur_ssb_sb, mapped_wb, pad_value="FLAT_GLUE")
+            for bi_pos in range(max(0, len(ctx["masks"]) - n_pin_sb), len(ctx["masks"])):
+                bi_add = ctx["bondings"][bi_pos]
+                ssb_ext[bi_pos] = (
+                    "FOAM_SPACER"
+                    if str(bi_add).strip().upper() == "FOAM_TAPE"
+                    else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
+                )
+            ctx["sub_stack_bondings"] = ssb_ext
+        elif len(cur_ssb_sb) + n_pin_sb == len(ctx["masks"]):
+            ssb_ext = list(cur_ssb_sb)
+            for bi_add in ctx["bondings"][-n_pin_sb:]:
+                ssb_ext.append(
+                    "FOAM_SPACER"
+                    if str(bi_add).strip().upper() == "FOAM_TAPE"
+                    else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
+                )
+            ctx["sub_stack_bondings"] = ssb_ext
     cur_lm_sb = _get_layer_metadata(ctx)
-    if isinstance(cur_lm_sb, list) and len(cur_lm_sb) + n_pin_sb == len(ctx["masks"]):
-        lm_ext = list(cur_lm_sb)
-        for k_pin in range(n_pin_sb):
-            li_pin = len(lm_ext)
-            b_pin = str(ctx["bondings"][li_pin]).strip().upper()
-            ssb_pin = "FOAM_SPACER" if b_pin == "FOAM_TAPE" else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
-            lm_ext.append({
-                "layer_idx": li_pin,
-                "role": "greeting_plaque" if k_pin == 0 else "greeting_stencil_text",
-                "sub_stack_bonding": ssb_pin,
-            })
-        _set_layer_metadata(ctx, lm_ext)
+    if isinstance(cur_lm_sb, list) and n_pin_sb > 0:
+        if len(cur_lm_sb) + n_pin_sb == len(ctx["masks"]):
+            lm_ext = list(cur_lm_sb)
+            for k_pin in range(n_pin_sb):
+                li_pin = len(lm_ext)
+                b_pin = str(ctx["bondings"][li_pin]).strip().upper()
+                ssb_pin = "FOAM_SPACER" if b_pin == "FOAM_TAPE" else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
+                lm_ext.append({
+                    "layer_idx": li_pin,
+                    "role": "greeting_plaque" if k_pin == 0 else "greeting_stencil_text",
+                    "sub_stack_bonding": ssb_pin,
+                })
+            _set_layer_metadata(ctx, lm_ext)
+        elif len(cur_lm_sb) == len(ctx["masks"]):
+            lm_ext = list(cur_lm_sb)
+            pin_start = max(0, len(lm_ext) - n_pin_sb)
+            for k_pin in range(n_pin_sb):
+                li_pin = pin_start + k_pin
+                b_pin = str(ctx["bondings"][li_pin]).strip().upper()
+                ssb_pin = "FOAM_SPACER" if b_pin == "FOAM_TAPE" else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
+                lm_ext[li_pin] = {
+                    "layer_idx": li_pin,
+                    "role": "greeting_plaque" if k_pin == 0 else "greeting_stencil_text",
+                    "sub_stack_bonding": ssb_pin,
+                }
+            _set_layer_metadata(ctx, lm_ext)
+    wb_dx = int(b_res.get("shift_dx_px", 0))
+    wb_dy = int(b_res.get("shift_dy_px", 0))
+    if (wb_dx != 0 or wb_dy != 0) and ctx.get("true_aperture_bboxes_px") is not None:
+        ctx["true_aperture_bboxes_px"] = _shift_true_aperture_bboxes_px(ctx["true_aperture_bboxes_px"], wb_dx, wb_dy)
+    ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(ctx["masks"]))
+    ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, len(ctx["masks"]))
     ctx["pen_draw_paths"] = b_res.get("pen_draw_paths", ctx.get("pen_draw_paths", []))
     ctx["pinned_tail"] = int(b_res.get("banner_layers_pinned", 2))
     _store_banner_text_meta(ctx, b_res)
@@ -1428,6 +2230,10 @@ def _on_weld_shadowbox_banner(ctx: Dict[str, Any]) -> str:
             "font_style": str(getattr(sp, "font_style", "auto") or "auto"),
             "lettering_mode": str(getattr(sp, "lettering_mode", "stencil_cutout") or "stencil_cutout"),
             "style_profile": str(getattr(sp, "style_profile", "classic") or "classic"),
+            "layer_metadata": _get_layer_metadata(ctx),
+            "support_layer_indices": _derive_support_layer_indices(ctx),
+            "amodal_protected_indices": _derive_amodal_protected_indices(ctx),
+            "true_aperture_bboxes_px": ctx.get("true_aperture_bboxes_px"),
         },
     )
     b_res = layer_stack.weld_banner(
@@ -1449,30 +2255,65 @@ def _on_weld_shadowbox_banner(ctx: Dict[str, Any]) -> str:
     ctx["bondings"] = b_res["bondings"]
     ctx["desired_bondings"] = list(ctx["bondings"])
     n_pin_sb = int(b_res.get("banner_layers_pinned", 2))
+    mapped_sb_wb: Optional[List[int]] = None
+    if isinstance(b_res.get("kept_indices"), list):
+        mapped_sb_wb = [int(i) for i in b_res["kept_indices"]]
+        _remap_object_native_state(ctx, mapped_sb_wb)
     is_contour_sb = str(getattr(sp, "style_profile", "classic") or "classic").strip().lower() == "contour_relief"
     cur_ssb_sb = ctx.get("sub_stack_bondings")
-    if isinstance(cur_ssb_sb, list) and len(cur_ssb_sb) + n_pin_sb == len(ctx["masks"]):
-        ssb_ext = list(cur_ssb_sb)
-        for bi_add in ctx["bondings"][-n_pin_sb:]:
-            ssb_ext.append(
-                "FOAM_SPACER"
-                if str(bi_add).strip().upper() == "FOAM_TAPE"
-                else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
-            )
-        ctx["sub_stack_bondings"] = ssb_ext
+    if isinstance(cur_ssb_sb, list):
+        if mapped_sb_wb is not None and len(mapped_sb_wb) == len(ctx["masks"]) and len(cur_ssb_sb) + n_pin_sb != len(ctx["masks"]):
+            ssb_ext = _remap_layer_seq(cur_ssb_sb, mapped_sb_wb, pad_value="FLAT_GLUE")
+            for bi_pos in range(max(0, len(ctx["masks"]) - n_pin_sb), len(ctx["masks"])):
+                bi_add = ctx["bondings"][bi_pos]
+                ssb_ext[bi_pos] = (
+                    "FOAM_SPACER"
+                    if str(bi_add).strip().upper() == "FOAM_TAPE"
+                    else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
+                )
+            ctx["sub_stack_bondings"] = ssb_ext
+        elif len(cur_ssb_sb) + n_pin_sb == len(ctx["masks"]):
+            ssb_ext = list(cur_ssb_sb)
+            for bi_add in ctx["bondings"][-n_pin_sb:]:
+                ssb_ext.append(
+                    "FOAM_SPACER"
+                    if str(bi_add).strip().upper() == "FOAM_TAPE"
+                    else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
+                )
+            ctx["sub_stack_bondings"] = ssb_ext
     cur_lm_sb = _get_layer_metadata(ctx)
-    if isinstance(cur_lm_sb, list) and len(cur_lm_sb) + n_pin_sb == len(ctx["masks"]):
-        lm_ext = list(cur_lm_sb)
-        for k_pin in range(n_pin_sb):
-            li_pin = len(lm_ext)
-            b_pin = str(ctx["bondings"][li_pin]).strip().upper()
-            ssb_pin = "FOAM_SPACER" if b_pin == "FOAM_TAPE" else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
-            lm_ext.append({
-                "layer_idx": li_pin,
-                "role": "greeting_plaque" if k_pin == 0 else "greeting_stencil_text",
-                "sub_stack_bonding": ssb_pin,
-            })
-        _set_layer_metadata(ctx, lm_ext)
+    if isinstance(cur_lm_sb, list) and n_pin_sb > 0:
+        if len(cur_lm_sb) + n_pin_sb == len(ctx["masks"]):
+            lm_ext = list(cur_lm_sb)
+            for k_pin in range(n_pin_sb):
+                li_pin = len(lm_ext)
+                b_pin = str(ctx["bondings"][li_pin]).strip().upper()
+                ssb_pin = "FOAM_SPACER" if b_pin == "FOAM_TAPE" else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
+                lm_ext.append({
+                    "layer_idx": li_pin,
+                    "role": "greeting_plaque" if k_pin == 0 else "greeting_stencil_text",
+                    "sub_stack_bonding": ssb_pin,
+                })
+            _set_layer_metadata(ctx, lm_ext)
+        elif len(cur_lm_sb) == len(ctx["masks"]):
+            lm_ext = list(cur_lm_sb)
+            pin_start = max(0, len(lm_ext) - n_pin_sb)
+            for k_pin in range(n_pin_sb):
+                li_pin = pin_start + k_pin
+                b_pin = str(ctx["bondings"][li_pin]).strip().upper()
+                ssb_pin = "FOAM_SPACER" if b_pin == "FOAM_TAPE" else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
+                lm_ext[li_pin] = {
+                    "layer_idx": li_pin,
+                    "role": "greeting_plaque" if k_pin == 0 else "greeting_stencil_text",
+                    "sub_stack_bonding": ssb_pin,
+                }
+            _set_layer_metadata(ctx, lm_ext)
+    wb_sb_dx = int(b_res.get("shift_dx_px", 0))
+    wb_sb_dy = int(b_res.get("shift_dy_px", 0))
+    if (wb_sb_dx != 0 or wb_sb_dy != 0) and ctx.get("true_aperture_bboxes_px") is not None:
+        ctx["true_aperture_bboxes_px"] = _shift_true_aperture_bboxes_px(ctx["true_aperture_bboxes_px"], wb_sb_dx, wb_sb_dy)
+    ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(ctx["masks"]))
+    ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, len(ctx["masks"]))
     norm_vr_sb = _normalize_vector_rings_mm(ctx.get("vector_rings_mm"), len(ctx["masks"]))
     if isinstance(norm_vr_sb, list):
         ctx["vector_rings_mm"] = norm_vr_sb
@@ -1545,8 +2386,20 @@ def _on_finish_diecut_halo(ctx: Dict[str, Any]) -> str:
                 ctx["text_layer_idx"] = int(ctx["text_layer_idx"]) + delta_len
             if ctx.get("plaque_layer_idx") is not None:
                 ctx["plaque_layer_idx"] = int(ctx["plaque_layer_idx"]) + delta_len
+            _shift_object_native_indices(
+                ctx,
+                delta_len,
+                n_new=len(new_masks),
+                pad_front_meta={"role": "diecut_halo_base"},
+            )
+            ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(new_masks))
+            ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, len(new_masks))
         ctx["hero_shift_dx_px"] = int(ctx.get("hero_shift_dx_px", 0)) + int(dx)
         ctx["hero_shift_dy_px"] = int(ctx.get("hero_shift_dy_px", 0)) + int(dy)
+        if (int(dx) != 0 or int(dy) != 0) and ctx.get("true_aperture_bboxes_px") is not None:
+            ctx["true_aperture_bboxes_px"] = _shift_true_aperture_bboxes_px(
+                ctx["true_aperture_bboxes_px"], int(dx), int(dy)
+            )
         if new_masks and new_ppm_f > 0.0:
             ctx["target_w_mm"] = round(float(new_masks[0].shape[1]) / new_ppm_f, 3)
             ctx["target_h_mm"] = round(float(new_masks[0].shape[0]) / new_ppm_f, 3)
@@ -1608,8 +2461,6 @@ def _on_apply_frame(ctx: Dict[str, Any]) -> str:
         ctx["vector_layer_paths_pt"] = new_vp
     if len(masks) != len(old_masks):
         cur_lm = _get_layer_metadata(ctx)
-        if isinstance(cur_lm, list):
-            _set_layer_metadata(ctx, _remap_layer_seq(cur_lm, mapped_old, pad_value={}))
         cur_ssb = ctx.get("sub_stack_bondings")
         if not isinstance(cur_ssb, list) and str(getattr(sp, "style_profile", "classic") or "classic").strip().lower() == "contour_relief":
             cur_ssb = _derive_sub_stack_bondings_from_meta(cur_lm, len(old_masks), ctx.get("bondings"))
@@ -1618,9 +2469,18 @@ def _on_apply_frame(ctx: Dict[str, Any]) -> str:
                     "BASE" if idx == 0 else ("FOAM_SPACER" if str(b).upper() == "FOAM_TAPE" else "ADHESIVE_SHEET")
                     for idx, b in enumerate(list(ctx.get("bondings") or [])[:len(old_masks)])
                 ]
+        n_frame_f = 1 if _is_led(ctx) else max(1, frame_layer_overhead(sp.mode, sp.frame_shape, sp.custom_text))
+        obj_mapped_old = (
+            list(range(len(old_masks))) + [None] * n_frame_f
+            if (not _is_led(ctx) and len(masks) == len(old_masks) + n_frame_f)
+            else mapped_old
+        )
+        _remap_object_native_state(ctx, obj_mapped_old)
+        ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(masks))
+        ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, len(masks))
         if isinstance(cur_ssb, list):
             ctx["sub_stack_bondings"] = _remap_frame_sub_stack_bondings(
-                cur_ssb, mapped_old, getattr(sp, "style_profile", "classic")
+                cur_ssb, obj_mapped_old, getattr(sp, "style_profile", "classic")
             )
     return "MatFrame.applied"
 
@@ -1717,6 +2577,8 @@ def _on_plan_foam(ctx: Dict[str, Any]) -> str:
     )
     mp_idxs = list(ctx.get("multipiece_layer_indices") or []) if sp.allow_multipiece_applique else None
     eff_lm = _get_layer_metadata(ctx)
+    sup_map_pf = _derive_support_layer_indices(ctx, len(ctx["masks"]))
+    amodal_prot_pf = _derive_amodal_protected_indices(ctx, len(ctx["masks"]))
     foam_kw = _filter_kwargs(
         assembly_guide.plan_foam,
         {
@@ -1727,6 +2589,9 @@ def _on_plan_foam(ctx: Dict[str, Any]) -> str:
             "sub_stack_bondings": ctx.get("sub_stack_bondings"),
             "layer_metadata": eff_lm,
             "layer_meta": eff_lm,
+            "support_layer_indices": sup_map_pf or None,
+            "amodal_protected_indices": amodal_prot_pf or None,
+            "true_aperture_bboxes_px": ctx.get("true_aperture_bboxes_px"),
         },
     )
     placements, eff_bond, swatches, cols_72, lnames = assembly_guide.plan_foam(
@@ -1855,6 +2720,8 @@ def _on_certify(ctx: Dict[str, Any]) -> str:
     peeler_res = ctx.get("peeler_result")
     focal_heroes = peeler_res.get("focal_heroes") if isinstance(peeler_res, dict) else None
     eff_lm_c = _get_layer_metadata(ctx)
+    sup_map_c = _derive_support_layer_indices(ctx, len(masks))
+    amodal_prot_c = _derive_amodal_protected_indices(ctx, len(masks))
     cert_kw = _filter_kwargs(
         quality_gate.certify,
         {
@@ -1868,6 +2735,10 @@ def _on_certify(ctx: Dict[str, Any]) -> str:
             "sub_stack_bondings": ctx.get("sub_stack_bondings"),
             "layer_metadata": eff_lm_c,
             "layer_meta": eff_lm_c,
+            "support_layer_indices": sup_map_c or None,
+            "amodal_protected_indices": amodal_prot_c or None,
+            "true_aperture_bboxes_px": ctx.get("true_aperture_bboxes_px"),
+            "object_assemblies": ctx.get("object_assemblies"),
             "budget_compressed": bool(ctx.get("budget_compressed", False)),
         },
     )
@@ -1923,6 +2794,15 @@ def _on_patch_fractures(ctx: Dict[str, Any]) -> str:
     old_masks = list(ctx.get("masks") or [])
     old_vrings = ctx.get("vector_rings_mm")
     old_vpaths = ctx.get("vector_layer_paths_pt")
+    patch_kw = _filter_kwargs(
+        peel_integrity.patch_svg_fractures,
+        {
+            "layer_metadata": _get_layer_metadata(ctx),
+            "support_layer_indices": _derive_support_layer_indices(ctx, len(old_masks)) or None,
+            "amodal_protected_indices": _derive_amodal_protected_indices(ctx, len(old_masks)) or None,
+            "true_aperture_bboxes_px": ctx.get("true_aperture_bboxes_px"),
+        },
+    )
     new_masks = peel_integrity.patch_svg_fractures(
         old_masks,
         float(ctx["ppm"]),
@@ -1933,6 +2813,7 @@ def _on_patch_fractures(ctx: Dict[str, Any]) -> str:
         is_led=_is_led(ctx),
         hero_bboxes_px=_resolve_hero_bboxes_px(ctx),
         text_layer_idx=_resolve_text_layer_idx(ctx),
+        **patch_kw,
     )
     ctx["masks"] = new_masks
     new_vr, new_vp = _preserve_unmodified_vector_state(
@@ -1960,6 +2841,15 @@ def _on_remediate_cut_time(ctx: Dict[str, Any]) -> str:
     old_masks = list(ctx.get("masks") or [])
     old_vrings = ctx.get("vector_rings_mm")
     old_vpaths = ctx.get("vector_layer_paths_pt")
+    smooth_kw = _filter_kwargs(
+        peel_integrity.smooth_for_cut_budget,
+        {
+            "layer_metadata": _get_layer_metadata(ctx),
+            "support_layer_indices": _derive_support_layer_indices(ctx, len(old_masks)) or None,
+            "amodal_protected_indices": _derive_amodal_protected_indices(ctx, len(old_masks)) or None,
+            "true_aperture_bboxes_px": ctx.get("true_aperture_bboxes_px"),
+        },
+    )
     new_masks = peel_integrity.smooth_for_cut_budget(
         old_masks,
         float(ctx["ppm"]),
@@ -1968,6 +2858,7 @@ def _on_remediate_cut_time(ctx: Dict[str, Any]) -> str:
         protect_bboxes_px=_shifted_protect_boxes(ctx),
         pen_draw_paths=ctx.get("pen_draw_paths"),
         multipiece_layer_indices=mp_idxs,
+        **smooth_kw,
     )
     ctx["masks"] = new_masks
     new_vr, new_vp = _preserve_unmodified_vector_state(
@@ -1995,10 +2886,17 @@ def _on_render_previews(ctx: Dict[str, Any]) -> str:
     sp = ctx["spec"]
     _sync_multipiece_and_swatches(ctx)
 
+    eff_lm_rp = _get_layer_metadata(ctx)
+    sup_map_rp = _derive_support_layer_indices(ctx, len(ctx["masks"]))
+    amodal_prot_rp = _derive_amodal_protected_indices(ctx, len(ctx["masks"]))
     rp_kw = _filter_kwargs(
         assembly_guide.render_previews,
         {
             "palette_finishes": getattr(sp, "palette_finishes", None),
+            "layer_metadata": eff_lm_rp,
+            "layer_meta": eff_lm_rp,
+            "support_layer_indices": sup_map_rp or None,
+            "amodal_protected_indices": amodal_prot_rp or None,
         },
     )
     rendered = assembly_guide.render_previews(

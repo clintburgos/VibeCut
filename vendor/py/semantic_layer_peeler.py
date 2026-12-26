@@ -21,6 +21,15 @@ from PIL import Image
 from scipy.ndimage import binary_fill_holes, distance_transform_edt
 
 from .cardstock_r13_core import rgb_to_true_lab
+from .object_native_amodal import (
+    _compute_descendants_and_siblings,
+    _normalize_assemblies,
+    build_true_aperture_mask,
+    classify_occlusion_and_apertures,
+    complete_amodal_part_mask,
+    infer_object_assemblies,
+    is_object_native_mode_enabled,
+)
 from .semantic_adaptation_director import (
     CANDIDATE_TEXT_VISION_MODELS,
     _extract_json_object,
@@ -1042,6 +1051,14 @@ def _compute_hero_backing_masks(
     glow_z0_mask: Optional[np.ndarray],
     *,
     is_framed: bool = True,
+    object_assemblies: Optional[Sequence[Dict[str, Any]]] = None,
+    true_aperture_mask: Optional[np.ndarray] = None,
+    style_profile: Optional[str] = None,
+    diecut_cumulative_aperture_stack: bool = False,
+    mode: Optional[str] = None,
+    adapted_rgb: Optional[np.ndarray] = None,
+    fg_mask: Optional[np.ndarray] = None,
+    ppm: Optional[float] = None,
 ) -> Tuple[np.ndarray, Dict[int, np.ndarray]]:
     """Compute cumulative solid hero backing masks so multi-swatch heroes never shatter into jigsaw shards."""
     h, w = z_map.shape
@@ -1125,6 +1142,117 @@ def _compute_hero_backing_masks(
 
     backing_by_z: Dict[int, np.ndarray] = {}
     out_z = z_map.copy()
+
+    eff_mode = str(mode or ("shadowbox_framed" if is_framed else "diecut_ornament")).strip().lower()
+    object_native_enabled = is_object_native_mode_enabled(
+        style_profile=style_profile,
+        diecut_cumulative_aperture_stack=diecut_cumulative_aperture_stack,
+        mode=eff_mode,
+    )
+    eff_fg = (
+        (fg_mask > 0)
+        if (isinstance(fg_mask, np.ndarray) and fg_mask.shape == (h, w))
+        else np.ones((h, w), dtype=bool)
+    )
+    t_ap = luminous_open.copy()
+    assembly_linked_pairs: set[Tuple[int, int]] = set()
+    amodal_completed_zs: set[int] = set()
+
+    if object_native_enabled:
+        long_px = float(max(h, w, 1))
+        short_px = float(max(min(h, w), 1))
+        eff_ppm = (
+            float(ppm)
+            if (ppm is not None and float(ppm) > 0.1)
+            else max(1.0, long_px / (152.4 if (long_px / short_px) <= 1.15 else 177.8))
+        )
+        focal_heroes_flat = [hr for hrs in (heroes_by_z or {}).values() for hr in (hrs or ())]
+        has_explicit_tap = isinstance(true_aperture_mask, np.ndarray) and true_aperture_mask.shape == (h, w)
+        if has_explicit_tap:
+            t_ap = (true_aperture_mask > 0) | luminous_open
+        else:
+            ap_info = build_true_aperture_mask(
+                z_map,
+                z_planes,
+                object_assemblies=object_assemblies,
+                adapted_rgb=adapted_rgb,
+                glow_z0_in=glow_z0_mask,
+                luminous_win_open=luminous_open,
+                bg_set=bg_set,
+                fg_mask=eff_fg,
+                focal_heroes=focal_heroes_flat,
+                is_framed=is_framed,
+                ppm=eff_ppm,
+            )
+            t_ap = ap_info["true_aperture_mask"] | luminous_open
+
+        if object_assemblies:
+            eff_assemblies = _normalize_assemblies(object_assemblies, n_planes=n_planes)
+        else:
+            eff_assemblies = infer_object_assemblies(
+                z_map,
+                z_planes,
+                focal_heroes=focal_heroes_flat,
+                bg_set=bg_set,
+                fg_mask=eff_fg,
+                true_aperture_mask=t_ap,
+                is_framed=is_framed,
+                ppm=eff_ppm,
+            )
+            if eff_assemblies and not has_explicit_tap:
+                ap_info = build_true_aperture_mask(
+                    z_map,
+                    z_planes,
+                    object_assemblies=eff_assemblies,
+                    adapted_rgb=adapted_rgb,
+                    glow_z0_in=glow_z0_mask,
+                    luminous_win_open=luminous_open,
+                    bg_set=bg_set,
+                    fg_mask=eff_fg,
+                    focal_heroes=focal_heroes_flat,
+                    is_framed=is_framed,
+                    ppm=eff_ppm,
+                )
+                t_ap = ap_info["true_aperture_mask"] | luminous_open
+
+        if eff_assemblies:
+            classify_occlusion_and_apertures(
+                z_map,
+                z_planes,
+                eff_assemblies,
+                t_ap,
+                adapted_rgb=adapted_rgb,
+                bg_set=bg_set,
+                fg_mask=eff_fg,
+                ppm=eff_ppm,
+            )
+            asm_part_zs: set[int] = set()
+            for asm in eff_assemblies:
+                for pt in asm.get("parts") or ():
+                    pz = int(pt["z_idx"])
+                    asm_part_zs.add(pz)
+                    desc_pz, _, _, _ = _compute_descendants_and_siblings(pz, asm)
+                    for dz in desc_pz:
+                        assembly_linked_pairs.add((pz, dz))
+            for kz_asm in sorted(asm_part_zs):
+                if kz_asm <= 0 or kz_asm >= n_planes or kz_asm in bg_set or kz_asm in frame_border_fg:
+                    continue
+                comp_res = complete_amodal_part_mask(
+                    kz_asm,
+                    z_map,
+                    z_planes,
+                    eff_assemblies,
+                    t_ap,
+                    fg_mask=eff_fg,
+                    bg_set=bg_set,
+                    ppm=eff_ppm,
+                    adapted_rgb=adapted_rgb,
+                )
+                if comp_res.get("amodal_completed"):
+                    amodal_m = (comp_res["mask"] > 0) & (~t_ap) & eff_fg
+                    if amodal_m.any():
+                        backing_by_z[kz_asm] = amodal_m
+                        amodal_completed_zs.add(kz_asm)
 
     def _add_backing_for_pair(
         z_base: int,
@@ -1268,7 +1396,7 @@ def _compute_hero_backing_masks(
             if inner_upper.any():
                 combo |= inner_upper
 
-        solid_back = (combo | seam_slit) & (~luminous_open)
+        solid_back = (combo | seam_slit) & (~luminous_open) & (~t_ap)
         if solid_back.any():
             if z_base in backing_by_z:
                 backing_by_z[z_base] |= solid_back
@@ -1276,7 +1404,7 @@ def _compute_hero_backing_masks(
                 backing_by_z[z_base] = solid_back
             if seam_slit.any():
                 # Strictly preserve crisp upper-swatch hero accents on out_z > z_base; only seal ambient backdrop slits.
-                seal_safe = seam_slit & np.isin(out_z, list(seal_bg_set | {z_base}))
+                seal_safe = seam_slit & np.isin(out_z, list(seal_bg_set | {z_base})) & (~t_ap)
                 if seal_safe.any():
                     out_z[seal_safe] = z_base
 
@@ -1319,21 +1447,25 @@ def _compute_hero_backing_masks(
             for z_acc in range(z_base + 1, n_planes):
                 if z_acc in bg_set or z_acc in frame_border_fg:
                     continue
-                # Never pair across an intervening structural plane (e.g. z=3 steam plume across z=4 viaduct to z=5 train!).
-                if any(not bool(z_planes[zm].get("allow_multipiece", False)) for zm in range(z_base + 1, z_acc)):
+                is_asm_linked = (z_base, z_acc) in assembly_linked_pairs
+                if is_asm_linked and z_base in amodal_completed_zs:
                     continue
-                # Pair adjacent accent planes (z_base + 1) or directly stacked applique markings.
-                is_adj_pair = (z_acc == z_base + 1) or bool(z_planes[z_acc].get("allow_multipiece", False))
-                if not is_adj_pair:
-                    continue
-                # Do not pair a higher non-applique plane that belongs strictly to separate non-overlapping heroes elsewhere.
-                if heroes_by_z.get(z_acc) and not bool(z_planes[z_acc].get("allow_multipiece", False)):
-                    acc_hero_zone = np.zeros((h, w), dtype=bool)
-                    for ahr in heroes_by_z[z_acc]:
-                        ay0, ax0, ay1, ax1 = ahr["bbox_px"]
-                        acc_hero_zone[ay0:ay1, ax0:ax1] = True
-                    if not (acc_hero_zone & roi).any():
+                if not is_asm_linked:
+                    # Never pair across an intervening structural plane (e.g. z=3 steam plume across z=4 viaduct to z=5 train!).
+                    if any(not bool(z_planes[zm].get("allow_multipiece", False)) for zm in range(z_base + 1, z_acc)):
                         continue
+                    # Pair adjacent accent planes (z_base + 1) or directly stacked applique markings.
+                    is_adj_pair = (z_acc == z_base + 1) or bool(z_planes[z_acc].get("allow_multipiece", False))
+                    if not is_adj_pair:
+                        continue
+                    # Do not pair a higher non-applique plane that belongs strictly to separate non-overlapping heroes elsewhere.
+                    if heroes_by_z.get(z_acc) and not bool(z_planes[z_acc].get("allow_multipiece", False)):
+                        acc_hero_zone = np.zeros((h, w), dtype=bool)
+                        for ahr in heroes_by_z[z_acc]:
+                            ay0, ax0, ay1, ax1 = ahr["bbox_px"]
+                            acc_hero_zone[ay0:ay1, ax0:ax1] = True
+                        if not (acc_hero_zone & roi).any():
+                            continue
                 _add_backing_for_pair(z_base, z_acc, roi, is_hero_roi=True, hero_name=h_name)
             # Also back multi-plane face/skin parts (e.g. Coral Peach z=3) strictly behind enclosed eyes/mustache WITHOUT expanding skin halo around hat/pants/boots!
             if "nutcracker" in h_name.lower() or "soldier" in h_name.lower():
@@ -1368,6 +1500,8 @@ def _compute_hero_backing_masks(
         for z_acc in range(z_cf + 1, n_planes):
             if z_acc in bg_set or z_acc in frame_border_fg or not bool(z_planes[z_acc].get("allow_multipiece", False)):
                 continue
+            if z_cf in amodal_completed_zs and (z_cf, z_acc) in assembly_linked_pairs:
+                continue
             _add_backing_for_pair(z_cf, z_acc, full_roi, is_hero_roi=True, hero_name=cf_role)
 
     # 1b. Also back any hero instance declared on z_acc whose silhouette spans (z_acc - 1, z_acc..z_up)
@@ -1386,7 +1520,8 @@ def _compute_hero_backing_masks(
         for hr in entries:
             roi = _hero_entry_roi(hr, z_anchor=z_base)
             h_name = str(hr.get("name") or "")
-            _add_backing_for_pair(z_base, z_acc, roi, is_hero_roi=True, hero_name=h_name)
+            if not (z_base in amodal_completed_zs and (z_base, z_acc) in assembly_linked_pairs):
+                _add_backing_for_pair(z_base, z_acc, roi, is_hero_roi=True, hero_name=h_name)
             if is_mp_acc:
                 # Back directly stacked upper applique accent planes (e.g. Ivory medallions, Gold caps) onto z_base
                 # while keeping every upper accent crisp on its own layer in out_z!
@@ -1395,6 +1530,8 @@ def _compute_hero_backing_masks(
                         break
                     if any(not bool(z_planes[zm].get("allow_multipiece", False)) for zm in range(z_acc, z_up)):
                         break
+                    if z_base in amodal_completed_zs and (z_base, z_up) in assembly_linked_pairs:
+                        continue
                     _add_backing_for_pair(z_base, z_up, roi, is_hero_roi=True, hero_name=h_name)
 
     # 2. Offline fallback: pair adjacent foreground hero+accent planes sharing a subject token (e.g. koi_fish / lotus).
@@ -1402,6 +1539,8 @@ def _compute_hero_backing_masks(
     for z_base in range(1, n_planes - 1):
         z_acc = z_base + 1
         if z_base in bg_set or z_acc in bg_set or z_acc in frame_border_fg:
+            continue
+        if z_base in amodal_completed_zs and (z_base, z_acc) in assembly_linked_pairs:
             continue
         t_base = _role_tokens(z_planes[z_base].get("role", "")) - _GENERIC_SUBJECT_TOKENS
         t_acc = _role_tokens(z_planes[z_acc].get("role", "")) - _GENERIC_SUBJECT_TOKENS
@@ -1469,8 +1608,21 @@ def sanitize_peeler_z_map_for_plan(
     if isinstance(existing_backing, dict) and existing_backing:
         backing_masks = existing_backing
     else:
+        raw_inner_p = plan.get("raw_plan") if isinstance(plan.get("raw_plan"), dict) else {}
         z_map, backing_masks = _compute_hero_backing_masks(
-            z_map, z_planes, heroes_by_z, bg_ids, glow_z0_mask, is_framed=is_framed
+            z_map,
+            z_planes,
+            heroes_by_z,
+            bg_ids,
+            glow_z0_mask,
+            is_framed=is_framed,
+            object_assemblies=plan.get("object_assemblies") or raw_inner_p.get("object_assemblies"),
+            style_profile=str(plan.get("style_profile") or raw_inner_p.get("style_profile") or "classic"),
+            diecut_cumulative_aperture_stack=bool(
+                plan.get("diecut_cumulative_aperture_stack")
+                or raw_inner_p.get("diecut_cumulative_aperture_stack", False)
+            ),
+            mode=str(plan.get("mode") or raw_inner_p.get("mode") or ("shadowbox_framed" if is_framed else "diecut_ornament")),
         )
     out["z_map"] = z_map
     out["hero_backing_masks"] = backing_masks
@@ -2364,8 +2516,26 @@ def peel_semantic_depth_map(
         z_map = _prune_non_hero_strays_on_hero_planes(
             z_map, dists_raw, pal_lab, z_planes, eff_heroes_by_z, is_framed=is_framed, glow_z0_mask=glow_z0_mask
         )
+        plan_mode_val = str(plan.get("mode") or raw_inner.get("mode") or ("shadowbox_framed" if is_framed else "diecut_ornament")).strip()
+        plan_assemblies = plan.get("object_assemblies") or raw_inner.get("object_assemblies")
+        plan_cum_stack = bool(
+            plan.get("diecut_cumulative_aperture_stack")
+            or raw_inner.get("diecut_cumulative_aperture_stack", False)
+        )
         z_map, hero_backing_masks = _compute_hero_backing_masks(
-            z_map, z_planes, eff_heroes_by_z, offline_bg_ids, glow_z0_mask, is_framed=is_framed
+            z_map,
+            z_planes,
+            eff_heroes_by_z,
+            offline_bg_ids,
+            glow_z0_mask,
+            is_framed=is_framed,
+            object_assemblies=plan_assemblies,
+            style_profile=eff_style_profile,
+            diecut_cumulative_aperture_stack=plan_cum_stack,
+            mode=plan_mode_val,
+            adapted_rgb=rgb_u8,
+            fg_mask=eff_fg_mask,
+            ppm=eff_ppm,
         )
         if luminous_win_open.any():
             z_map = np.where(luminous_win_open, 0, z_map)
@@ -2834,8 +3004,26 @@ def peel_semantic_depth_map(
     z_map = _prune_non_hero_strays_on_hero_planes(
         z_map, dists_raw, pal_lab, z_planes, peeled_heroes_by_z, is_framed=is_framed, glow_z0_mask=glow_z0_mask
     )
+    plan_mode_val = str(plan.get("mode") or raw_inner.get("mode") or ("shadowbox_framed" if is_framed else "diecut_ornament")).strip()
+    plan_assemblies = plan.get("object_assemblies") or raw_inner.get("object_assemblies")
+    plan_cum_stack = bool(
+        plan.get("diecut_cumulative_aperture_stack")
+        or raw_inner.get("diecut_cumulative_aperture_stack", False)
+    )
     z_map, hero_backing_masks = _compute_hero_backing_masks(
-        z_map, z_planes, peeled_heroes_by_z, sorted(bg_plane_ids), glow_z0_mask, is_framed=is_framed
+        z_map,
+        z_planes,
+        peeled_heroes_by_z,
+        sorted(bg_plane_ids),
+        glow_z0_mask,
+        is_framed=is_framed,
+        object_assemblies=plan_assemblies,
+        style_profile=eff_style_profile,
+        diecut_cumulative_aperture_stack=plan_cum_stack,
+        mode=plan_mode_val,
+        adapted_rgb=rgb_u8,
+        fg_mask=eff_fg_mask,
+        ppm=eff_ppm,
     )
     if luminous_win_open.any():
         z_map = np.where(luminous_win_open, 0, z_map)

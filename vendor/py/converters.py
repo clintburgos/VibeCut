@@ -18,6 +18,11 @@ from .exact_frame_fit import fit_image_to_interior
 from .geom_ops import _keep_largest_cc, kmeans_deterministic
 from .layer_budget_optimizer import compute_saliency_and_ocr, compute_saliency_weights, saliency_prequantize_rgb
 from .led_lightbox_v2 import decompose_led_lightbox_v2
+from .object_native_amodal import (
+    is_object_native_mode_enabled,
+    remap_layer_metadata_and_assemblies,
+    resolve_support_layer_indices,
+)
 from .organic_bridge_preserver import build_organic_diecut_craft_v2
 from .photo_to_cardstock_stylizer import stylize_photo_for_cardstock
 from .sacrifice_infill_engine import carve_sacrifice_ornate_infill
@@ -338,7 +343,8 @@ def _compress_compact_framed_exact(
     target: int,
     ppm: float = 5.0,
     pad_mm: float = 5.0,
-) -> Optional[Tuple[List[np.ndarray], List[str], List[Dict[str, Any]]]]:
+    return_kept_indices: bool = False,
+) -> Optional[Any]:
     """Select globally optimal target-layer subset (target <= 4) minimizing exact CIELAB error on framed stacks."""
     from itertools import combinations
 
@@ -583,6 +589,8 @@ def _compress_compact_framed_exact(
                         cand_u = out_m[pos_u] | fill_warm
                         if cv2.connectedComponents(cand_u.astype(np.uint8), connectivity=8)[0] <= 2:
                             out_m[pos_u] = cand_u
+    if return_kept_indices:
+        return out_m, out_c, out_p, list(best_idxs)
     return out_m, out_c, out_p
 
 
@@ -591,7 +599,8 @@ def _compress_compact_diecut_exact(
     cur_c: List[str],
     cur_p: List[Dict[str, Any]],
     target: int,
-) -> Optional[Tuple[List[np.ndarray], List[str], List[Dict[str, Any]]]]:
+    return_kept_indices: bool = False,
+) -> Optional[Any]:
     """Select globally optimal target-layer subset (target <= 4) minimizing focal+chroma CIELAB error on die-cut stacks."""
     from itertools import combinations
 
@@ -679,6 +688,8 @@ def _compress_compact_diecut_exact(
         pc = dict(p)
         pc["host_layer_idx"] = idx_map[int(p["host_layer_idx"])]
         out_p.append(pc)
+    if return_kept_indices:
+        return out_m, out_c, out_p, list(best_idxs)
     return out_m, out_c, out_p
 
 
@@ -687,12 +698,15 @@ def _compress_monochrome_led_strata(
     cur_c: List[str],
     cur_p: List[Dict[str, Any]],
     target: int,
-) -> Tuple[List[np.ndarray], List[str], List[Dict[str, Any]]]:
+    return_kept_indices: bool = False,
+) -> Any:
     """Compress monochrome LED lightbox strata by Beer-Lambert aperture spacing while preserving canonical #FAF7F0."""
     from itertools import combinations
 
     n = len(cur_m)
     if n <= target:
+        if return_kept_indices:
+            return cur_m, cur_c, cur_p, list(range(n))
         return cur_m, cur_c, cur_p
     ap = np.array([1.0 - float((m > 0).mean()) for m in cur_m], dtype=np.float64)
     if target <= 2:
@@ -748,6 +762,8 @@ def _compress_monochrome_led_strata(
         pc = dict(p)
         pc["host_layer_idx"] = idx_map[nearest]
         out_p.append(pc)
+    if return_kept_indices:
+        return out_m, out_c, out_p, list(chosen)
     return out_m, out_c, out_p
 
 
@@ -869,11 +885,15 @@ def compress_stack_detail_preserving(
     mode: str = "shadowbox_framed",
     chroma_weight: float = 0.028,
     protected_indices: Optional[Sequence[int]] = None,
-) -> Tuple[List[np.ndarray], List[str], List[Dict[str, Any]]]:
+    amodal_protected_indices: Optional[Sequence[int]] = None,
+    return_kept_indices: bool = False,
+) -> Any:
     """Compress interior layers using 72-swatch CIELAB error (or Beer-Lambert aperture spacing on monochrome LED)."""
     cur_m = [m.copy() for m in masks]
     cur_p = [dict(p) for p in (pen_draw_paths or [])]
-    hero_prot: set[int] = {int(i) for i in (protected_indices or ()) if 0 < int(i) < len(cur_m)}
+    amodal_prot: set[int] = {int(i) for i in (amodal_protected_indices or ()) if 0 < int(i) < len(cur_m)}
+    hero_prot: set[int] = {int(i) for i in (protected_indices or ()) if 0 < int(i) < len(cur_m)} | amodal_prot
+    kept_idxs: List[int] = list(range(len(cur_m)))
     target = max(2, int(target_layers))
     is_mono_led = (
         str(mode or "").strip().lower() == "led_lightbox"
@@ -882,10 +902,12 @@ def compress_stack_detail_preserving(
     if is_mono_led:
         # Keep canonical LED paper hex (#FAF7F0) verbatim and compress via aperture-spaced strata (never L00/L01 color collapse!)
         cur_c = [str(c) for c in colors] if colors else []
-        return _compress_monochrome_led_strata(cur_m, cur_c, cur_p, target)
+        return _compress_monochrome_led_strata(cur_m, cur_c, cur_p, target, return_kept_indices=return_kept_indices)
 
     cur_c = [s["swatch_hex"] for s in match_real_cardstock_72(colors)] if colors else []
     if len(cur_m) <= target:
+        if return_kept_indices:
+            return cur_m, cur_c, cur_p, kept_idxs
         return cur_m, cur_c, cur_p
 
     # On compact budgets (target <= 4, e.g. 6L framed shadowbox -> 3 interior layers) or whenever pen hosts exceed
@@ -896,9 +918,13 @@ def compress_stack_detail_preserving(
     # Ultra-compact budgets (target <= 4, e.g. max_layers=6 framed shadowbox or 6L bannered die-cut):
     # globally select the exact target-layer subset minimizing full-canvas/focal CIELAB error instead of greedy starvation!
     if target <= 4 and not hero_prot:
-        exact_res = _compress_compact_framed_exact(cur_m, cur_c, cur_p, target, ppm=ppm)
+        exact_res = _compress_compact_framed_exact(
+            cur_m, cur_c, cur_p, target, ppm=ppm, return_kept_indices=return_kept_indices
+        )
         if exact_res is None:
-            exact_res = _compress_compact_diecut_exact(cur_m, cur_c, cur_p, target)
+            exact_res = _compress_compact_diecut_exact(
+                cur_m, cur_c, cur_p, target, return_kept_indices=return_kept_indices
+            )
         if exact_res is not None:
             return exact_res
 
@@ -939,7 +965,9 @@ def compress_stack_detail_preserving(
             cur_m[1] = cur_m[0].copy()
             cur_m.pop(0)
             cur_c.pop(0)
+            kept_idxs.pop(0)
             hero_prot = {x - 1 for x in hero_prot if x > 0}
+            amodal_prot = {x - 1 for x in amodal_prot if x > 0}
             for p in cur_p:
                 p["host_layer_idx"] = max(0, int(p["host_layer_idx"]) - 1)
             continue
@@ -967,7 +995,9 @@ def compress_stack_detail_preserving(
                 cur_m[1] = cur_m[0].copy()
                 cur_m.pop(0)
                 cur_c.pop(0)
+                kept_idxs.pop(0)
                 hero_prot = {x - 1 for x in hero_prot if x > 0}
+                amodal_prot = {x - 1 for x in amodal_prot if x > 0}
                 for p in cur_p:
                     p["host_layer_idx"] = max(0, int(p["host_layer_idx"]) - 1)
                 continue
@@ -1071,7 +1101,9 @@ def compress_stack_detail_preserving(
             cur_m[1] = cur_m[0].copy()
             cur_m.pop(0)
             cur_c.pop(0)
+            kept_idxs.pop(0)
             hero_prot = {x - 1 for x in hero_prot if x > 0}
+            amodal_prot = {x - 1 for x in amodal_prot if x > 0}
             for p in cur_p:
                 p["host_layer_idx"] = max(0, int(p["host_layer_idx"]) - 1)
             continue
@@ -1700,7 +1732,9 @@ def compress_stack_detail_preserving(
                                 break
                     cur_m.pop(j)
                     cur_c.pop(j)
+                    kept_idxs.pop(j)
                     hero_prot = {(x - 1 if x > j else x) for x in hero_prot if x != j}
+                    amodal_prot = {(x - 1 if x > j else x) for x in amodal_prot if x != j}
                     cur_p = _rehost_optional_pens_after_pop(
                         cur_m, cur_p, j, ppm, labs_post=[_hex_to_lab_vec(cx) for cx in cur_c]
                     )
@@ -1728,7 +1762,7 @@ def compress_stack_detail_preserving(
                         and (target <= 9)
                         and (gap == 1 or (gap <= 3 and float(labs[j][0]) >= 82.0))
                     )
-                    if (k in protected) and (not k_is_only_pen_prot):
+                    if (k in protected) and (not k_is_only_pen_prot or k in amodal_prot):
                         continue
                     if float(np.linalg.norm(labs[j] - labs[k])) > 2.0:
                         continue
@@ -1834,7 +1868,9 @@ def compress_stack_detail_preserving(
                             cur_m[m_i] = cleaned_layers[off_m]
                         cur_m.pop(k)
                         cur_c.pop(k)
+                        kept_idxs.pop(k)
                         hero_prot = {(x - 1 if x > k else x) for x in hero_prot if x != k}
+                        amodal_prot = {(x - 1 if x > k else x) for x in amodal_prot if x != k}
                         for p in cur_p:
                             h_idx = int(p["host_layer_idx"])
                             if h_idx == k:
@@ -3088,13 +3124,17 @@ def compress_stack_detail_preserving(
 
         cur_m.pop(drop_k)
         cur_c.pop(drop_k)
+        kept_idxs.pop(drop_k)
         hero_prot = {(x - 1 if x > drop_k else x) for x in hero_prot if x != drop_k}
+        amodal_prot = {(x - 1 if x > drop_k else x) for x in amodal_prot if x != drop_k}
         cur_p = _rehost_optional_pens_after_pop(
             cur_m, cur_p, drop_k, ppm, labs_post=[_hex_to_lab_vec(cx) for cx in cur_c]
         )
     if is_framed_full and len(cur_m) >= 2:
         cur_m = _harden_foam_cantilever_support(cur_m, ppm, pad_px=0, pen_draw_paths=cur_p, mode=mode)
         cur_m = _harden_multiscale_peel_margins(cur_m, ppm, pen_draw_paths=cur_p)
+    if return_kept_indices:
+        return cur_m, cur_c, cur_p, kept_idxs
     return cur_m, cur_c, cur_p
 
 
@@ -10460,6 +10500,38 @@ def _apply_hero_backing_masks(
     return out_masks, mp_layers
 
 
+def _build_t_ap_mask_for_layer(
+    shape_hw: Tuple[int, int],
+    layer_idx: int,
+    *,
+    true_aperture_bboxes_px: Optional[Sequence[Dict[str, Any]]] = None,
+    true_aperture_mask: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Build boolean mask of declared true apertures revealing strictly lower layers (< layer_idx)."""
+    h, w = int(shape_hw[0]), int(shape_hw[1])
+    out = np.zeros((h, w), dtype=bool)
+    if true_aperture_mask is not None and isinstance(true_aperture_mask, np.ndarray) and true_aperture_mask.shape == (h, w):
+        out |= (true_aperture_mask > 0)
+    for rec in (true_aperture_bboxes_px or ()):
+        if not isinstance(rec, dict):
+            continue
+        rz = int(rec.get("reveals_z_idx", 0))
+        if int(layer_idx) <= rz:
+            continue
+        bpx = rec.get("bbox_px")
+        if not isinstance(bpx, (list, tuple)) or len(bpx) != 4:
+            continue
+        if str(rec.get("coord_order") or "").lower() == "xyxy":
+            x0, y0, x1, y1 = [int(v) for v in bpx]
+        else:
+            y0, x0, y1, x1 = [int(v) for v in bpx]
+        ry0, ry1 = max(0, min(h, y0)), max(0, min(h, y1))
+        rx0, rx1 = max(0, min(w, x0)), max(0, min(w, x1))
+        if ry1 > ry0 and rx1 > rx0:
+            out[ry0:ry1, rx0:rx1] = True
+    return out
+
+
 def _apply_applique_piece_hygiene(
     masks: List[np.ndarray],
     mp_layers: List[Dict[str, Any]],
@@ -10474,6 +10546,8 @@ def _apply_applique_piece_hygiene(
     adapted_rgb: Optional[np.ndarray] = None,
     colors: Optional[Sequence[str]] = None,
     pad_px: int = 0,
+    layer_metadata: Optional[Sequence[Dict[str, Any]]] = None,
+    support_layer_indices: Optional[Dict[int, int]] = None,
 ) -> Tuple[List[np.ndarray], List[Dict[str, Any]]]:
     """Drop non-hero applique confetti, preserve color-verified hero accents, prune bleed shards, and hard-cap <=8 pcs."""
     if not masks:
@@ -10696,10 +10770,26 @@ def _apply_applique_piece_hygiene(
 
         kept_cands: List[Tuple[int, float, int]] = []
         fallback_cands: List[Tuple[int, float, int]] = []
+        meta_li = (
+            layer_metadata[li]
+            if (layer_metadata is not None and 0 <= li < len(layer_metadata) and isinstance(layer_metadata[li], dict))
+            else {}
+        )
+        is_am_li = bool(
+            meta_li.get("amodal_completed")
+            or str(meta_li.get("support_mode") or "") in ("amodal_base", "occluded_subpart")
+            or meta_li.get("assembly_ids")
+            or (support_layer_indices and li in support_layer_indices)
+        )
+        occ_above_li = np.zeros((full_h, full_w), dtype=bool)
+        for up_i in range(li + 1, len(out_masks)):
+            occ_above_li |= out_masks[up_i]
+        has_occ_li = bool(occ_above_li.any())
         for cid in range(1, n_cc):
             area_px = int(stats[cid, cv2.CC_STAT_AREA])
             area_mm2 = float(area_px) / p2
             comp = lbls == cid
+            occ_cov_li = (float((comp & occ_above_li).sum()) / float(max(1, area_px))) if has_occ_li else 0.0
             max_w_mm = 2.0 * float(cv2.distanceTransform(comp.astype(np.uint8), cv2.DIST_L2, 5).max()) / ppm_f
             min_ov = max(10, int(round(0.08 * float(area_px))))
             in_any_hero = bool(compact_all_hero.any() and int((comp & compact_all_hero).sum()) >= min_ov)
@@ -10713,7 +10803,7 @@ def _apply_applique_piece_hygiene(
                 if area_mm2 >= 12.0 and max_w_mm >= 1.02:
                     kept_cands.append((2, area_mm2, cid))
                 continue
-            if in_any_hero:
+            if in_any_hero or (is_am_li and occ_cov_li >= 0.35):
                 if area_mm2 < 4.0 or max_w_mm < 1.35:
                     continue
             else:
@@ -10725,8 +10815,12 @@ def _apply_applique_piece_hygiene(
                     kept_cands.append((2, area_mm2, cid))
                 continue
             if in_other:
+                if is_am_li and occ_cov_li >= 0.35 and area_mm2 >= 6.0 and max_w_mm >= 1.22:
+                    kept_cands.append((2, area_mm2, cid))
+                    continue
                 if can_color_verify:
-                    pix_m = (comp & valid_in_full) if valid_in_full is not None else comp
+                    vis_c = (comp & (~occ_above_li)) if has_occ_li else comp
+                    pix_m = (vis_c & valid_in_full) if valid_in_full is not None else vis_c
                     if int(pix_m.sum()) >= 8:
                         pix_lab = lab_full[pix_m]
                         mean_de_own = float(np.linalg.norm(pix_lab - layer_labs[li][None, :], axis=1).mean())
@@ -10743,12 +10837,18 @@ def _apply_applique_piece_hygiene(
                             if mean_de_own <= 20.0 and min_de_other >= (mean_de_own + 10.0):
                                 kept_cands.append((2 if area_mm2 >= 12.0 else 1, area_mm2, cid))
                                 continue
+                    elif is_am_li and occ_cov_li >= 0.20 and area_mm2 >= 6.0:
+                        kept_cands.append((2 if area_mm2 >= 12.0 else 1, area_mm2, cid))
+                        continue
                 elif area_mm2 >= 8.0 and max_w_mm >= 1.70:
                     kept_cands.append((1, area_mm2, cid))
                     continue
-                if (not in_lower) and area_mm2 < cross_hero_stray_mm2:
+                if (not in_lower) and (not (is_am_li and occ_cov_li >= 0.20)) and area_mm2 < cross_hero_stray_mm2:
                     # Only prune unverified low-contrast bleed shards inside ANOTHER hero's bbox
                     continue
+            if is_am_li and occ_cov_li >= 0.35 and area_mm2 >= 6.0:
+                kept_cands.append((2, area_mm2, cid))
+                continue
             if in_lower:
                 if area_mm2 >= min(hero_floor_mm2, 6.0):
                     kept_cands.append((1, area_mm2, cid))
@@ -11017,6 +11117,8 @@ def _back_applique_host_layer_under_overhangs(
     ppm: float,
     *,
     glow_protect_mask: Optional[np.ndarray] = None,
+    true_aperture_bboxes_px: Optional[Sequence[Dict[str, Any]]] = None,
+    true_aperture_mask: Optional[np.ndarray] = None,
 ) -> List[np.ndarray]:
     """Extend a structural FOAM_TAPE host layer cleanly behind overhanging FLAT_GLUE appliqué blooms (0.75 mm hidden inset)."""
     if len(masks) < 3:
@@ -11059,6 +11161,15 @@ def _back_applique_host_layer_under_overhangs(
                 excl |= (cv2.dilate(out_m[m_idx].astype(np.uint8), k_clr) > 0)
         if glow_b is not None:
             excl |= glow_b
+        if true_aperture_bboxes_px or true_aperture_mask is not None:
+            t_ap_j = _build_t_ap_mask_for_layer(
+                base_m.shape[:2],
+                host_j,
+                true_aperture_bboxes_px=true_aperture_bboxes_px,
+                true_aperture_mask=true_aperture_mask,
+            )
+            if t_ap_j.any():
+                excl |= (t_ap_j & (~mj))
 
         shelf_add = np.zeros_like(base_m)
         k_diam_p = max(3, int(round(1.4 * ppm_f)) | 1)
@@ -11325,6 +11436,8 @@ def _smooth_semantic_masks(
     pad_px: int = 0,
     botanical_layer_indices: Optional[Sequence[int]] = None,
     texture_op_layer_indices: Optional[Sequence[int]] = None,
+    true_aperture_bboxes_px: Optional[Sequence[Dict[str, Any]]] = None,
+    true_aperture_mask: Optional[np.ndarray] = None,
 ) -> List[np.ndarray]:
     """Close sub-cuttable micro-holes and hairline crevices on stacked semantic sheets while preserving crisp heroes, windows & appliques."""
     if len(masks) <= 1:
@@ -11383,7 +11496,13 @@ def _smooth_semantic_masks(
         orig_k = out[k]
         if not orig_k.any():
             continue
-        glow_holes_k = glow_through & (~orig_k)
+        t_ap_k = _build_t_ap_mask_for_layer(
+            base.shape[:2],
+            k,
+            true_aperture_bboxes_px=true_aperture_bboxes_px,
+            true_aperture_mask=true_aperture_mask,
+        )
+        glow_holes_k = (glow_through | t_ap_k) & (~orig_k)
         n_orig = int(cv2.connectedComponents(orig_k.astype(np.uint8), connectivity=8)[0] - 1)
         m = orig_k.copy()
         holes = binary_fill_holes(m) & (~m)
@@ -11459,15 +11578,27 @@ def _smooth_semantic_masks(
         if (k - 1) not in mp_set and not np.any(m_cl ^ out[k - 1]):
             continue
         delta = m_cl & (~orig_k)
-        if glow_through.any():
-            delta &= ~glow_through
+        if glow_holes_k.any():
+            m_cl &= ~glow_holes_k
         out[k] = m_cl
         if delta.any():
             for j in range(1, k):
                 if j in mp_set or j in centered_set:
                     continue
+                delta_j = delta
+                if true_aperture_bboxes_px or true_aperture_mask is not None:
+                    t_ap_j = _build_t_ap_mask_for_layer(
+                        base.shape[:2],
+                        j,
+                        true_aperture_bboxes_px=true_aperture_bboxes_px,
+                        true_aperture_mask=true_aperture_mask,
+                    )
+                    if t_ap_j.any():
+                        delta_j = delta & (~(t_ap_j & (~out[j])))
+                if not delta_j.any():
+                    continue
                 n_orig_j = int(cv2.connectedComponents(out[j].astype(np.uint8), connectivity=8)[0] - 1)
-                cand_j = (out[j] | delta) & base
+                cand_j = (out[j] | delta_j) & base
                 if n_orig_j == 1 and int(cv2.connectedComponents(cand_j.astype(np.uint8), connectivity=8)[0] - 1) != 1:
                     continue
                 if (j - 1) not in mp_set and not np.any(cand_j ^ out[j - 1]):
@@ -11487,7 +11618,10 @@ def compress_stack_preserving_multipiece(
     *,
     centered_hero_indices: Optional[Sequence[int]] = None,
     hero_protected_indices: Optional[Sequence[int]] = None,
-) -> Tuple[List[np.ndarray], List[str], List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
+    protected_indices: Optional[Sequence[int]] = None,
+    amodal_protected_indices: Optional[Sequence[int]] = None,
+    return_kept_indices: bool = False,
+) -> Any:
     """Compress only structural layers to fit target_layers while strictly protecting hero layers & multi-piece appliqués."""
     n = len(masks)
     ch_old_set = {int(i) for i in (centered_hero_indices or ()) if 0 < int(i) < n}
@@ -11497,20 +11631,29 @@ def compress_stack_preserving_multipiece(
             lidx = int(entry["layer_idx"])
             if 0 < lidx < n:
                 mp_by_idx[lidx] = dict(entry)
+    amodal_set = {int(i) for i in (amodal_protected_indices or ()) if 0 < int(i) < n}
     hero_prot_set = (
         {int(i) for i in (hero_protected_indices or ()) if 0 < int(i) < n}
+        | {int(i) for i in (protected_indices or ()) if 0 < int(i) < n}
+        | amodal_set
         | ch_old_set
         | {i for i, e in mp_by_idx.items() if bool(e.get("contains_declared_hero", False))}
     )
     mp_sorted = sorted(mp_by_idx.keys())
     if not mp_sorted:
-        cm, cc, cp = compress_stack_detail_preserving(
+        c_res = compress_stack_detail_preserving(
             masks, colors, pen_draw_paths, max(3, int(target_layers)), ppm=ppm, mode=mode,
             protected_indices=sorted(hero_prot_set),
+            amodal_protected_indices=sorted(amodal_set),
+            return_kept_indices=True,
         )
+        cm, cc, cp, kept_idxs = c_res
         ch_hexes = {str(colors[i]).upper() for i in ch_old_set if i < len(colors)}
         remapped_ch = [i for i in range(1, len(cc)) if str(cc[i]).upper() in ch_hexes]
-        return cm, cc, cp, [], _assign_physical_bondings(cm, ppm, mode, centered_hero_indices=remapped_ch)
+        bonds = _assign_physical_bondings(cm, ppm, mode, centered_hero_indices=remapped_ch)
+        if return_kept_indices:
+            return cm, cc, cp, [], bonds, kept_idxs
+        return cm, cc, cp, [], bonds
 
     # Drop non-hero (or tiny <250 mm^2) duplicate-swatch detached appliqué splits FIRST when over budget so unique-swatch
     # structural sheets AND declared focal hero appliques (e.g. hanging baubles, Nutcracker, seated cat) are NEVER sacrificed!
@@ -11523,6 +11666,7 @@ def compress_stack_preserving_multipiece(
             [
                 i for i in mp_sorted
                 if i < len(colors)
+                and i not in amodal_set
                 and str(colors[i]).upper() in struct_hexes
                 and not bool(mp_by_idx[i].get("is_dual_hero_applique", False))
                 and (
@@ -11535,12 +11679,13 @@ def compress_stack_preserving_multipiece(
         drop_excess = n - int(target_layers)
         dropped_dups = set(dup_mps[:drop_excess])
         mp_sorted = [i for i in mp_sorted if i not in dropped_dups]
-    # Keep all remaining appliqué layers if at least 2 structural sheets remain; strictly prioritize hero-protected layers first!
+    # Keep all remaining appliqué layers if at least 2 structural sheets remain; strictly prioritize amodal & hero-protected layers first!
     max_mp = max(0, int(target_layers) - 2)
     if len(mp_sorted) > max_mp:
         mp_ranked = sorted(
             mp_sorted,
             key=lambda idx: (
+                0 if idx in amodal_set else 1,
                 0 if (idx in hero_prot_set or bool(mp_by_idx[idx].get("contains_declared_hero", False))) else 1,
                 -int(mp_by_idx[idx].get("piece_count", 0)),
                 -int(masks[idx].sum()),
@@ -11555,6 +11700,7 @@ def compress_stack_preserving_multipiece(
     struct_old_to_pos = {old_i: pos for pos, old_i in enumerate(struct_indices)}
     s_centered_orig = [struct_old_to_pos[i] for i in struct_indices if i in ch_old_set]
     s_hero_prot = [struct_old_to_pos[i] for i in struct_indices if i in hero_prot_set]
+    s_amodal_prot = [struct_old_to_pos[i] for i in struct_indices if i in amodal_set]
     s_pens: List[Dict[str, Any]] = []
     mp_pens: List[Dict[str, Any]] = []
     for p in (pen_draw_paths or []):
@@ -11567,10 +11713,13 @@ def compress_stack_preserving_multipiece(
             mp_pens.append(dict(p))
 
     struct_compressed = False
+    s_kept_pos: List[int] = list(range(len(s_masks)))
     if len(s_masks) > target_struct:
-        s_masks, s_colors, s_pens = compress_stack_detail_preserving(
+        s_masks, s_colors, s_pens, s_kept_pos = compress_stack_detail_preserving(
             s_masks, s_colors, s_pens, target_struct, ppm=ppm, mode=mode,
             protected_indices=s_hero_prot,
+            amodal_protected_indices=s_amodal_prot,
+            return_kept_indices=True,
         )
         struct_compressed = True
         ch_hexes = {str(colors[i]).upper() for i in ch_old_set if i < len(colors)}
@@ -11620,17 +11769,21 @@ def compress_stack_preserving_multipiece(
                 pc = dict(p)
                 pc["host_layer_idx"] = old_to_new[hi]
                 out_pens.append(pc)
+        if return_kept_indices:
+            return out_masks, out_colors, out_pens, out_mp, out_bondings, keep_order
         return out_masks, out_colors, out_pens, out_mp, out_bondings
 
     out_masks = list(s_masks)
     out_colors = list(s_colors)
     out_bondings = list(s_bondings)
     out_pens = list(s_pens)
+    kept_indices_out: List[int] = [struct_indices[sp] for sp in s_kept_pos]
     out_mp = []
     mp_old_to_new: Dict[int, int] = {}
     for old_idx in mp_kept:
         new_idx = len(out_masks)
         mp_old_to_new[old_idx] = new_idx
+        kept_indices_out.append(old_idx)
         out_masks.append(masks[old_idx].copy())
         out_colors.append(colors[old_idx])
         out_bondings.append("FLAT_GLUE")
@@ -11645,6 +11798,8 @@ def compress_stack_preserving_multipiece(
             pc = dict(p)
             pc["host_layer_idx"] = mp_old_to_new[hi]
             out_pens.append(pc)
+    if return_kept_indices:
+        return out_masks, out_colors, out_pens, out_mp, out_bondings, kept_indices_out
     return out_masks, out_colors, out_pens, out_mp, out_bondings
 
 
@@ -11748,6 +11903,7 @@ class SemanticAdaptationConverter(ConverterBackend):
             allow_multipiece_applique=bool(allow_multipiece_applique),
             enable_pen_accents=bool(enable_pen_accents),
             peeler_result=peeler_eff,
+            style_profile=str((plan_eff or {}).get("style_profile") or style_profile or "classic"),
         )
         ppm_eff = float(res.get("ppm", ppm))
         pad_px = int(res.get("pad_px", 0))
@@ -11755,6 +11911,15 @@ class SemanticAdaptationConverter(ConverterBackend):
         colors = [str(c).upper() for c in res["colors"]]
         bondings = list(res["bondings"])
         pens = [dict(p) for p in res.get("pen_draw_paths", [])]
+        res_layer_meta = [dict(m) if isinstance(m, dict) else {} for m in (res.get("layer_metadata") or [])]
+        res_support_indices: Dict[int, int] = dict(res.get("support_layer_indices") or {})
+        res_amodal_prot: List[int] = [int(i) for i in (res.get("amodal_protected_indices") or ())]
+        res_true_ap_bboxes: List[Dict[str, Any]] = [
+            dict(r) for r in (res.get("true_aperture_bboxes_px") or ()) if isinstance(r, dict)
+        ]
+        res_object_assemblies: List[Dict[str, Any]] = [
+            dict(a) for a in (res.get("object_assemblies") or (plan_eff or {}).get("object_assemblies") or ()) if isinstance(a, dict)
+        ]
         mp_layers: List[Dict[str, Any]] = []
         for entry in res.get("multipiece_layers", []) or []:
             ec = dict(entry)
@@ -11853,6 +12018,8 @@ class SemanticAdaptationConverter(ConverterBackend):
                 adapted_rgb=img_rgb,
                 colors=colors,
                 pad_px=pad_px,
+                layer_metadata=res_layer_meta,
+                support_layer_indices=res_support_indices,
             )
 
         mp_idxs = [int(ec["layer_idx"]) for ec in mp_layers if ec.get("is_multipiece_applique") and ec.get("layer_idx") is not None]
@@ -11881,10 +12048,13 @@ class SemanticAdaptationConverter(ConverterBackend):
         # 4. Smooth sub-cuttable micro-holes with hero-aware single-CC retention
         #    (preserve crisp negative stained-glass apertures on cumulative die-cut stacks).
         eff_style = str((plan_eff or {}).get("style_profile") or style_profile or "classic").strip().lower()
-        if eff_style not in ("classic", "contour_relief"):
+        if eff_style not in ("classic", "contour_relief", "object_native"):
             eff_style = "classic"
 
-        layer_meta_list: List[Dict[str, Any]] = [{} for _ in range(len(masks))]
+        layer_meta_list: List[Dict[str, Any]] = [
+            dict(res_layer_meta[i]) if (i < len(res_layer_meta) and isinstance(res_layer_meta[i], dict)) else {}
+            for i in range(len(masks))
+        ]
         for zp in z_planes_plan:
             if not isinstance(zp, dict):
                 continue
@@ -11892,10 +12062,28 @@ class SemanticAdaptationConverter(ConverterBackend):
             li_m = z_to_layer.get(z_raw)
             if li_m is not None and 0 <= int(li_m) < len(layer_meta_list):
                 meta_row = dict(layer_meta_list[int(li_m)])
-                for mk in ("ramp_group", "texture_op", "depth_zone_id", "sub_stack_bonding", "layer_thickness_mm", "paper_finish"):
-                    if zp.get(mk) is not None:
+                for mk in (
+                    "ramp_group",
+                    "texture_op",
+                    "depth_zone_id",
+                    "sub_stack_bonding",
+                    "layer_thickness_mm",
+                    "paper_finish",
+                    "amodal_completed",
+                    "support_mode",
+                    "parent_z_idx",
+                    "support_layer_idx",
+                    "assembly_ids",
+                    "part_role",
+                ):
+                    if zp.get(mk) is not None and meta_row.get(mk) is None:
                         meta_row[mk] = zp[mk]
                 layer_meta_list[int(li_m)] = meta_row
+        if res_support_indices:
+            for c_idx, p_idx in res_support_indices.items():
+                if 0 <= int(c_idx) < len(layer_meta_list) and 0 <= int(p_idx) < int(c_idx):
+                    layer_meta_list[int(c_idx)]["support_layer_idx"] = int(p_idx)
+                    layer_meta_list[int(c_idx)].setdefault("parent_z_idx", int(p_idx))
         # Explicit spec palette_finishes always take precedence over default per-plane paper_finish
         if palette_finishes:
             norm_pf = {str(hx).strip().upper(): str(fn).strip().lower() for hx, fn in palette_finishes.items()}
@@ -11928,6 +12116,7 @@ class SemanticAdaptationConverter(ConverterBackend):
                 pad_px=pad_px,
                 botanical_layer_indices=botanical_idxs,
                 texture_op_layer_indices=tex_op_idxs,
+                true_aperture_bboxes_px=res_true_ap_bboxes,
             )
 
         # 4b. Contour-Relief Phase 1-2: tonal value-ramp stepping + precision procedural lattice overlays
@@ -12061,6 +12250,7 @@ class SemanticAdaptationConverter(ConverterBackend):
 
         hero_protected_idxs = sorted(
             set(centered_hero_idxs)
+            | set(res_amodal_prot)
             | {
                 int(ec["layer_idx"])
                 for ec in mp_layers
@@ -12073,8 +12263,9 @@ class SemanticAdaptationConverter(ConverterBackend):
             }
         )
         if len(masks) > int(target_interior_layers):
+            pre_meta_list = [dict(m) if isinstance(m, dict) else {} for m in layer_meta_list]
             if mp_idxs:
-                masks, colors, pens, mp_layers, bondings = compress_stack_preserving_multipiece(
+                masks, colors, pens, mp_layers, bondings, kept_idxs_comp = compress_stack_preserving_multipiece(
                     masks,
                     colors,
                     pens,
@@ -12084,14 +12275,54 @@ class SemanticAdaptationConverter(ConverterBackend):
                     mode=mode,
                     centered_hero_indices=centered_hero_idxs,
                     hero_protected_indices=hero_protected_idxs,
+                    amodal_protected_indices=res_amodal_prot,
+                    return_kept_indices=True,
                 )
             else:
-                masks, colors, pens = compress_stack_detail_preserving(
+                masks, colors, pens, kept_idxs_comp = compress_stack_detail_preserving(
                     masks, colors, pens, max(3, int(target_interior_layers)), ppm=ppm_eff, mode=mode,
                     protected_indices=hero_protected_idxs,
+                    amodal_protected_indices=res_amodal_prot,
+                    return_kept_indices=True,
                 )
                 remapped_ch = [i for i in range(1, len(colors)) if colors[i] in centered_hero_hexes]
                 bondings = _assign_physical_bondings(masks, ppm_eff, mode, centered_hero_indices=remapped_ch)
+            old_to_new_comp = {int(old_i): int(new_i) for new_i, old_i in enumerate(kept_idxs_comp)}
+            r_meta, res_object_assemblies, res_support_indices = remap_layer_metadata_and_assemblies(
+                pre_meta_list,
+                res_object_assemblies,
+                old_to_new_comp,
+                support_layer_indices=res_support_indices,
+            )
+            remapped_meta_list: List[Dict[str, Any]] = []
+            for new_i, old_i in enumerate(kept_idxs_comp):
+                base_row = dict(pre_meta_list[old_i]) if 0 <= old_i < len(pre_meta_list) else {}
+                base_row["layer_idx"] = new_i
+                if new_i < len(r_meta) and isinstance(r_meta[new_i], dict):
+                    for mk in ("amodal_completed", "support_mode", "parent_z_idx", "support_layer_idx", "assembly_ids", "part_role"):
+                        if mk in r_meta[new_i]:
+                            base_row[mk] = r_meta[new_i][mk]
+                        elif mk in ("support_layer_idx", "parent_z_idx"):
+                            base_row.pop(mk, None)
+                remapped_meta_list.append(base_row)
+            layer_meta_list = remapped_meta_list
+            if not res_support_indices and is_object_native_mode_enabled(
+                style_profile=eff_style, diecut_cumulative_aperture_stack=is_diecut_cum, mode=mode
+            ):
+                res_support_indices = resolve_support_layer_indices(
+                    layer_meta_list, object_assemblies=res_object_assemblies
+                )
+            res_amodal_prot = [
+                ni for ni, md in enumerate(layer_meta_list)
+                if bool(md.get("amodal_completed")) or str(md.get("support_mode") or "") in ("amodal_base", "occluded_subpart")
+            ]
+            for ap_rec in res_true_ap_bboxes:
+                old_rz = int(ap_rec.get("reveals_z_idx", 0))
+                if old_rz in old_to_new_comp:
+                    ap_rec["reveals_z_idx"] = int(old_to_new_comp[old_rz])
+                else:
+                    lower_cands = [old_to_new_comp[oz] for oz in old_to_new_comp if oz <= old_rz]
+                    ap_rec["reveals_z_idx"] = max(lower_cands) if lower_cands else 0
             mp_idxs = [int(ec["layer_idx"]) for ec in mp_layers if ec.get("is_multipiece_applique") and ec.get("layer_idx") is not None]
             centered_hero_idxs = [
                 i for i in range(1, len(colors))
@@ -12110,7 +12341,12 @@ class SemanticAdaptationConverter(ConverterBackend):
         #    appliqué blooms (e.g. L05 lotuses) with a strictly occluded 0.75 mm inset shelf so zero Z-inversion occurs.
         if not is_diecut_cum:
             masks = _back_applique_host_layer_under_overhangs(
-                masks, bondings, mp_idxs, ppm_eff, glow_protect_mask=glow_protect_full
+                masks,
+                bondings,
+                mp_idxs,
+                ppm_eff,
+                glow_protect_mask=glow_protect_full,
+                true_aperture_bboxes_px=res_true_ap_bboxes,
             )
 
         # 7. Final hard piece cap resilient to downstream peel hardening while honoring fair per-hero budgets.
@@ -12351,6 +12587,10 @@ class SemanticAdaptationConverter(ConverterBackend):
             "peeler_result": peeler_out,
             "style_profile": eff_style,
             "layer_metadata": list(layer_meta_list[:len(masks)]),
+            "support_layer_indices": dict(res_support_indices),
+            "amodal_protected_indices": list(res_amodal_prot),
+            "true_aperture_bboxes_px": list(res_true_ap_bboxes),
+            "object_assemblies": list(res_object_assemblies),
             "sub_stack_bondings": sub_stack_bondings_out,
             "vector_rings_mm": dense_rings_mm,
         }

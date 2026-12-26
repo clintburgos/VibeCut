@@ -42,6 +42,7 @@ from vendor.py.audit_manufacturing_v7 import (
     parse_svg_viewbox,
     sample_svg_path_rings,
 )
+from vendor.py.object_native_amodal import is_object_native_mode_enabled
 
 _MIN_SPECK_MM2 = 0.45
 _MIN_MASK_HOLE_MM2 = 0.50
@@ -2338,11 +2339,12 @@ def _evaluate_unoccluded_layer_symmetry(
         return None
 
     occ = np.asarray(occ_mask, dtype=bool)
+    layer_vis = layer_local & (~occ)
     if sym_type == "rotational" and rot_angle is not None and rot_angle > 0.0:
         ang = float(rot_angle)
         centers_try: List[Tuple[float, float]] = [(float(cx), float(cy))]
         if float((layer_local & occ).sum()) <= 0.35 * float(max(1, int(layer_local.sum()))):
-            ys_lc, xs_lc = np.where(layer_local & (~occ))
+            ys_lc, xs_lc = np.where(layer_vis)
             if len(ys_lc) >= 24:
                 cx_l = float(xs_lc.mean())
                 cy_l = float(ys_lc.mean())
@@ -2352,15 +2354,15 @@ def _evaluate_unoccluded_layer_symmetry(
         n_sec = max(3, int(round(360.0 / ang)))
         wedge_deg = 360.0 / float(n_sec)
         ys_a, xs_a = np.where(adapted_mask)
-        ys_l, xs_l = np.where(layer_local & (~occ))
+        ys_l, xs_l = np.where(layer_vis)
         best_rot_iou: Optional[float] = None
 
         for cx_t, cy_t in centers_try:
             valid_rot = (~occ) & _rotate_around_pt(~occ, cx_t, cy_t, ang) & hero_roi
             if int((valid_rot & adapted_mask).sum()) < max(24, int(round(0.35 * float(ad_area)))):
                 continue
-            rot_l = _rotate_around_pt(layer_local, cx_t, cy_t, ang)
-            a = layer_local & valid_rot
+            rot_l = _rotate_around_pt(layer_vis, cx_t, cy_t, ang)
+            a = layer_vis & valid_rot
             b = rot_l & valid_rot
             if int((a | b).sum()) < 24:
                 continue
@@ -2376,7 +2378,23 @@ def _evaluate_unoccluded_layer_symmetry(
             dx_l = xs_l.astype(np.float32) - float(cx_t)
             r_l = np.sqrt(dx_l * dx_l + dy_l * dy_l)
             r_max_l = float(np.percentile(r_l, 98)) if len(r_l) > 0 else r_max_a
-            for r_frac in (0.55, 0.76, 0.86):
+            r_in_check = 0.86 * r_max_a
+            is_solid_disc_ad = False
+            if r_in_check >= 4.0:
+                iy0 = max(0, int(math.floor(cy_t - r_in_check)))
+                iy1 = min(layer_local.shape[0], int(math.ceil(cy_t + r_in_check)) + 1)
+                ix0 = max(0, int(math.floor(cx_t - r_in_check)))
+                ix1 = min(layer_local.shape[1], int(math.ceil(cx_t + r_in_check)) + 1)
+                yy_s, xx_s = np.ogrid[iy0:iy1, ix0:ix1]
+                in_disk_s = (
+                    ((yy_s.astype(np.float32) - float(cy_t)) ** 2 + (xx_s.astype(np.float32) - float(cx_t)) ** 2)
+                    <= (r_in_check * r_in_check)
+                ) & (~occ[iy0:iy1, ix0:ix1])
+                in_disk_n = int(in_disk_s.sum())
+                if in_disk_n >= 24:
+                    ad_disk_fill = float((adapted_mask[iy0:iy1, ix0:ix1] & in_disk_s).sum()) / float(in_disk_n)
+                    is_solid_disc_ad = ad_disk_fill >= 0.94
+            for r_frac in (() if is_solid_disc_ad else (0.55, 0.76, 0.86)):
                 r_core_a = r_frac * r_max_a
                 r_core_l = r_frac * r_max_l
                 outer_ad = r_a >= r_core_a
@@ -2416,8 +2434,8 @@ def _evaluate_unoccluded_layer_symmetry(
     valid_bil = (~occ) & _flip_lr_around_cx(~occ, cx) & hero_roi
     if int((valid_bil & adapted_mask).sum()) < max(24, int(round(0.35 * float(ad_area)))):
         return None
-    flip_l = _flip_lr_around_cx(layer_local, cx)
-    a = layer_local & valid_bil
+    flip_l = _flip_lr_around_cx(layer_vis, cx)
+    a = layer_vis & valid_bil
     b = flip_l & valid_bil
     if int((a | b).sum()) < 24:
         return None
@@ -2436,6 +2454,8 @@ def audit_hero_object_guarantee(
     planned_hexes: Optional[List[str]] = None,
     *,
     budget_compressed: bool = False,
+    layer_metadata: Optional[Sequence[Any]] = None,
+    object_assemblies: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Audit compiled SVG layers for hero visibility, rim contrast, color survival, shape fidelity, and swatch survival."""
     del raw_masks  # Kept for signature compatibility; audit evaluates compiled SVG truth directly.
@@ -2597,6 +2617,128 @@ def audit_hero_object_guarantee(
         int_svg_indices + list(plan_z_lab_map.keys()),
         default=max(0, len(svg_masks) - 1),
     )
+
+    plan_dict_h = adaptation_plan if isinstance(adaptation_plan, dict) else {}
+    raw_plan_h = plan_dict_h.get("raw_plan") if isinstance(plan_dict_h.get("raw_plan"), dict) else {}
+    eff_style_h = str(plan_dict_h.get("style_profile") or raw_plan_h.get("style_profile") or "classic").strip().lower()
+    eff_cum_h = bool(
+        plan_dict_h.get("diecut_cumulative_aperture_stack")
+        or raw_plan_h.get("diecut_cumulative_aperture_stack", False)
+    )
+    obj_native_active = is_object_native_mode_enabled(
+        style_profile=eff_style_h,
+        diecut_cumulative_aperture_stack=eff_cum_h,
+        mode=mode,
+    )
+    eff_layer_meta_h: Sequence[Any] = (
+        layer_metadata
+        if layer_metadata is not None
+        else (plan_dict_h.get("layer_metadata") or plan_dict_h.get("layer_meta") or ())
+    )
+    assemblies_already_remapped = object_assemblies is not None
+    eff_assemblies_h: Sequence[Any] = (
+        object_assemblies
+        if assemblies_already_remapped
+        else (plan_dict_h.get("object_assemblies") or raw_plan_h.get("object_assemblies") or ())
+    )
+    amodal_parent_svg_zs: set[int] = set()
+    amodal_completed_svg_zs: set[int] = set()
+    asm_children_by_svg_z: Dict[int, set[int]] = {}
+    asm_group_by_svg_z: Dict[int, set[int]] = {}
+    if obj_native_active:
+        def _meta_get(m: Any, k: str) -> Any:
+            return m.get(k) if isinstance(m, dict) else getattr(m, k, None)
+
+        plan_z_to_svg_z: Dict[int, int] = {}
+        for pz_k, plab_v in plan_z_lab_map.items():
+            matches_z = [
+                z_s for z_s in int_svg_indices
+                if float(np.linalg.norm(_hex_to_cielab(svg_hexes[z_s]) - plab_v)) <= 16.0
+            ]
+            if matches_z:
+                plan_z_to_svg_z[int(pz_k)] = max(matches_z)
+            elif 0 <= int(pz_k) < len(svg_masks) and int(pz_k) not in frame_set and int(pz_k) not in banner_set:
+                plan_z_to_svg_z[int(pz_k)] = int(pz_k)
+
+        for lidx, lm in enumerate(eff_layer_meta_h or ()):
+            if lidx not in int_svg_indices:
+                continue
+            ac = bool(_meta_get(lm, "amodal_completed"))
+            sm = str(_meta_get(lm, "support_mode") or "").strip().lower()
+            if ac or sm in ("amodal_base", "occluded_subpart"):
+                amodal_parent_svg_zs.add(int(lidx))
+                amodal_completed_svg_zs.add(int(lidx))
+            sup_li = _meta_get(lm, "support_layer_idx")
+            if sup_li is not None and not isinstance(sup_li, bool):
+                try:
+                    si = int(sup_li)
+                    if 0 <= si < lidx and si in int_svg_indices:
+                        asm_children_by_svg_z.setdefault(si, set()).add(int(lidx))
+                        amodal_parent_svg_zs.add(si)
+                except (TypeError, ValueError):
+                    pass
+        by_aid_h: Dict[str, List[int]] = {}
+        for lidx, lm in enumerate(eff_layer_meta_h or ()):
+            if lidx not in int_svg_indices:
+                continue
+            aids = _meta_get(lm, "assembly_ids")
+            if isinstance(aids, (list, tuple)):
+                for aid in aids:
+                    if str(aid or "").strip():
+                        by_aid_h.setdefault(str(aid).strip(), []).append(int(lidx))
+        for zs_aid in by_aid_h.values():
+            for zi_a in zs_aid:
+                asm_group_by_svg_z.setdefault(zi_a, set()).update(zs_aid)
+        int_svg_set = set(int_svg_indices)
+
+        def _map_asm_z_to_svg(z_val: int) -> Optional[int]:
+            zi = int(z_val)
+            if assemblies_already_remapped:
+                return zi if zi in int_svg_set else None
+            return plan_z_to_svg_z.get(zi, zi if zi in int_svg_set else None)
+
+        for asm in eff_assemblies_h or ():
+            if not isinstance(asm, dict):
+                continue
+            parts_a = [
+                pt
+                for pt in (asm.get("parts") or ())
+                if isinstance(pt, dict) and pt.get("z_idx") is not None and not isinstance(pt.get("z_idx"), bool)
+            ]
+            svg_zs_a: List[int] = []
+            children_map_p: Dict[int, List[int]] = {}
+            for pt in parts_a:
+                pz = int(pt["z_idx"])
+                sz = _map_asm_z_to_svg(pz)
+                if sz is not None:
+                    svg_zs_a.append(sz)
+                pzi = pt.get("parent_z_idx")
+                if pzi is not None and not isinstance(pzi, bool):
+                    children_map_p.setdefault(int(pzi), []).append(pz)
+            for sz_a in svg_zs_a:
+                asm_group_by_svg_z.setdefault(sz_a, set()).update(svg_zs_a)
+            for pt in parts_a:
+                pz = int(pt["z_idx"])
+                sm_p = str(pt.get("support_mode") or "").strip().lower()
+                sz_p = _map_asm_z_to_svg(pz)
+                if sz_p is None:
+                    continue
+                if sm_p in ("amodal_base", "occluded_subpart") or pz in children_map_p:
+                    amodal_parent_svg_zs.add(sz_p)
+                if sm_p in ("amodal_base", "occluded_subpart"):
+                    amodal_completed_svg_zs.add(sz_p)
+                # Transitive descendants in SVG index space
+                stack_d = list(children_map_p.get(pz, ()))
+                seen_d: set[int] = {pz}
+                while stack_d:
+                    cur_d = stack_d.pop()
+                    if cur_d in seen_d:
+                        continue
+                    seen_d.add(cur_d)
+                    sz_d = _map_asm_z_to_svg(cur_d)
+                    if sz_d is not None and sz_d > sz_p:
+                        asm_children_by_svg_z.setdefault(sz_p, set()).add(sz_d)
+                    stack_d.extend(children_map_p.get(cur_d, ()))
     svg_z_labs: List[np.ndarray] = [_hex_to_cielab(hx_s) for hx_s in svg_hexes]
     ref_z_labs: Dict[int, np.ndarray] = dict(plan_z_lab_map)
     for z_s, hx_s in enumerate(svg_hexes):
@@ -2693,6 +2835,43 @@ def audit_hero_object_guarantee(
                     rem_after_occ = int((m_int & (~intent_z0_m) & (~nested_lower_m) & (~cand_fg_occ)).sum())
                     if cand_fg_occ.any() and rem_after_occ >= max(24, int(round(0.30 * float(intended_px_raw)))):
                         fg_occ_m = cand_fg_occ
+                if (
+                    obj_native_active
+                    and eff_svg_tz in amodal_parent_svg_zs
+                    and 0 <= eff_svg_tz < len(svg_masks)
+                ):
+                    asm_child_zs = asm_children_by_svg_z.get(eff_svg_tz, set())
+                    if asm_child_zs:
+                        phys_back = svg_masks[eff_svg_tz] > 0
+                        asm_occ = (
+                            m_int
+                            & (~intent_z0_m)
+                            & (~nested_lower_m)
+                            & np.isin(vis_z, sorted(asm_child_zs))
+                            & phys_back
+                        )
+                        if asm_occ.any():
+                            fg_occ_m = fg_occ_m | asm_occ
+
+        is_amodal_parent_hero = bool(
+            obj_native_active
+            and eff_svg_tz is not None
+            and eff_svg_tz in amodal_parent_svg_zs
+            and 0 <= eff_svg_tz < len(svg_masks)
+        )
+        if is_amodal_parent_hero and (not fg_occ_m.any()) and eff_svg_tz is not None:
+            asm_child_zs_fb = asm_children_by_svg_z.get(eff_svg_tz, set())
+            if asm_child_zs_fb:
+                phys_back_fb = svg_masks[eff_svg_tz] > 0
+                asm_occ_fb = (
+                    m_int
+                    & (~intent_z0_m)
+                    & (~nested_lower_m)
+                    & np.isin(vis_z, sorted(asm_child_zs_fb))
+                    & phys_back_fb
+                )
+                if asm_occ_fb.any():
+                    fg_occ_m = asm_occ_fb
 
         m_eval = m_int & (~intent_z0_m) & (~nested_lower_m)
         intended_px = int(m_eval.sum())
@@ -2919,6 +3098,11 @@ def audit_hero_object_guarantee(
             and eff_svg_tz < top_interior_svg_z
         ):
             buried_cand = unocc_eval & (vis_z > eff_svg_tz) & (~faithful_higher_m)
+            if is_amodal_parent_hero and buried_cand.any():
+                asm_child_zs_b = asm_children_by_svg_z.get(eff_svg_tz, set())
+                if asm_child_zs_b:
+                    phys_back_b = svg_masks[eff_svg_tz] > 0
+                    buried_cand = buried_cand & (~(np.isin(vis_z, sorted(asm_child_zs_b)) & phys_back_b))
             if t_lab_hero is not None and buried_cand.any():
                 # Never treat layers matching the hero's own swatch as foreign foreground burial
                 same_swatch_z = {
@@ -2989,6 +3173,13 @@ def audit_hero_object_guarantee(
             ext_higher = m_fin & (~m_eval) & (vis_z > eff_svg_tz) & ad_higher_near
             if ext_higher.any():
                 m_fin = m_fin & (~ext_higher)
+        if is_amodal_parent_hero and eff_svg_tz is not None:
+            asm_child_zs_m = asm_children_by_svg_z.get(eff_svg_tz, set())
+            if asm_child_zs_m:
+                phys_back_m = svg_masks[eff_svg_tz] > 0
+                ext_asm_hi = m_fin & (~m_eval) & np.isin(vis_z, sorted(asm_child_zs_m)) & (~phys_back_m)
+                if ext_asm_hi.any():
+                    m_fin = m_fin & (~ext_asm_hi)
         if (is_open_frame or hr.get("mask") is not None) and m_fin.any():
             sibling_disjoint = np.zeros((h, w), dtype=bool)
             for idx_o, (hr_o, m_o, _, _, _, _) in enumerate(hero_entries):
@@ -3006,7 +3197,13 @@ def audit_hero_object_guarantee(
         # local background collar (`vis_z <= local_bg_z` outside `m_fin`) to avoid self-comparison artifacts.
         median_rim_de: Optional[float] = None
         low_contrast_frac: Optional[float] = None
-        if not is_lightbox and int(m_fin.sum()) >= 24:
+        skip_occluded_amodal_rim = bool(
+            is_amodal_parent_hero
+            and eff_svg_tz is not None
+            and int((m_eval & (vis_z == eff_svg_tz)).sum()) < 24
+            and int((m_eval & (svg_masks[eff_svg_tz] > 0)).sum()) >= 24
+        )
+        if not is_lightbox and (not skip_occluded_amodal_rim) and int(m_fin.sum()) >= 24:
             # Exclude lower-z cutout/floor pixels (e.g. z=0 flame inside hero bbox) from the rim mask while
             # keeping ~m_fin excluded from vis_collar so cutout edges never self-compare (dE=0.0).
             m_fin_fg = m_fin & (vis_z > eff_vis_floor_z) & (~faithful_cutout_m)
@@ -3021,6 +3218,12 @@ def audit_hero_object_guarantee(
                 & (vis_z >= 0)
                 & (vis_z <= local_bg_z)
             )
+            if is_amodal_parent_hero and eff_svg_tz is not None:
+                asm_peers = asm_group_by_svg_z.get(eff_svg_tz, set())
+                if asm_peers:
+                    vis_collar_ext = vis_collar & (~np.isin(vis_z, sorted(asm_peers)))
+                    if int(vis_collar_ext.sum()) >= 16:
+                        vis_collar = vis_collar_ext
             if int(vis_collar.sum()) < 16:
                 vis_collar = (
                     dil_fin
@@ -3030,6 +3233,12 @@ def audit_hero_object_guarantee(
                     & (~banner_mask)
                     & (vis_z >= 0)
                 )
+                if is_amodal_parent_hero and eff_svg_tz is not None:
+                    asm_peers = asm_group_by_svg_z.get(eff_svg_tz, set())
+                    if asm_peers:
+                        vis_collar_ext2 = vis_collar & (~np.isin(vis_z, sorted(asm_peers)))
+                        if int(vis_collar_ext2.sum()) >= 16:
+                            vis_collar = vis_collar_ext2
             if int(vis_collar.sum()) < 16:
                 vis_collar = c_bg
             median_rim_de, low_contrast_frac = _compute_rim_contrast_de(rim_hero, vis_collar, vis_lab, ppm)
@@ -3162,6 +3371,37 @@ def audit_hero_object_guarantee(
                         if outer_hd95 <= HERO_MAX_HAUSDORFF_P95_MM:
                             hd95 = min(hd95, outer_hd95)
 
+        if (
+            is_amodal_parent_hero
+            and eff_svg_tz is not None
+            and (hd95 > HERO_MAX_HAUSDORFF_P95_MM or iou < HERO_MIN_SHAPE_IOU)
+            and m_eval.any()
+        ):
+            phys_amodal = (
+                (svg_masks[eff_svg_tz] > 0)
+                & (~frame_bezel_mask)
+                & (~banner_mask)
+                & (cv2.dilate(m_eval.astype(np.uint8), kern_dil25) > 0)
+            )
+            if phys_amodal.any():
+                # 1) Direct comparison when m_eval represents the amodal silhouette
+                iou_phys = float((m_eval & phys_amodal).sum()) / float(max(1, (m_eval | phys_amodal).sum()))
+                hd95_phys = _hausdorff_p95_mm(m_eval, phys_amodal, ppm)
+                if iou_phys >= HERO_MIN_SHAPE_IOU and hd95_phys <= HERO_MAX_HAUSDORFF_P95_MM:
+                    iou = max(iou, iou_phys)
+                    hd95 = min(hd95, hd95_phys)
+                elif fg_occ_m.any():
+                    # 2) Unoccluded visible shape parity + verified solid backing behind assembly overlays
+                    unocc_ev = m_eval & (~fg_occ_m)
+                    unocc_fn = m_fin & (~fg_occ_m)
+                    occ_backed_frac = float((fg_occ_m & phys_amodal).sum()) / float(max(1, int(fg_occ_m.sum())))
+                    if occ_backed_frac >= 0.80 and int(unocc_ev.sum()) >= 24 and int(unocc_fn.sum()) >= 24:
+                        iou_un = float((unocc_ev & unocc_fn).sum()) / float(max(1, (unocc_ev | unocc_fn).sum()))
+                        hd95_un = _hausdorff_p95_mm(unocc_ev, unocc_fn, ppm)
+                        if iou_un >= HERO_MIN_SHAPE_IOU and hd95_un <= HERO_MAX_HAUSDORFF_P95_MM:
+                            iou = max(iou, iou_un)
+                            hd95 = min(hd95, hd95_un)
+
         is_terrain_check_d = bool(_TERRAIN_SURFACE_HERO_RE.search(re.sub(r"[_\-]+", " ", f"{name} {hero_role}")))
         check_d_reasons: List[str] = []
         if not is_terrain_check_d:
@@ -3218,14 +3458,22 @@ def audit_hero_object_guarantee(
                 in_roi_px = max(1, int((m_sym & hero_roi_sym).sum()))
                 if float(ext_px) > 0.65 * float(in_roi_px):
                     continue
+                m_sym_eval = (m_sym | faithful_cutout_m) if faithful_cutout_m.any() else m_sym
+                sym_occ_layer = sym_occ
+                if z_sym in amodal_completed_svg_zs:
+                    sym_occ_layer = sym_occ.copy()
+                    for z_hi_s in range(z_sym + 1, len(svg_masks)):
+                        if z_hi_s not in frame_set and z_hi_s not in banner_set:
+                            sym_occ_layer = sym_occ_layer | (svg_masks[z_hi_s] > 0)
+                    m_sym_eval = m_sym_eval & (~sym_occ_layer)
                 l_sym_iou = _evaluate_unoccluded_layer_symmetry(
-                    (m_sym | faithful_cutout_m) if faithful_cutout_m.any() else m_sym,
+                    m_sym_eval,
                     m_eval,
                     sym_type,
                     sym_angle,
                     sym_center[0],
                     sym_center[1],
-                    sym_occ,
+                    sym_occ_layer,
                     ppm,
                 )
                 if l_sym_iou is not None and (svg_sym_min_iou is None or l_sym_iou < svg_sym_min_iou):
@@ -3257,6 +3505,7 @@ def audit_hero_object_guarantee(
             for z_sub in range(2, len(svg_masks)):
                 if z_sub in frame_set or z_sub in banner_set or z_sub <= local_bg_z:
                     continue
+                is_amodal_sub_layer = z_sub in amodal_completed_svg_zs
                 m_sub_layer = (svg_masks[z_sub] > 0) & (~frame_bezel_mask) & (~banner_mask)
                 if not (m_sub_layer & m_eval).any():
                     continue
@@ -3294,7 +3543,7 @@ def audit_hero_object_guarantee(
                     if sub_ang is None or sub_ctr is None:
                         continue
                     sub_svg_iou = _evaluate_unoccluded_layer_symmetry(
-                        comp_m,
+                        (comp_m & (~higher_occ_sub)) if is_amodal_sub_layer else comp_m,
                         ad_sub,
                         "rotational",
                         sub_ang,

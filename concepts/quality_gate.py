@@ -1,6 +1,7 @@
 """Own 10-point physical Joy Xtra manufacturing certification and CriCanvas.wasm verification."""
 from __future__ import annotations
 
+import inspect
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -603,8 +604,33 @@ def _check_svg_frame_rim_intact(
     return True
 
 
-def _count_duplicate_adjacent_layers(masks: Optional[List[Any]]) -> int:
-    """Count consecutive identical cut-layer masks (prevents wasted duplicate mats)."""
+def _filter_kwargs(fn: Any, candidates: Dict[str, Any]) -> Dict[str, Any]:
+    """Filter optional keyword arguments against target function signature."""
+    params = inspect.signature(fn).parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return dict(candidates)
+    return {k: v for k, v in candidates.items() if k in params}
+
+
+def _is_amodal_exempt_layer(entry: Any) -> bool:
+    """Return True when layer metadata marks an amodal_completed base or occluded_subpart."""
+    if entry is None:
+        return False
+    if isinstance(entry, dict):
+        ac = entry.get("amodal_completed")
+        sm = str(entry.get("support_mode") or "").strip().lower()
+    else:
+        ac = getattr(entry, "amodal_completed", None)
+        sm = str(getattr(entry, "support_mode", "") or "").strip().lower()
+    ac_true = (ac is True) or (not isinstance(ac, str) and bool(ac))
+    return ac_true or sm in ("amodal_base", "occluded_subpart")
+
+
+def _count_duplicate_adjacent_layers(
+    masks: Optional[List[Any]],
+    layer_metadata: Optional[Sequence[Any]] = None,
+) -> int:
+    """Count consecutive identical cut-layer masks (prevents wasted duplicate mats; exempts amodal assemblies)."""
     if not masks or len(masks) < 2:
         return 0
     dups = 0
@@ -612,6 +638,11 @@ def _count_duplicate_adjacent_layers(masks: Optional[List[Any]]) -> int:
         a = masks[i - 1] > 0
         b = masks[i] > 0
         if a.shape == b.shape and not np.any(a ^ b):
+            if layer_metadata is not None:
+                prev_exempt = (i - 1) < len(layer_metadata) and _is_amodal_exempt_layer(layer_metadata[i - 1])
+                cur_exempt = i < len(layer_metadata) and _is_amodal_exempt_layer(layer_metadata[i])
+                if prev_exempt or cur_exempt:
+                    continue
             dups += 1
     return dups
 
@@ -685,12 +716,16 @@ def inspect_svg_cubic_degradation(
     return degraded
 
 
-def _count_svg_duplicate_layers(svg_path: Path, ppm: float = 4.0) -> int:
+def _count_svg_duplicate_layers(
+    svg_path: Path,
+    ppm: float = 4.0,
+    layer_metadata: Optional[Sequence[Any]] = None,
+) -> int:
     """Rasterize compiled SVG cut groups (with transforms) at ppm and count consecutive bit-identical cut layers."""
     _cut_groups, svg_masks = _rasterize_svg_layers_at_ppm(svg_path, ppm=ppm)
     if len(svg_masks) < 2:
         return 0
-    return _count_duplicate_adjacent_layers(svg_masks)
+    return _count_duplicate_adjacent_layers(svg_masks, layer_metadata=layer_metadata)
 
 
 def _parse_hex_rgb(hex_str: str) -> Tuple[int, int, int]:
@@ -2733,6 +2768,7 @@ def certify(
     sub_stack_bondings: Optional[Sequence[str]] = None,
     layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
     layer_metadata: Optional[Sequence[Dict[str, Any]]] = None,
+    object_assemblies: Optional[Sequence[Dict[str, Any]]] = None,
     budget_compressed: bool = False,
 ) -> Dict[str, Any]:
     """Run CriCanvas.wasm layout fit + physical QA certification (including Gates 11 & 12) on a compiled SVG."""
@@ -2970,8 +3006,8 @@ def certify(
         qa["checks"]["7_pen_attached"] = False
 
     dup_layers = max(
-        _count_duplicate_adjacent_layers(masks),
-        _count_duplicate_adjacent_layers(svg_masks_4),
+        _count_duplicate_adjacent_layers(masks, layer_metadata=eff_layer_meta),
+        _count_duplicate_adjacent_layers(svg_masks_4, layer_metadata=eff_layer_meta),
     )
     qa["metrics"]["duplicate_layers"] = dup_layers
     if dup_layers > 0:
@@ -3439,6 +3475,13 @@ def certify(
     )
     if has_hero_inputs:
         hero_mode = str(mode or "").strip() or ("led_lightbox" if is_led else "shadowbox_framed")
+        hero_kw = _filter_kwargs(
+            audit_hero_object_guarantee,
+            {
+                "layer_metadata": eff_layer_meta,
+                "object_assemblies": object_assemblies,
+            },
+        )
         hero_res = audit_hero_object_guarantee(
             svg_text,
             float(target_w_mm),
@@ -3449,6 +3492,7 @@ def certify(
             mode=hero_mode,
             raw_masks=masks,
             budget_compressed=bool(budget_compressed),
+            **hero_kw,
         )
         qa["hero_audit"] = hero_res
         qa["checks"]["11_hero_object_guarantee"] = bool(hero_res.get("passed", True))
@@ -3628,8 +3672,24 @@ def audit_perceptual_fidelity(
     text_style: Optional[str] = None,
     style_profile: str = "classic",
     ai_driver: Optional[Any] = None,
+    layer_metadata: Optional[Sequence[Any]] = None,
+    layer_meta: Optional[Sequence[Any]] = None,
+    support_layer_indices: Optional[Any] = None,
+    true_aperture_bboxes_px: Optional[Sequence[Any]] = None,
+    object_assemblies: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Run the 4 orthogonal perceptual validation gates (ordinal depth, focal hero solidity, zero-prior Blind-Eye VLM, heavily-weighted Master Aesthetic Judge)."""
+    eff_layer_meta = layer_metadata if layer_metadata is not None else layer_meta
+    gate_kw = _filter_kwargs(
+        run_perceptual_validation_gate,
+        {
+            "layer_metadata": eff_layer_meta,
+            "layer_meta": layer_meta if layer_meta is not None else eff_layer_meta,
+            "support_layer_indices": support_layer_indices,
+            "true_aperture_bboxes_px": true_aperture_bboxes_px,
+            "object_assemblies": object_assemblies,
+        },
+    )
     return run_perceptual_validation_gate(
         masks,
         preview_25d_path,
@@ -3656,6 +3716,7 @@ def audit_perceptual_fidelity(
         text_style=text_style,
         style_profile=style_profile,
         ai_driver=ai_driver,
+        **gate_kw,
     )
 
 

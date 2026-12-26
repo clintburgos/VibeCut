@@ -25,12 +25,13 @@ import httpx
 import numpy as np
 from PIL import Image, ImageDraw
 
-from contracts import SevereDefect
+from contracts import SevereDefect, VALID_SUPPORT_MODES
 from .aesthetic_judge import (
     MIN_AESTHETIC_SCORE,
     evaluate_aesthetic_quality,
     format_aesthetic_restage_guidance,
 )
+from .object_native_amodal import is_object_native_mode_enabled
 from .semantic_adaptation_director import (
     CANDIDATE_TEXT_VISION_MODELS,
     _extract_json_object,
@@ -902,12 +903,51 @@ def _resolve_compiled_layer_swatches(
     }
 
 
+def _has_object_native_amodal_markers(
+    peeler: Dict[str, Any],
+    plan: Dict[str, Any],
+    layer_metadata: Optional[Sequence[Any]] = None,
+) -> bool:
+    """Return True when metadata or assemblies indicate an active object_native_amodal stack."""
+    peeler_meta = peeler.get("peeler_meta") if isinstance(peeler.get("peeler_meta"), dict) else {}
+    plan_peeler_meta = plan.get("peeler_meta") if isinstance(plan.get("peeler_meta"), dict) else {}
+    plan_adapt_meta = plan.get("adaptation_metrics") if isinstance(plan.get("adaptation_metrics"), dict) else {}
+    raw_plan = plan.get("raw_plan") if isinstance(plan.get("raw_plan"), dict) else {}
+    sources = (peeler, peeler_meta, plan, plan_peeler_meta, plan_adapt_meta, raw_plan)
+    if any(bool(src.get("object_native_amodal")) for src in sources):
+        return True
+    if any(isinstance(src.get("object_assemblies"), (list, tuple)) and len(src["object_assemblies"]) > 0 for src in sources):
+        return True
+    meta_seqs: List[Sequence[Any]] = []
+    if isinstance(layer_metadata, (list, tuple)) and layer_metadata:
+        meta_seqs.append(layer_metadata)
+    for src in sources:
+        lm = src.get("layer_metadata") if isinstance(src.get("layer_metadata"), (list, tuple)) else src.get("layer_meta")
+        if isinstance(lm, (list, tuple)) and lm:
+            meta_seqs.append(lm)
+    for seq in meta_seqs:
+        for item in seq:
+            if isinstance(item, dict):
+                ac = item.get("amodal_completed")
+                sm = item.get("support_mode")
+                aids = item.get("assembly_ids")
+            else:
+                ac = getattr(item, "amodal_completed", None)
+                sm = getattr(item, "support_mode", None)
+                aids = getattr(item, "assembly_ids", None)
+            if bool(ac) or (isinstance(sm, str) and sm.strip().lower() in VALID_SUPPORT_MODES) or bool(aids):
+                return True
+    return False
+
+
 def _detect_diecut_cumulative_aperture_stack(
     craft_mode: str,
     interior_layer_masks: Sequence[np.ndarray],
     peeler: Dict[str, Any],
     plan: Dict[str, Any],
     swatches_reordered: bool,
+    *,
+    layer_metadata: Optional[Sequence[Any]] = None,
 ) -> bool:
     """Detect whether a die-cut stack is a cumulative single-piece aperture stack via metadata or >=90% nested containment."""
     peeler_meta = peeler.get("peeler_meta") if isinstance(peeler.get("peeler_meta"), dict) else {}
@@ -919,6 +959,8 @@ def _detect_diecut_cumulative_aperture_stack(
         for src in (peeler, peeler_meta, plan, plan_peeler_meta, plan_adapt_meta, raw_plan)
     ):
         return True
+    if _has_object_native_amodal_markers(peeler, plan, layer_metadata=layer_metadata):
+        return False
 
     if craft_mode not in ("diecut_ornament", "diecut_cake_topper"):
         return False
@@ -1448,6 +1490,10 @@ def _evaluate_focal_hero_integrity(
     layer_masks: Optional[Sequence[np.ndarray]] = None,
     cumulative_aperture: bool = False,
     compiled_swatch_info: Optional[Dict[str, Any]] = None,
+    layer_metadata: Optional[Sequence[Any]] = None,
+    object_assemblies: Optional[Sequence[Dict[str, Any]]] = None,
+    style_profile: str = "classic",
+    craft_mode: str = "shadowbox_framed",
 ) -> Tuple[bool, Dict[str, Any], List[str], np.ndarray]:
     """Gate 2: Verify every focal hero renders as a solid, contiguous foreground silhouette (not a sky hole or shards)."""
     h, w = z_vis.shape
@@ -1477,6 +1523,34 @@ def _evaluate_focal_hero_integrity(
             ad_fg_mask = _compute_near_white_fg_mask(ad_u8)
     plane_meta = _extract_plane_swatch_meta(adaptation_plan, n_int)
     swatch_info = compiled_swatch_info if isinstance(compiled_swatch_info, dict) else {}
+    same_assembly_lower_by_z: Dict[int, set[int]] = {}
+    if is_object_native_mode_enabled(
+        style_profile=style_profile,
+        diecut_cumulative_aperture_stack=cumulative_aperture,
+        mode=craft_mode,
+    ):
+        raw_oas = object_assemblies if object_assemblies is not None else (
+            (adaptation_plan or {}).get("object_assemblies")
+            or (((adaptation_plan or {}).get("raw_plan") or {}).get("object_assemblies") if isinstance((adaptation_plan or {}).get("raw_plan"), dict) else None)
+            or ()
+        )
+        for asm in raw_oas or ():
+            if not isinstance(asm, dict):
+                continue
+            p_zs = [int(pt["z_idx"]) for pt in (asm.get("parts") or ()) if isinstance(pt, dict) and pt.get("z_idx") is not None]
+            for pz in p_zs:
+                same_assembly_lower_by_z.setdefault(pz, set()).update(lz for lz in p_zs if 0 < lz < pz)
+        if layer_metadata:
+            by_aid: Dict[str, List[int]] = {}
+            for lidx, lm in enumerate(layer_metadata):
+                aids = lm.get("assembly_ids") if isinstance(lm, dict) else getattr(lm, "assembly_ids", None)
+                if isinstance(aids, (list, tuple)):
+                    for aid in aids:
+                        if str(aid or "").strip():
+                            by_aid.setdefault(str(aid).strip(), []).append(int(lidx))
+            for idxs in by_aid.values():
+                for pz in idxs:
+                    same_assembly_lower_by_z.setdefault(pz, set()).update(lz for lz in idxs if 0 < lz < pz)
     best_plan_de: Optional[np.ndarray] = None
     if cumulative_aperture and ad_lab is not None:
         plabs = swatch_info.get("plan_labs")
@@ -1738,10 +1812,29 @@ def _evaluate_focal_hero_integrity(
             continue
 
         solid_fg = body & (z_vis >= eval_fg_thresh)
+        asm_lower_zs = same_assembly_lower_by_z.get(tz)
+        if asm_lower_zs:
+            asm_lower_mask = body & np.isin(z_vis, sorted(asm_lower_zs))
+            if ad_lab is not None and asm_lower_mask.any():
+                comp_labs_g2 = swatch_info.get("comp_labs") or {}
+                verified_asm_low = np.zeros((h, w), dtype=bool)
+                for j_asm in asm_lower_zs:
+                    if j_asm >= eval_fg_thresh:
+                        continue
+                    j_lab_v = comp_labs_g2.get(j_asm)
+                    if j_lab_v is None and j_asm in plane_meta:
+                        j_lab_v = plane_meta[j_asm]["lab"]
+                    mj = asm_lower_mask & (z_vis == j_asm)
+                    if mj.any() and j_lab_v is not None:
+                        de_j_asm = np.linalg.norm(ad_lab[mj] - j_lab_v[None, :], axis=1)
+                        verified_asm_low[mj] = de_j_asm <= 26.0
+                asm_lower_mask = verified_asm_low
+            if asm_lower_mask.any():
+                solid_fg = solid_fg | asm_lower_mask
         solid_cov = float(solid_fg.sum()) / float(body_px)
 
         hole_ceil = min(int(math.floor(bg_z)), max(1, eval_fg_thresh - 1))
-        recessed = body & (z_vis >= 0) & (z_vis <= hole_ceil)
+        recessed = body & (z_vis >= 0) & (z_vis <= hole_ceil) & (~solid_fg)
         recessed_frac = float(recessed.sum()) / float(body_px)
 
         # Framed & standard shadowbox multi-color collapse check (prevents multi-swatch hero collapsing onto 1 color!)
@@ -2827,8 +2920,14 @@ def run_perceptual_validation_gate(
     text_style: Optional[str] = None,
     style_profile: str = "classic",
     ai_driver: Optional[Any] = None,
+    layer_metadata: Optional[Sequence[Any]] = None,
+    layer_meta: Optional[Sequence[Any]] = None,
+    support_layer_indices: Optional[Any] = None,
+    true_aperture_bboxes_px: Optional[Sequence[Any]] = None,
+    object_assemblies: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Run all 4 orthogonal perceptual validation gates and optionally render depth_map_viz.png."""
+    del support_layer_indices, true_aperture_bboxes_px
     if not masks:
         return {
             "overall": "PASS",
@@ -2935,12 +3034,27 @@ def run_perceptual_validation_gate(
             fg_mask_eval,
             layer_colors=explicit_colors,
         )
+        eff_layer_meta = (
+            layer_metadata
+            if layer_metadata is not None
+            else (layer_meta if layer_meta is not None else (plan.get("layer_metadata") or peeler.get("layer_metadata")))
+        )
+        eff_object_assemblies = (
+            object_assemblies
+            if object_assemblies is not None
+            else (
+                plan.get("object_assemblies")
+                or (plan.get("raw_plan") or {}).get("object_assemblies")
+                or peeler.get("object_assemblies")
+            )
+        )
         is_diecut_cumulative = _detect_diecut_cumulative_aperture_stack(
             craft_mode,
             interior_layer_masks,
             peeler,
             plan,
             bool(swatch_info.get("swatches_reordered", False)),
+            layer_metadata=eff_layer_meta,
         )
         cum_target_z = swatch_info.get("target_z_map") if is_diecut_cumulative else None
         if is_diecut_cumulative and cum_target_z is None:
@@ -3021,6 +3135,10 @@ def run_perceptual_validation_gate(
             layer_masks=interior_layer_masks,
             cumulative_aperture=is_diecut_cumulative,
             compiled_swatch_info=swatch_info,
+            layer_metadata=eff_layer_meta,
+            object_assemblies=eff_object_assemblies,
+            style_profile=style_profile,
+            craft_mode=craft_mode,
         )
 
         if not expected_subjects:

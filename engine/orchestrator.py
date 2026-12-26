@@ -33,6 +33,7 @@ from contracts import (
     frame_layer_overhead,
     map_sub_stack_to_canonical_bonding,
     normalize_hex_color,
+    normalize_object_assemblies,
     normalize_palette_finishes,
     normalize_paper_finish,
     prompt_requests_pen_accents,
@@ -152,13 +153,20 @@ from engine.progress import ProgressReporter
 from engine.store import json_safe
 from syncs.studio_syncs import (
     STUDIO_BUS,
+    _LAYER_META_CANONICAL_KEYS,
+    _derive_amodal_protected_indices,
     _derive_sub_stack_bondings_from_meta,
+    _derive_support_layer_indices,
     _get_layer_metadata,
+    _normalize_true_aperture_bboxes_px,
     _normalize_vector_rings_mm,
     _preserve_unmodified_vector_state,
     _remap_frame_sub_stack_bondings,
     _remap_layer_seq,
+    _remap_object_native_state,
     _set_layer_metadata,
+    _shift_object_native_indices,
+    _shift_true_aperture_bboxes_px,
 )
 
 
@@ -577,10 +585,10 @@ def _build_swatch_rows_and_sync_mp(ctx: Dict[str, Any]) -> None:
             "spacer_layers": int(pl.get("spacer_layers", 1 if bond == "FOAM_TAPE" else 0)) if isinstance(pl, dict) else 0,
         }
         l_meta = layer_meta_list[lidx] if (0 <= lidx < len(layer_meta_list) and isinstance(layer_meta_list[lidx], dict)) else {}
-        for opt_k in ("ramp_group", "texture_op", "depth_zone_id", "sub_stack_bonding", "layer_thickness_mm", "paper_finish"):
+        for opt_k in _LAYER_META_CANONICAL_KEYS:
             val = s.get(opt_k) if s.get(opt_k) is not None else l_meta.get(opt_k)
             if val is not None:
-                row[opt_k] = val
+                row[opt_k] = list(val) if isinstance(val, (list, tuple)) else val
         if "sub_stack_bonding" not in row and 0 <= lidx < len(sub_stack_list) and sub_stack_list[lidx]:
             row["sub_stack_bonding"] = str(sub_stack_list[lidx])
         if is_active_mp:
@@ -768,6 +776,7 @@ def _foam_advisor_kwargs(ctx: Dict[str, Any]) -> Dict[str, Any]:
         lt_mm = [m.get("layer_thickness_mm") if isinstance(m, dict) else None for m in eff_lm]
     ssb = ctx.get("sub_stack_bondings")
     eff_ssb = list(ssb) if (isinstance(ssb, list) and len(ssb) == n_m) else None
+    sup_map_fa = _derive_support_layer_indices(ctx, n_m)
     return _filter_kwargs(
         assembly_guide.advise_foam,
         {
@@ -776,6 +785,8 @@ def _foam_advisor_kwargs(ctx: Dict[str, Any]) -> Dict[str, Any]:
             "sub_stack_bondings": eff_ssb,
             "depth_zone_ids": dz_ids,
             "layer_thicknesses_mm": lt_mm,
+            "layer_metadata": eff_lm if (isinstance(eff_lm, list) and len(eff_lm) == n_m) else None,
+            "support_layer_indices": sup_map_fa or None,
         },
     )
 
@@ -884,6 +895,8 @@ def _plan_foam_with_frame_guard(
         _enforce_desired_frame_bondings(ctx)
         desired = list(ctx.get("desired_bondings") or ctx["bondings"])
         eff_lm_pf = _get_layer_metadata(ctx)
+        sup_map_pf = _derive_support_layer_indices(ctx, len(ctx["masks"]))
+        amodal_prot_pf = _derive_amodal_protected_indices(ctx, len(ctx["masks"]))
         foam_kw = _filter_kwargs(
             assembly_guide.plan_foam,
             {
@@ -894,6 +907,9 @@ def _plan_foam_with_frame_guard(
                 "sub_stack_bondings": ctx.get("sub_stack_bondings"),
                 "layer_metadata": eff_lm_pf,
                 "layer_meta": eff_lm_pf,
+                "support_layer_indices": sup_map_pf or None,
+                "amodal_protected_indices": amodal_prot_pf or None,
+                "true_aperture_bboxes_px": ctx.get("true_aperture_bboxes_px"),
             },
         )
         return assembly_guide.plan_foam(
@@ -1341,6 +1357,8 @@ def _certify_current_svg(ctx: Dict[str, Any], *, has_frame: bool, is_led: bool, 
     peeler_res = ctx.get("peeler_result")
     focal_heroes = peeler_res.get("focal_heroes") if isinstance(peeler_res, dict) else None
     eff_lm_cert = _get_layer_metadata(ctx)
+    sup_map_cert = _derive_support_layer_indices(ctx, len(ctx["masks"]))
+    amodal_prot_cert = _derive_amodal_protected_indices(ctx, len(ctx["masks"]))
     cert_kw = _filter_kwargs(
         quality_gate.certify,
         {
@@ -1354,6 +1372,11 @@ def _certify_current_svg(ctx: Dict[str, Any], *, has_frame: bool, is_led: bool, 
             "sub_stack_bondings": ctx.get("sub_stack_bondings"),
             "layer_metadata": eff_lm_cert,
             "layer_meta": eff_lm_cert,
+            "support_layer_indices": sup_map_cert or None,
+            "amodal_protected_indices": amodal_prot_cert or None,
+            "true_aperture_bboxes_px": ctx.get("true_aperture_bboxes_px"),
+            "object_assemblies": ctx.get("object_assemblies"),
+            "budget_compressed": bool(ctx.get("budget_compressed", False)),
         },
     )
     return quality_gate.certify(
@@ -1547,6 +1570,15 @@ def _recompile_certify_and_render(ctx: Dict[str, Any]) -> None:
         if ctx["qa"].get("overall") == "PASS" or not ctx.get("failing_layer_fragments"):
             break
         prev_masks = ctx["masks"]
+        patch_kw_rc = _filter_kwargs(
+            peel_integrity.patch_svg_fractures,
+            {
+                "layer_metadata": _get_layer_metadata(ctx),
+                "support_layer_indices": _derive_support_layer_indices(ctx, len(prev_masks)) or None,
+                "amodal_protected_indices": _derive_amodal_protected_indices(ctx, len(prev_masks)) or None,
+                "true_aperture_bboxes_px": ctx.get("true_aperture_bboxes_px"),
+            },
+        )
         patched = peel_integrity.patch_svg_fractures(
             prev_masks,
             float(ctx["ppm"]),
@@ -1555,6 +1587,7 @@ def _recompile_certify_and_render(ctx: Dict[str, Any]) -> None:
             skip_top_layers=1 if (pinned_tail > 0 and not has_frame) else 0,
             is_led=is_led,
             text_layer_idx=_resolve_ctx_text_layer_idx(ctx),
+            **patch_kw_rc,
         )
         ctx["masks"] = patched
         old_vec = ctx.get("vector_layer_paths_pt")
@@ -1602,9 +1635,18 @@ def _recompile_certify_and_render(ctx: Dict[str, Any]) -> None:
     mats_final = int(ctx["wasm"].get("mats", len(ctx["masks"])))
     pins_mm = ctx.get("pin_centers_mm") or ctx.get("pin_centers") or None
     svg_preview_masks, _ = _resolve_svg_faithful_preview_masks(ctx)
+    eff_lm_rc = _get_layer_metadata(ctx)
+    sup_map_rc = _derive_support_layer_indices(ctx, len(ctx["masks"]))
+    amodal_prot_rc = _derive_amodal_protected_indices(ctx, len(ctx["masks"]))
     rp_kw = _filter_kwargs(
         assembly_guide.render_previews,
-        {"palette_finishes": getattr(sp, "palette_finishes", None)},
+        {
+            "palette_finishes": getattr(sp, "palette_finishes", None),
+            "layer_metadata": eff_lm_rc,
+            "layer_meta": eff_lm_rc,
+            "support_layer_indices": sup_map_rc or None,
+            "amodal_protected_indices": amodal_prot_rc or None,
+        },
     )
     rendered = assembly_guide.render_previews(
         ctx["project_id"],
@@ -1838,6 +1880,15 @@ def _snapshot_best_state(ctx: Dict[str, Any]) -> Dict[str, Any]:
         "interior_layer_metadata": _clone_state_value(ctx.get("interior_layer_metadata") if ctx.get("interior_layer_metadata") is not None else ctx.get("interior_layer_meta")),
         "interior_layer_meta": _clone_state_value(ctx.get("interior_layer_meta")),
         "interior_sub_stack_bondings": _clone_state_value(ctx.get("interior_sub_stack_bondings")),
+        "support_layer_indices": _clone_state_value(ctx.get("support_layer_indices")),
+        "interior_support_layer_indices": _clone_state_value(ctx.get("interior_support_layer_indices")),
+        "amodal_protected_indices": _clone_state_value(ctx.get("amodal_protected_indices")),
+        "interior_amodal_protected_indices": _clone_state_value(ctx.get("interior_amodal_protected_indices")),
+        "true_aperture_bboxes_px": _clone_state_value(ctx.get("true_aperture_bboxes_px")),
+        "interior_true_aperture_bboxes_px": _clone_state_value(ctx.get("interior_true_aperture_bboxes_px")),
+        "object_assemblies": _clone_state_value(ctx.get("object_assemblies")),
+        "interior_object_assemblies": _clone_state_value(ctx.get("interior_object_assemblies")),
+        "budget_compressed": bool(ctx.get("budget_compressed", False)),
         "interior_masks": [m.copy() for m in (ctx.get("interior_masks") or [])],
         "interior_colors": list(ctx.get("interior_colors") or []),
         "interior_bondings": list(ctx.get("interior_bondings") or []),
@@ -1879,6 +1930,10 @@ def _restore_best_state(ctx: Dict[str, Any], snap: Dict[str, Any]) -> None:
         "vector_layer_paths_pt", "vector_rings_mm", "interior_vector_rings_mm",
         "layer_metadata", "layer_meta", "sub_stack_bondings",
         "interior_layer_metadata", "interior_layer_meta", "interior_sub_stack_bondings",
+        "support_layer_indices", "interior_support_layer_indices",
+        "amodal_protected_indices", "interior_amodal_protected_indices",
+        "true_aperture_bboxes_px", "interior_true_aperture_bboxes_px",
+        "object_assemblies", "interior_object_assemblies", "budget_compressed",
         "interior_masks", "interior_colors", "interior_bondings",
         "placements", "swatches", "layer_names", "swatch_rows", "qa", "wasm", "mfg", "bom",
         "ready_to_cut", "severe_defects", "failing_layer_fragments",
@@ -1913,9 +1968,18 @@ def _restore_best_state(ctx: Dict[str, Any], snap: Dict[str, Any]) -> None:
         mats_final = int(ctx["wasm"].get("mats", len(ctx["masks"])))
         pins_mm = ctx.get("pin_centers_mm") or ctx.get("pin_centers") or None
         svg_preview_masks, _ = _resolve_svg_faithful_preview_masks(ctx)
+        eff_lm_rb = _get_layer_metadata(ctx)
+        sup_map_rb = _derive_support_layer_indices(ctx, len(ctx["masks"]))
+        amodal_prot_rb = _derive_amodal_protected_indices(ctx, len(ctx["masks"]))
         rp_kw2 = _filter_kwargs(
             assembly_guide.render_previews,
-            {"palette_finishes": getattr(sp, "palette_finishes", None)},
+            {
+                "palette_finishes": getattr(sp, "palette_finishes", None),
+                "layer_metadata": eff_lm_rb,
+                "layer_meta": eff_lm_rb,
+                "support_layer_indices": sup_map_rb or None,
+                "amodal_protected_indices": amodal_prot_rb or None,
+            },
         )
         rendered = assembly_guide.render_previews(
             ctx["project_id"],
@@ -1994,6 +2058,19 @@ def _run_perceptual_audit(
         try:
             mats_p = int((ctx.get("wasm") or {}).get("mats", len(eval_masks)))
             pins_mm = ctx.get("pin_centers_mm") or ctx.get("pin_centers") or None
+            eff_lm_pa_rp = _get_layer_metadata(ctx)
+            sup_map_pa_rp = _derive_support_layer_indices(ctx, len(eval_masks))
+            amodal_prot_pa_rp = _derive_amodal_protected_indices(ctx, len(eval_masks))
+            rp_kw_pa = _filter_kwargs(
+                assembly_guide.render_previews,
+                {
+                    "palette_finishes": getattr(sp, "palette_finishes", None),
+                    "layer_metadata": eff_lm_pa_rp,
+                    "layer_meta": eff_lm_pa_rp,
+                    "support_layer_indices": sup_map_pa_rp or None,
+                    "amodal_protected_indices": amodal_prot_pa_rp or None,
+                },
+            )
             assembly_guide.render_previews(
                 ctx.get("project_id", "preview"),
                 eval_masks,
@@ -2010,6 +2087,7 @@ def _run_perceptual_audit(
                 is_led=(sp.mode == "led_lightbox"),
                 pin_centers_mm=pins_mm,
                 multipiece_layers=ctx.get("multipiece_layers") if sp.allow_multipiece_applique else None,
+                **rp_kw_pa,
             )
         except Exception:
             pass
@@ -2034,7 +2112,14 @@ def _run_perceptual_audit(
     use_ext_pa = ai_drv_pa is not None and getattr(ai_drv_pa, "driver_name", "") != "gemini_api"
     pa_extra_kw = _filter_kwargs(
         quality_gate.audit_perceptual_fidelity,
-        {"ai_driver": ai_drv_pa if (use_vlm and use_ext_pa) else None},
+        {
+            "ai_driver": ai_drv_pa if (use_vlm and use_ext_pa) else None,
+            "layer_metadata": _get_layer_metadata(ctx),
+            "support_layer_indices": _derive_support_layer_indices(ctx, len(eval_masks)) or None,
+            "true_aperture_bboxes_px": ctx.get("true_aperture_bboxes_px"),
+            "object_assemblies": ctx.get("object_assemblies"),
+            "budget_compressed": bool(ctx.get("budget_compressed", False)),
+        },
     )
     audit = quality_gate.audit_perceptual_fidelity(
         eval_masks,
@@ -2355,6 +2440,27 @@ def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) 
     hyb_lm = hyb.get("layer_metadata") if hyb.get("layer_metadata") is not None else hyb.get("layer_meta")
     if isinstance(hyb_lm, list) and len(hyb_lm) == len(hyb["masks"]):
         _set_layer_metadata(ctx, hyb_lm, interior=True)
+    if hyb.get("support_layer_indices") is not None:
+        ctx["support_layer_indices"] = hyb["support_layer_indices"]
+    ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(hyb["masks"]))
+    ctx["interior_support_layer_indices"] = dict(ctx["support_layer_indices"])
+    if hyb.get("amodal_protected_indices") is not None:
+        ctx["amodal_protected_indices"] = hyb["amodal_protected_indices"]
+    ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, len(hyb["masks"]))
+    ctx["interior_amodal_protected_indices"] = list(ctx["amodal_protected_indices"])
+    hyb_tap = (
+        hyb.get("true_aperture_bboxes_px")
+        if hyb.get("true_aperture_bboxes_px") is not None
+        else hyb.get("true_aperture_boxes")
+    )
+    if hyb_tap is not None:
+        norm_hyb_tap = _normalize_true_aperture_bboxes_px(hyb_tap)
+        ctx["true_aperture_bboxes_px"] = norm_hyb_tap
+        ctx["interior_true_aperture_bboxes_px"] = _normalize_true_aperture_bboxes_px(norm_hyb_tap)
+    if isinstance(hyb.get("object_assemblies"), list):
+        norm_hyb_oa = normalize_object_assemblies(hyb["object_assemblies"])
+        ctx["object_assemblies"] = norm_hyb_oa
+        ctx["interior_object_assemblies"] = normalize_object_assemblies(norm_hyb_oa)
     hyb_ssb = hyb.get("sub_stack_bondings")
     if isinstance(hyb_ssb, list) and len(hyb_ssb) == len(hyb["masks"]):
         ctx["sub_stack_bondings"] = [str(b) for b in hyb_ssb]
@@ -2429,6 +2535,18 @@ def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) 
         ) + int(ctx.get("pinned_tail", 0))
         c_neck_dc = _resolve_contour_min_neck_mm(sp, is_led=False)
         h_kw_dc: Dict[str, Any] = dict(_peel_palette_kwargs(sp, peel_integrity.harden_stack))
+        h_kw_dc.update(
+            _filter_kwargs(
+                peel_integrity.harden_stack,
+                {
+                    "layer_metadata": _get_layer_metadata(ctx),
+                    "layer_meta": _get_layer_metadata(ctx),
+                    "support_layer_indices": _derive_support_layer_indices(ctx, len(ctx["masks"])) or None,
+                    "amodal_protected_indices": _derive_amodal_protected_indices(ctx, len(ctx["masks"])) or None,
+                    "true_aperture_bboxes_px": ctx.get("true_aperture_bboxes_px"),
+                },
+            )
+        )
         if c_neck_dc is not None:
             h_kw_dc["min_neck_mm"] = c_neck_dc
         pre_h_masks_dc = [m.copy() for m in ctx["masks"]]
@@ -2482,6 +2600,10 @@ def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) 
                         "font_style": str(getattr(sp, "font_style", "auto") or "auto"),
                         "lettering_mode": str(getattr(sp, "lettering_mode", "stencil_cutout") or "stencil_cutout"),
                         "style_profile": str(getattr(sp, "style_profile", "classic") or "classic"),
+                        "layer_metadata": _get_layer_metadata(ctx),
+                        "support_layer_indices": _derive_support_layer_indices(ctx, len(ctx["masks"])) or None,
+                        "amodal_protected_indices": _derive_amodal_protected_indices(ctx, len(ctx["masks"])) or None,
+                        "true_aperture_bboxes_px": ctx.get("true_aperture_bboxes_px"),
                     },
                 )
             )
@@ -2501,6 +2623,26 @@ def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) 
             ctx["desired_bondings"] = list(ctx["bondings"])
             ctx["pen_draw_paths"] = b_res.get("pen_draw_paths", ctx.get("pen_draw_paths", []))
             ctx["pinned_tail"] = int(b_res.get("banner_layers_pinned", 2))
+            if isinstance(b_res.get("kept_indices"), list):
+                _remap_object_native_state(ctx, [int(i) for i in b_res["kept_indices"]])
+            cur_lm_dc_b = _get_layer_metadata(ctx)
+            if isinstance(cur_lm_dc_b, list) and len(cur_lm_dc_b) + int(ctx["pinned_tail"]) == len(ctx["masks"]):
+                lm_ext_dc = list(cur_lm_dc_b)
+                for k_pin in range(int(ctx["pinned_tail"])):
+                    li_pin = len(lm_ext_dc)
+                    b_pin = str(ctx["bondings"][li_pin]).strip().upper()
+                    lm_ext_dc.append({
+                        "layer_idx": li_pin,
+                        "role": "greeting_plaque" if k_pin == 0 else "greeting_stencil_text",
+                        "sub_stack_bonding": "FOAM_SPACER" if b_pin == "FOAM_TAPE" else "FLAT_GLUE",
+                    })
+                _set_layer_metadata(ctx, lm_ext_dc)
+            if (int(b_res.get("shift_dx_px", 0)) != 0 or int(b_res.get("shift_dy_px", 0)) != 0) and ctx.get("true_aperture_bboxes_px") is not None:
+                ctx["true_aperture_bboxes_px"] = _shift_true_aperture_bboxes_px(
+                    ctx["true_aperture_bboxes_px"], int(b_res.get("shift_dx_px", 0)), int(b_res.get("shift_dy_px", 0))
+                )
+            ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(ctx["masks"]))
+            ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, len(ctx["masks"]))
             if b_res.get("text_layer_idx") is not None:
                 ctx["text_layer_idx"] = int(b_res["text_layer_idx"])
             if b_res.get("plaque_layer_idx") is not None:
@@ -2559,8 +2701,20 @@ def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) 
                     ctx["text_layer_idx"] = int(ctx["text_layer_idx"]) + delta_halo_len
                 if ctx.get("plaque_layer_idx") is not None:
                     ctx["plaque_layer_idx"] = int(ctx["plaque_layer_idx"]) + delta_halo_len
+                _shift_object_native_indices(
+                    ctx,
+                    delta_halo_len,
+                    n_new=len(new_masks),
+                    pad_front_meta={"role": "diecut_halo_base"},
+                )
+                ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(new_masks))
+                ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, len(new_masks))
             ctx["hero_shift_dx_px"] = int(ctx.get("hero_shift_dx_px", 0)) + int(dx_h)
             ctx["hero_shift_dy_px"] = int(ctx.get("hero_shift_dy_px", 0)) + int(dy_h)
+            if (int(dx_h) != 0 or int(dy_h) != 0) and ctx.get("true_aperture_bboxes_px") is not None:
+                ctx["true_aperture_bboxes_px"] = _shift_true_aperture_bboxes_px(
+                    ctx["true_aperture_bboxes_px"], int(dx_h), int(dy_h)
+                )
             if new_masks and new_ppm_f > 0.0:
                 ctx["target_w_mm"] = round(float(new_masks[0].shape[1]) / new_ppm_f, 3)
                 ctx["target_h_mm"] = round(float(new_masks[0].shape[0]) / new_ppm_f, 3)
@@ -2581,6 +2735,10 @@ def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) 
             ctx["target_h_mm"] = float(new_h_mm)
             ctx["hero_shift_dx_px"] = int(ctx.get("hero_shift_dx_px", 0)) + int(dx_e)
             ctx["hero_shift_dy_px"] = int(ctx.get("hero_shift_dy_px", 0)) + int(dy_e)
+            if (int(dx_e) != 0 or int(dy_e) != 0) and ctx.get("true_aperture_bboxes_px") is not None:
+                ctx["true_aperture_bboxes_px"] = _shift_true_aperture_bboxes_px(
+                    ctx["true_aperture_bboxes_px"], int(dx_e), int(dy_e)
+                )
 
         post_changed = (
             int(ctx.get("pinned_tail", 0)) > 0
@@ -2629,9 +2787,9 @@ def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) 
                 ctx["vector_rings_mm"] = pres_vr
                 ctx["vector_layer_paths_pt"] = pres_vp
                 if len(ctx["masks"]) != len(pre_h_masks_dc):
-                    cur_lm_dc = _get_layer_metadata(ctx)
-                    if isinstance(cur_lm_dc, list):
-                        _set_layer_metadata(ctx, _remap_layer_seq(cur_lm_dc, mapped_dc, pad_value={}))
+                    _remap_object_native_state(ctx, mapped_dc)
+                    ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(ctx["masks"]))
+                    ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, len(ctx["masks"]))
                     cur_ssb_dc = ctx.get("sub_stack_bondings")
                     if isinstance(cur_ssb_dc, list):
                         ctx["sub_stack_bondings"] = _remap_layer_seq(cur_ssb_dc, mapped_dc, pad_value="FLAT_GLUE")
@@ -2710,10 +2868,14 @@ def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) 
             )
             ctx["vector_layer_paths_pt"] = pres_vp_f
             ctx["vector_rings_mm"] = pres_vr_f
+            if (dx_shift or dy_shift) and ctx.get("true_aperture_bboxes_px") is not None:
+                ctx["true_aperture_bboxes_px"] = _shift_true_aperture_bboxes_px(
+                    ctx["true_aperture_bboxes_px"], dx_shift, dy_shift
+                )
             if len(ctx["masks"]) != len(hyb["masks"]):
-                cur_lm_f = _get_layer_metadata(ctx)
-                if isinstance(cur_lm_f, list):
-                    _set_layer_metadata(ctx, _remap_layer_seq(cur_lm_f, mapped_fr, pad_value={}))
+                _remap_object_native_state(ctx, mapped_fr)
+                ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(ctx["masks"]))
+                ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, len(ctx["masks"]))
                 cur_ssb_f = ctx.get("sub_stack_bondings")
                 if isinstance(cur_ssb_f, list):
                     ctx["sub_stack_bondings"] = _remap_frame_sub_stack_bondings(
@@ -2760,6 +2922,18 @@ def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) 
         ) + int(ctx.get("pinned_tail", 0))
         c_neck_sb = _resolve_contour_min_neck_mm(sp, is_led=False)
         h_kw_sb: Dict[str, Any] = dict(_peel_palette_kwargs(sp, peel_integrity.harden_stack))
+        h_kw_sb.update(
+            _filter_kwargs(
+                peel_integrity.harden_stack,
+                {
+                    "layer_metadata": _get_layer_metadata(ctx),
+                    "layer_meta": _get_layer_metadata(ctx),
+                    "support_layer_indices": _derive_support_layer_indices(ctx, len(ctx["masks"])) or None,
+                    "amodal_protected_indices": _derive_amodal_protected_indices(ctx, len(ctx["masks"])) or None,
+                    "true_aperture_bboxes_px": ctx.get("true_aperture_bboxes_px"),
+                },
+            )
+        )
         if c_neck_sb is not None:
             h_kw_sb["min_neck_mm"] = c_neck_sb
         pre_h_masks_sb = [m.copy() for m in ctx["masks"]]
@@ -2845,9 +3019,9 @@ def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) 
                     ctx["vector_layer_paths_pt"] = pres_vp_h
                     ctx["vector_rings_mm"] = pres_vr_h
                     if len(ctx["masks"]) != len(pre_h_masks_sb):
-                        cur_lm_hsb = _get_layer_metadata(ctx)
-                        if isinstance(cur_lm_hsb, list):
-                            _set_layer_metadata(ctx, _remap_layer_seq(cur_lm_hsb, mapped_hsb, pad_value={}))
+                        _remap_object_native_state(ctx, mapped_hsb)
+                        ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(ctx["masks"]))
+                        ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, len(ctx["masks"]))
                         cur_ssb_hsb = ctx.get("sub_stack_bondings")
                         if isinstance(cur_ssb_hsb, list):
                             ctx["sub_stack_bondings"] = _remap_layer_seq(cur_ssb_hsb, mapped_hsb, pad_value="FLAT_GLUE")
@@ -3069,6 +3243,8 @@ def _trigger_upstream_restage(
             new_plan["composition_strategy"] = str(new_plan["rationale"] or "")
         if "raw_plan" not in new_plan:
             new_plan["raw_plan"] = dict(new_raw_plan) if isinstance(new_raw_plan, dict) else {}
+        if isinstance(new_plan.get("object_assemblies"), list):
+            new_plan["object_assemblies"] = normalize_object_assemblies(new_plan["object_assemblies"])
     else:
         new_adapted_rgb, new_plan = scene_adapter.adapt_scene(
             ctx["img_rgb"],
@@ -3989,6 +4165,16 @@ def orchestrate_project_ctx(
             # Invalidate ONLY cached vector path slots whose masks actually changed (or all if layer count changed)
             old_vec_mut = ctx.get("vector_layer_paths_pt")
             if len(new_masks_mut) != len(prev_masks_mut):
+                _, _, mapped_mut = _preserve_unmodified_vector_rings_orch(
+                    prev_masks_mut, new_masks_mut, None, None, return_mapping=True
+                )
+                if isinstance(mapped_mut, list) and len(mapped_mut) == len(new_masks_mut):
+                    _remap_object_native_state(ctx, mapped_mut)
+                    ctx["support_layer_indices"] = _derive_support_layer_indices(ctx, len(new_masks_mut))
+                    ctx["amodal_protected_indices"] = _derive_amodal_protected_indices(ctx, len(new_masks_mut))
+                    cur_ssb_len = ctx.get("sub_stack_bondings")
+                    if isinstance(cur_ssb_len, list):
+                        ctx["sub_stack_bondings"] = _remap_layer_seq(cur_ssb_len, mapped_mut, pad_value="FLAT_GLUE")
                 ctx["vector_layer_paths_pt"] = None
                 ctx["vector_rings_mm"] = None
             elif isinstance(old_vec_mut, list) and len(old_vec_mut) == len(new_masks_mut):
