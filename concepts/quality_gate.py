@@ -2673,7 +2673,8 @@ def _compute_total_stack_height_mm(
                 t_spacer = 0.0
             else:
                 n_sp = max(1, int(pl_i.get("spacer_layers", 1) or 1))
-                default_foam = float(zone_foam_mm) if uses_sub_stack else 1.5
+                eff_zf = float(pl_i.get("zone_foam_mm")) if pl_i.get("zone_foam_mm") is not None else float(zone_foam_mm)
+                default_foam = eff_zf if uses_sub_stack else 1.5
                 t_spacer = float(explicit_sp) if explicit_sp is not None else (float(n_sp) * default_foam)
         total_mm += max(0.0, t_paper) + max(0.0, t_spacer)
     return round(total_mm, 3), uses_sub_stack
@@ -3309,6 +3310,7 @@ def certify(
                 str(svg_p),
                 min_neck_mm=float(GLITTER_MIN_PEEL_NECK_MM),
                 return_masks=True,
+                layer_indices=glitter_layer_indices,
             )
             g_details = glitter_peel.get("layers_detail") or []
             g_raw_frags = glitter_peel.get("failing_layer_fragments") or {}
@@ -3354,16 +3356,29 @@ def certify(
         and svg_p.is_file()
     ):
         qa["metrics"]["contour_matte_min_neck_mm"] = float(CONTOUR_MATTE_MIN_PEEL_NECK_MM)
-        contour_peel = audit_svg_peel_integrity(
-            str(svg_p),
-            min_neck_mm=float(CONTOUR_MATTE_MIN_PEEL_NECK_MM),
-            return_masks=True,
+        glitter_set = set(glitter_layer_indices)
+        c_end_est = len(per_layer) - ft_q if (ft_q > 0 and len(per_layer) > ft_q) else len(per_layer)
+        norm_let_mode = str(lettering_mode or "stencil_cutout").strip().lower()
+        contour_target_indices = [
+            ci
+            for ci in range(1, max(1, c_end_est))
+            if ci not in glitter_set
+            and ci not in verified_mp_set
+            and not (eff_text_layer_idx is not None and ci == eff_text_layer_idx and norm_let_mode != "applique_letters")
+        ]
+        contour_peel = (
+            audit_svg_peel_integrity(
+                str(svg_p),
+                min_neck_mm=float(CONTOUR_MATTE_MIN_PEEL_NECK_MM),
+                return_masks=True,
+                layer_indices=contour_target_indices,
+            )
+            if contour_target_indices
+            else {"layers_detail": [], "failing_layer_fragments": {}}
         )
         c_details = contour_peel.get("layers_detail") or []
         c_raw_frags = contour_peel.get("failing_layer_fragments") or {}
-        glitter_set = set(glitter_layer_indices)
         c_end = len(c_details) - ft_q if (ft_q > 0 and len(c_details) > ft_q) else len(c_details)
-        norm_let_mode = str(lettering_mode or "stencil_cutout").strip().lower()
         c_failures: List[Dict[str, Any]] = []
         for ci in range(1, max(1, c_end)):
             if ci in glitter_set or ci in verified_mp_set:

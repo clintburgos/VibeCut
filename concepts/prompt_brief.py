@@ -669,19 +669,21 @@ def parse_user_prompt(
 
     custom_text: Optional[str] = None
     if quoted_text is not None:
-        if is_diecut:
-            custom_text = quoted_text
-        elif (
-            has_banner_verb
+        if (
+            (is_diecut or has_banner_verb)
             and len(quoted_text) <= MAX_CUSTOM_TEXT_LEN
             and CUTTABLE_TEXT_RE.fullmatch(quoted_text)
         ):
             custom_text = quoted_text
+        elif is_diecut:
+            ambiguities.append("Quoted text exceeds 40 characters or contains non-cuttable glyphs; omitted from plaque.")
 
     if is_diecut and not custom_text:
         m_for = re.search(r'\b(?:for|name(?:d)?)\s+([A-Z][A-Za-z0-9! ]{1,24})', cmd_text)
         if m_for:
-            custom_text = m_for.group(1).strip()
+            cand_for = m_for.group(1).strip()
+            if cand_for and len(cand_for) <= MAX_CUSTOM_TEXT_LEN and CUTTABLE_TEXT_RE.fullmatch(cand_for):
+                custom_text = cand_for
 
     return {
         "mode": mode,

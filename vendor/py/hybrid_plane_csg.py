@@ -2259,18 +2259,33 @@ def _count_clean_interior_holes(mask_bool: np.ndarray, ppm: float, min_area_mm2:
 
 def _sdf_subpixel_rings_mm(mask_bool: np.ndarray, target_ppm: float = 16.0, smooth_sigma_mm: float = 0.22) -> List[Tuple[List[Tuple[float, float]], List[List[Tuple[float, float]]]]]:
     """Evaluate Gaussian-smoothed SDF at target_ppm and extract sub-pixel zero-isocontour rings while preserving clean window holes."""
-    m = np.asarray(mask_bool, dtype=bool)
-    if not np.any(m):
+    m_full = np.asarray(mask_bool, dtype=bool)
+    ys_nz, xs_nz = np.nonzero(m_full)
+    if len(ys_nz) == 0:
         return []
+    H_full, W_full = m_full.shape[:2]
+    ppm_f = float(target_ppm)
+    roi_pad = max(8, int(math.ceil(3.5 * ppm_f)))
+    ry0 = max(0, int(ys_nz.min()) - roi_pad)
+    ry1 = min(H_full, int(ys_nz.max()) + 1 + roi_pad)
+    rx0 = max(0, int(xs_nz.min()) - roi_pad)
+    rx1 = min(W_full, int(xs_nz.max()) + 1 + roi_pad)
+    if (ry1 - ry0) * (rx1 - rx0) < int(0.75 * H_full * W_full):
+        m = m_full[ry0:ry1, rx0:rx1]
+    else:
+        ry0, rx0 = 0, 0
+        m = m_full
+
     pad = 4
     mp = np.pad(m, pad, mode="constant", constant_values=False)
-    d_in = distance_transform_edt(mp)
-    d_out = distance_transform_edt(~mp)
+    mp_u8 = np.ascontiguousarray(mp, dtype=np.uint8)
+    inv_u8 = np.ascontiguousarray(~mp, dtype=np.uint8)
+    d_in = cv2.distanceTransform(mp_u8, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    d_out = cv2.distanceTransform(inv_u8, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
     sdf = (d_in - d_out).astype(np.float32)
 
     orig_clean_holes = _count_clean_interior_holes(m, target_ppm)
     # Use gentler SDF smoothing whenever clean architectural windows/cutouts exist so corners stay crisp & unpinched
-    ppm_f = float(target_ppm)
     eff_sigma_mm = min(float(smooth_sigma_mm), 0.14) if orig_clean_holes > 0 else float(smooth_sigma_mm)
     sdf_base = gaussian_filter(sdf, sigma=max(0.3, eff_sigma_mm * ppm_f))
 
@@ -2283,7 +2298,7 @@ def _sdf_subpixel_rings_mm(mask_bool: np.ndarray, target_ppm: float = 16.0, smoo
         corner_dev_mm = (sdf_crisp - sdf_macro) / max(ppm_f, 1e-6)
         r_neck = max(1, int(round(1.8 * ppm_f)))
         k_neck = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_neck + 1, 2 * r_neck + 1))
-        has_solid_neck = cv2.dilate(d_in.astype(np.float32), k_neck) >= (0.60 * ppm_f)
+        has_solid_neck = cv2.dilate(d_in, k_neck) >= (0.60 * ppm_f)
         w_convex = np.clip((corner_dev_mm - 0.065) / 0.055, 0.0, 1.0) * has_solid_neck
         w_concave = np.clip((-corner_dev_mm - 0.080) / 0.055, 0.0, 1.0) * has_solid_neck
         w_crisp = gaussian_filter(
@@ -2315,24 +2330,24 @@ def _sdf_subpixel_rings_mm(mask_bool: np.ndarray, target_ppm: float = 16.0, smoo
         return []
     hier = hierarchy[0]
     inv_ppm = 1.0 / float(target_ppm)
+    h_s, w_s = sdf_sm.shape
 
     def _subpixel_pts(cnt: np.ndarray) -> List[Tuple[float, float]]:
         raw = cnt[:, 0, :].astype(np.float64)
-        h_s, w_s = sdf_sm.shape
-        out_pts: List[Tuple[float, float]] = []
-        for x_i, y_i in raw:
-            ix = int(np.clip(round(x_i), 1, w_s - 2))
-            iy = int(np.clip(round(y_i), 1, h_s - 2))
-            gx = 0.5 * float(sdf_sm[iy, ix + 1] - sdf_sm[iy, ix - 1])
-            gy = 0.5 * float(sdf_sm[iy + 1, ix] - sdf_sm[iy - 1, ix])
-            gn2 = gx * gx + gy * gy
-            sx, sy = x_i, y_i
-            if gn2 > 1e-6:
-                step = float(np.clip(-sdf_sm[iy, ix] / gn2, -0.6, 0.6))
-                sx += step * gx
-                sy += step * gy
-            out_pts.append(((sx - pad) * inv_ppm, (sy - pad) * inv_ppm))
-        return out_pts
+        xs = raw[:, 0]
+        ys = raw[:, 1]
+        ix = np.clip(np.rint(xs).astype(np.intp), 1, w_s - 2)
+        iy = np.clip(np.rint(ys).astype(np.intp), 1, h_s - 2)
+        gx = 0.5 * (sdf_sm[iy, ix + 1] - sdf_sm[iy, ix - 1]).astype(np.float64)
+        gy = 0.5 * (sdf_sm[iy + 1, ix] - sdf_sm[iy - 1, ix]).astype(np.float64)
+        gn2 = gx * gx + gy * gy
+        valid = gn2 > 1e-6
+        step = np.zeros_like(xs)
+        if np.any(valid):
+            step[valid] = np.clip(-sdf_sm[iy[valid], ix[valid]].astype(np.float64) / gn2[valid], -0.6, 0.6)
+        sx = (xs + step * gx - float(pad) + float(rx0)) * inv_ppm
+        sy = (ys + step * gy - float(pad) + float(ry0)) * inv_ppm
+        return list(zip(sx.tolist(), sy.tolist()))
 
     rings: List[Tuple[List[Tuple[float, float]], List[List[Tuple[float, float]]]]] = []
     for idx, cnt in enumerate(contours):

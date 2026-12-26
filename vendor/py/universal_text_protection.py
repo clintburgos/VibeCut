@@ -66,12 +66,18 @@ def weld_unified_banner_onto_craft(craft_res, text, text_w_frac=0.76,
                                    top_hex="#1B3644", back_hex="#FAF7F0",
                                    ribbon_height_frac=0.45, halo_mm=2.4,
                                    include_preview=False,
-                                   enable_pen_accents=False):
+                                   enable_pen_accents=False,
+                                   stencil_mode=False):
     """Weld a multi-word cut-out banner onto a die-cut craft over one continuous maxP=1 cloud plaque."""
     masks = [m.copy() for m in craft_res["masks"]]
     cols = list(craft_res["colors"])
     ppm = float(craft_res["ppm"])
     H, W = masks[0].shape
+    val_kw = (
+        {"min_neck_mm": 0.80, "min_max_w_mm": 1.35, "min_area_mm2": 8.0, "min_comp_area_mm2": 1.05}
+        if stencil_mode
+        else {"min_neck_mm": 1.02}
+    )
 
     frac_cands = [float(text_w_frac)]
     if float(text_w_frac) < 0.90:
@@ -82,16 +88,22 @@ def weld_unified_banner_onto_craft(craft_res, text, text_w_frac=0.76,
         tw_mm = craft_res["target_w_mm"] * f_w
         try:
             cand_txt = _render_clean_text_mask(
-                [text], target_w_mm=tw_mm, ppm=ppm, halo_step_mm=halo_mm, n_halos=1, styles=["rounded"],
+                [text],
+                target_w_mm=tw_mm,
+                ppm=ppm,
+                halo_step_mm=halo_mm,
+                n_halos=1,
+                styles=["rounded"],
+                stencil_mode=bool(stencil_mode),
             )
         except ValueError as exc:
             last_txt_err = exc
             continue
-        if validate_cuttable_glyph_mask(cand_txt, ppm, min_neck_mm=1.02):
+        if validate_cuttable_glyph_mask(cand_txt, ppm, **val_kw):
             txt_mask = cand_txt
             break
-        reinf_cand = reinforce_glyph_pinches(cand_txt, ppm, min_neck_mm=1.08)
-        if validate_cuttable_glyph_mask(reinf_cand, ppm, min_neck_mm=1.02):
+        reinf_cand = reinforce_glyph_pinches(cand_txt, ppm, min_neck_mm=(0.85 if stencil_mode else 1.08))
+        if validate_cuttable_glyph_mask(reinf_cand, ppm, **val_kw):
             txt_mask = reinf_cand
             break
         if txt_mask is None:
@@ -255,9 +267,11 @@ def weld_unified_banner_onto_craft(craft_res, text, text_w_frac=0.76,
         new_target_w_mm = round(float(W) / float(ppm), 2)
         new_target_h_mm = round(float(H) / float(ppm), 2)
 
-    if not validate_cuttable_glyph_mask(front_txt, ppm, min_neck_mm=1.02):
-        reinf_txt = reinforce_glyph_pinches(front_txt, ppm, min_neck_mm=1.08, clip_mask=back_plaque)
-        if validate_cuttable_glyph_mask(reinf_txt, ppm, min_neck_mm=1.02):
+    if not validate_cuttable_glyph_mask(front_txt, ppm, **val_kw):
+        reinf_txt = reinforce_glyph_pinches(
+            front_txt, ppm, min_neck_mm=(0.85 if stencil_mode else 1.08), clip_mask=back_plaque
+        )
+        if validate_cuttable_glyph_mask(reinf_txt, ppm, **val_kw):
             front_txt = reinf_txt
         else:
             raise ValueError(

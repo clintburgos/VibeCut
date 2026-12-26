@@ -1071,16 +1071,22 @@ def _measure_primitive_subpath_hazards(prims, closed, acute_deg=28.0, micro_mm=0
         # Genuinely open cut subpath (e.g. bisecting 2-vertex slit or unclosed perimeter missing Z)
         hairpins.append((float(p_end_sub[0]), float(p_end_sub[1])))
 
-    # Precompute junction turning angles (180 - interior_angle) at each primitive's start junction
+    # Precompute junction interior angles & signed primitive/junction turns in O(n)
     junc_angles = [180.0] * n
+    junc_turn = [0.0] * n
+    int_turn = [0.0] * n
     for i in range(n):
-        kind_i, p0_i, _p1_i, t0_i, _t1_i, _len_i, int_hp_i = prims[i]
+        kind_i, p0_i, _p1_i, t0_i, t1_i, _len_i, int_hp_i = prims[i]
         if int_hp_i:
             hairpins.extend(int_hp_i)
+        if t0_i is not None and t1_i is not None:
+            int_turn[i] = _signed_turn_deg(t0_i, t1_i)
         if not eff_closed and i == 0:
             continue
         prev_p = prims[(i - 1) % n]
         t1_prev = prev_p[4]
+        if t1_prev is not None and t0_i is not None:
+            junc_turn[i] = _signed_turn_deg(t1_prev, t0_i)
         v_back = (-t1_prev[0], -t1_prev[1]) if t1_prev is not None else None
         ang = _interior_angle_deg(v_back, t0_i)
         junc_angles[i] = ang
@@ -1109,14 +1115,9 @@ def _measure_primitive_subpath_hazards(prims, closed, acute_deg=28.0, micro_mm=0
             has_curve = False
             cum_signed_direct = 0.0
             cum_abs_direct = 0.0
-            prev_t1_win = None
             has_bracket_start = eff_closed or i > 0
             t_in_bracket = prims[(i - 1) % n][4] if has_bracket_start else None
-            junc_in_turn = (
-                _signed_turn_deg(t_in_bracket, prims[i][3])
-                if (has_bracket_start and t_in_bracket is not None and prims[i][3] is not None)
-                else 0.0
-            )
+            junc_in_turn = junc_turn[i] if has_bracket_start else 0.0
             for k_win in range(1, max_k + 1):
                 idx_last = (i + k_win - 1) % n
                 p_last = prims[idx_last]
@@ -1125,15 +1126,13 @@ def _measure_primitive_subpath_hazards(prims, closed, acute_deg=28.0, micro_mm=0
                     break
                 if p_last[0] != "L":
                     has_curve = True
-                if prev_t1_win is not None and p_last[3] is not None:
-                    dt_j = _signed_turn_deg(prev_t1_win, p_last[3])
+                if k_win > 1:
+                    dt_j = junc_turn[idx_last]
                     cum_signed_direct += dt_j
                     cum_abs_direct += abs(dt_j)
-                if p_last[3] is not None and p_last[4] is not None:
-                    dt_i = _signed_turn_deg(p_last[3], p_last[4])
-                    cum_signed_direct += dt_i
-                    cum_abs_direct += abs(dt_i)
-                prev_t1_win = p_last[4]
+                dt_i = int_turn[idx_last]
+                cum_signed_direct += dt_i
+                cum_abs_direct += abs(dt_i)
 
                 lim_mm = 0.72 if has_curve else 0.55
 
@@ -1144,11 +1143,7 @@ def _measure_primitive_subpath_hazards(prims, closed, acute_deg=28.0, micro_mm=0
                     next_idx = (i + k_win) % n
                     t_out = prims[next_idx][3]
                     v_back = (-t_in_bracket[0], -t_in_bracket[1]) if t_in_bracket is not None else None
-                    junc_out_turn = (
-                        _signed_turn_deg(p_last[4], t_out)
-                        if (p_last[4] is not None and t_out is not None)
-                        else 0.0
-                    )
+                    junc_out_turn = junc_turn[next_idx]
                     cum_signed_bracket = junc_in_turn + cum_signed_direct + junc_out_turn
                     cum_abs_bracket = abs(junc_in_turn) + cum_abs_direct + abs(junc_out_turn)
                     rev_ang = _interior_angle_deg(v_back, t_out)
@@ -1794,12 +1789,16 @@ def _find_local_void_merges(mask_u8, probe_u8, ppm, min_void_mm2=1.3, pad=6):
 
     pad_a = np.pad(probe_u8, pad, mode="constant", constant_values=0)
     _n_va, cc_a = cv2.connectedComponents((pad_a == 0).astype(np.uint8), connectivity=4)
-    b_to_a = np.zeros(n_vb, dtype=np.int32)
-    b_to_a[cc_b.ravel()] = cc_a.ravel()
-
     groups = {}
     for lb in sig_b:
-        la = int(b_to_a[lb])
+        if lb == ext_lbl:
+            la = int(cc_a[0, 0])
+        else:
+            x0_v = int(st_b[lb, cv2.CC_STAT_LEFT])
+            y0_v = int(st_b[lb, cv2.CC_STAT_TOP])
+            bw_v = int(st_b[lb, cv2.CC_STAT_WIDTH])
+            rel_x = int(np.argmax(cc_b[y0_v, x0_v:x0_v + bw_v] == lb))
+            la = int(cc_a[y0_v, x0_v + rel_x])
         groups.setdefault(la, []).append(lb)
     merges = [(la, lbs) for la, lbs in groups.items() if len(lbs) >= 2]
     tears = sum(len(lbs) - 1 for _la, lbs in merges)
@@ -1826,6 +1825,10 @@ def _check_sheet_ring_tears(rings_mm, min_neck_mm=1.08, ppm=10.0, min_void_mm2=1
     dist = cv2.distanceTransform(np.pad(mask, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
     er = (dist >= (r_op + 0.5)).astype(np.uint8)
     if cv2.countNonZero(er) == 0:
+        return False
+    # Exact superset fast-reject: zero void merges in {er == 0} guarantees zero merges in {op == 0} and {er_p == 0}
+    tears_er, *_ = _find_local_void_merges(mask, er, ppm, min_void_mm2=min_void_mm2, pad=6)
+    if tears_er == 0:
         return False
     d_op = cv2.distanceTransform((er == 0).astype(np.uint8), cv2.DIST_L2, 5)
     op = ((d_op <= r_op) & (mask > 0)).astype(np.uint8)
@@ -2432,7 +2435,15 @@ def _heal_sheet_spatial_and_ring_hazards(
     k_widen_gentle = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     k_widen_web = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
     k_stub_roi = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))
+    orig_depths, _oa, _osa, _oc, _ov = _compute_rings_nesting_depths(
+        [(r, True) for r in cur_closed_rings], open_tol=0.10
+    )
+    n_vec_outer = sum(1 for d in orig_depths if d % 2 == 0)
     n_fg_orig = int(cv2.connectedComponents(orig_mask, connectivity=8)[0] - 1)
+    if n_vec_outer >= 1 and n_fg_orig > n_vec_outer:
+        # 10-ppm rasterization pinched a sub-0.10mm hole mouth shut and severed an attached peninsula;
+        # preserve Pass-1 vector rings rather than baking a rasterization fracture into the SVG.
+        return hardened_subs
 
     orig_meta = []
     for h_pts, s_area in closed_subs:
@@ -2824,6 +2835,7 @@ def _heal_sheet_spatial_and_ring_hazards(
         rb_depths, rb_areas, rb_sareas, _rb_c, _rb_v = _compute_rings_nesting_depths(
             [(item[0], True) for item in rebuilt_closed], open_tol=0.10
         )
+        n_rb_outer = sum(1 for d in rb_depths if d % 2 == 0)
         for rb_i in range(len(rebuilt_closed)):
             if not rebuilt_was_orig[rb_i]:
                 want_sign = outer_sign if (rb_depths[rb_i] % 2 == 0) else -outer_sign
@@ -2832,9 +2844,11 @@ def _heal_sheet_spatial_and_ring_hazards(
         rb_order = sorted(range(len(rebuilt_closed)), key=lambda idx: (-rb_depths[idx], rb_areas[idx], idx))
         rebuilt_closed = [rebuilt_closed[idx] for idx in rb_order]
         new_rings = [item[0] for item in rebuilt_closed]
-        # Verify final vectorized rings preserve foreground CC count (no post-RDP/fillet split or floating speck!)
+        # Verify final vectorized rings preserve foreground CC count AND vector outer-piece count!
         vec_mask = _rasterize_rings_xor(new_rings, x0_mm, y0_mm, W, H, ppm)
         n_fg_vec = int(cv2.connectedComponents(vec_mask, connectivity=8)[0] - 1)
+        if n_vec_outer >= 1 and n_rb_outer > n_vec_outer:
+            break
         if n_fg_vec == n_fg_orig:
             best_subs = rebuilt_closed + open_subs
         elif n_fg_vec > n_fg_orig:
@@ -2843,7 +2857,8 @@ def _heal_sheet_spatial_and_ring_hazards(
                 cur_mask = _resolve_2x2_saddles(kept_vec, add_env, carve_prot, n_fg_orig)
                 repair_rdp = min(repair_rdp, 0.06)
                 continue
-            best_subs = rebuilt_closed + open_subs
+            # Never overwrite an n_fg_orig-piece sheet with a fractured rebuilt_closed that increased piece count!
+            break
         else:
             best_subs = rebuilt_closed + open_subs
         sp_hits, iw_hits = _audit_rings_spatial_pinches(

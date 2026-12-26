@@ -43,21 +43,36 @@ def _parse_svg_subpaths_float(d_str, sx, sy, mat=IDENTITY_MAT):
     return polys
 
 
-def _count_open_cut_subpaths_mm(paths, pt_to_mm=MM_PER_PT):
-    """Count open/unclosed cut subpaths (>0.10mm endpoint gap) and degenerate 2-vertex cut slits."""
+def _preparse_paths_rings_pt(paths, pt_to_mm=MM_PER_PT):
+    """Tokenize and sample all SVG paths in a cut group once into closed pt-coordinate float64 rings plus open-subpath count."""
     open_cnt = 0
+    total_closed = 0
+    preparsed = []
     for item in paths:
         p, p_mat = item if isinstance(item, tuple) else (item, IDENTITY_MAT)
+        fill_rule = p.attrib.get("fill-rule", "nonzero").strip().lower()
+        pt_polys = []
         for pts, closed in sample_svg_path_rings(p.attrib.get("d", "") or "", mat=p_mat, cubic_steps=4, quad_steps=4):
             if len(pts) < 2:
                 continue
             if len(pts) == 2:
                 if math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]) * pt_to_mm > 1e-6:
                     open_cnt += 1
-            else:
-                gap_mm = math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1]) * pt_to_mm
-                if (not closed) and gap_mm > _OPEN_GAP_TOL_MM:
-                    open_cnt += 1
+                continue
+            gap_pt = math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1])
+            if (not closed) and gap_pt * pt_to_mm > _OPEN_GAP_TOL_MM:
+                open_cnt += 1
+            if (not closed) and gap_pt > _OPEN_GAP_TOL_PT:
+                continue
+            pt_polys.append(np.asarray(pts, dtype=np.float64))
+            total_closed += 1
+        preparsed.append((fill_rule, pt_polys))
+    return open_cnt, total_closed, preparsed
+
+
+def _count_open_cut_subpaths_mm(paths, pt_to_mm=MM_PER_PT):
+    """Count open/unclosed cut subpaths (>0.10mm endpoint gap) and degenerate 2-vertex cut slits."""
+    open_cnt, _, _ = _preparse_paths_rings_pt(paths, pt_to_mm=pt_to_mm)
     return open_cnt
 
 
@@ -66,18 +81,21 @@ def _parse_svg_subpaths(d_str, sx, sy, mat=IDENTITY_MAT):
     return [np.rint(p).astype(np.int32) for p in _parse_svg_subpaths_float(d_str, sx, sy, mat=mat)]
 
 
-def _extract_vector_exteriors_mm(paths, pt_to_mm=MM_PER_PT):
+def _extract_vector_exteriors_mm(paths, pt_to_mm=MM_PER_PT, preparsed_pt=None):
     """Extract exact vector-level disjoint exterior cut-loop Shapely polygons in millimeters."""
     from shapely.geometry import Polygon as _ShPoly
 
     ext_polys = []
-    for item in paths:
-        if isinstance(item, tuple):
-            p, mat = item
-        else:
-            p, mat = item, IDENTITY_MAT
-        fill_rule = p.attrib.get("fill-rule", "nonzero").strip().lower()
-        polys_mm = _parse_svg_subpaths_float(p.attrib.get("d", ""), pt_to_mm, pt_to_mm, mat=mat)
+    if preparsed_pt is not None:
+        poly_groups = [(fr, [arr * float(pt_to_mm) for arr in pt_polys]) for fr, pt_polys in preparsed_pt]
+    else:
+        poly_groups = []
+        for item in paths:
+            p, mat = item if isinstance(item, tuple) else (item, IDENTITY_MAT)
+            fr = p.attrib.get("fill-rule", "nonzero").strip().lower()
+            poly_groups.append((fr, _parse_svg_subpaths_float(p.attrib.get("d", ""), pt_to_mm, pt_to_mm, mat=mat)))
+
+    for _fill_rule, polys_mm in poly_groups:
         if not polys_mm:
             continue
         rings = []
@@ -181,13 +199,30 @@ def _split_eroded_lobes_voronoi(er_lbl, opened_fine, ppm=20.0):
     return out
 
 
-def _rasterize_paths_tight_crop(paths, sx, sy, W, H):
+def _rasterize_paths_tight_crop(paths, sx, sy, W, H, preparsed_pt=None):
     """Rasterize a cut group's SVG paths via exact half-open pixel-center scanline into a tight crop."""
     parsed = []
     lx0, ly0, lx1, ly1 = W, H, 0, 0
-    for p, p_mat in paths:
-        fill_rule = p.attrib.get("fill-rule", "nonzero").strip().lower()
-        polys = _parse_svg_subpaths_float(p.attrib.get("d", ""), sx, sy, mat=p_mat)
+    if preparsed_pt is not None:
+        raw_groups = []
+        for fill_rule, pt_polys in preparsed_pt:
+            scaled_list = []
+            for arr in pt_polys:
+                sc = np.empty_like(arr)
+                sc[:, 0] = arr[:, 0] * sx
+                sc[:, 1] = arr[:, 1] * sy
+                scaled_list.append(sc)
+            raw_groups.append((fill_rule, scaled_list))
+    else:
+        raw_groups = [
+            (
+                p.attrib.get("fill-rule", "nonzero").strip().lower(),
+                _parse_svg_subpaths_float(p.attrib.get("d", ""), sx, sy, mat=p_mat),
+            )
+            for p, p_mat in paths
+        ]
+
+    for fill_rule, polys in raw_groups:
         valid = []
         for pts in polys:
             if len(pts) < 3:
@@ -292,12 +327,19 @@ def _find_bg_void_merges(mask_u8, probe_u8, ppm, min_void_mm2=1.5, pad=6):
     pad_a = np.pad(probe_u8, pad, mode="constant", constant_values=0)
     bg_a = (pad_a == 0).astype(np.uint8)
     _n_va, cc_a = cv2.connectedComponents(bg_a, connectivity=4)
-    b_to_a = np.zeros(n_vb, dtype=np.int32)
-    b_to_a[cc_b.ravel()] = cc_a.ravel()
 
+    # Since probe_u8 <= mask_u8 everywhere, every 4-connected void lb of bg_b lies inside a single
+    # 4-connected component of bg_a; read one exact top-row seed pixel per significant void in O(|sig_b|).
     groups = {}
     for lb in sig_b:
-        la = int(b_to_a[lb])
+        if lb == ext_lbl:
+            la = int(cc_a[0, 0])
+        else:
+            x0_v = int(st_b[lb, cv2.CC_STAT_LEFT])
+            y0_v = int(st_b[lb, cv2.CC_STAT_TOP])
+            bw_v = int(st_b[lb, cv2.CC_STAT_WIDTH])
+            rel_x = int(np.argmax(cc_b[y0_v, x0_v:x0_v + bw_v] == lb))
+            la = int(cc_a[y0_v, x0_v + rel_x])
         groups.setdefault(la, []).append(lb)
     merges = [(la, lbs) for la, lbs in groups.items() if len(lbs) >= 2]
     tears = sum(len(lbs) - 1 for _la, lbs in merges)
@@ -373,7 +415,8 @@ def _extract_local_ring_pinch_web(mask_u8, ring_probe, ring_merges, cb_crop, ca_
 
 
 def audit_svg_peel_integrity(svg_path, min_neck_mm=1.0, min_layer_max_width_mm=2.0,
-                             min_layer_area_mm2=25.0, ppm=20.0, return_masks=False):
+                             min_layer_area_mm2=25.0, ppm=20.0, return_masks=False,
+                             layer_indices=None):
     """Audit every cut layer in an SVG at 20 px/mm (default) using exact-EDT opening, 0.75x erosion, and void-merge checks."""
     with open(svg_path, "r", encoding="utf-8") as f:
         txt = f.read()
@@ -427,8 +470,24 @@ def audit_svg_peel_integrity(svg_path, min_neck_mm=1.0, min_layer_max_width_mm=2
     composite_neck_mask = np.zeros((H, W), dtype=bool) if return_masks else None
     failing_layer_fragments = {} if return_masks else None
     failing_ring_pinch_layers = [] if return_masks else None
+    only_indices = {int(i) for i in layer_indices} if layer_indices is not None else None
 
-    for gid, paths in cut_groups:
+    for l_idx, (gid, paths) in enumerate(cut_groups):
+        if only_indices is not None and l_idx not in only_indices:
+            details.append({
+                "layer_id": gid,
+                "area_mm2": 0.0,
+                "max_width_mm": 0.0,
+                "n_before": 1,
+                "n_after_open": 1,
+                "peel_fractures": 0,
+                "ring_pinch_tears": 0,
+                "vanished_parts": 0,
+                "open_cut_subpaths": 0,
+                "is_ghost": False,
+                "skipped": True,
+            })
+            continue
         if not paths:
             ghost_count += 1
             details.append({
@@ -445,9 +504,9 @@ def audit_svg_peel_integrity(svg_path, min_neck_mm=1.0, min_layer_max_width_mm=2
             })
             continue
 
-        layer_open = _count_open_cut_subpaths_mm(paths)
+        layer_open, _total_closed_rings, preparsed_pt = _preparse_paths_rings_pt(paths)
         total_open_subpaths += layer_open
-        mask, lx0, ly0, lx1, ly1 = _rasterize_paths_tight_crop(paths, sx, sy, W, H)
+        mask, lx0, ly0, lx1, ly1 = _rasterize_paths_tight_crop(paths, sx, sy, W, H, preparsed_pt=preparsed_pt)
         nz_px = int(cv2.countNonZero(mask)) if mask is not None else 0
         if mask is None or nz_px == 0:
             ghost_count += 1
@@ -468,10 +527,14 @@ def audit_svg_peel_integrity(svg_path, min_neck_mm=1.0, min_layer_max_width_mm=2
         lh, lw = mask.shape
         area_mm2 = float(nz_px) / (ppm * ppm)
         # Pad 1-px zero border on tight crop so canvas/bbox edges act as true outer sheet edges (bit-identical to full canvas!)
-        dist = cv2.distanceTransform(np.pad(mask, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
+        pad_m1 = np.pad(mask, 1, mode="constant", constant_values=0)
+        dist = cv2.distanceTransform(pad_m1, cv2.DIST_L2, 5)[1:-1, 1:-1]
         max_w_mm = 2.0 * float(dist.max()) / ppm
-        n_b, cc_b, st_b, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
-        ext_polys = _extract_vector_exteriors_mm(paths)
+        n_b, cc_b = cv2.connectedComponents(mask, connectivity=8)
+        st_b = None
+        if n_b > 2:
+            n_b, cc_b, st_b, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        ext_polys = _extract_vector_exteriors_mm(paths, preparsed_pt=preparsed_pt)
         n_vec_ext = len(ext_polys)
         vec_tiny_crumbs = sum(1 for sp in ext_polys if float(sp.area) < 1.0)
         n_before = max(n_b - 1, n_vec_ext)
@@ -538,11 +601,15 @@ def audit_svg_peel_integrity(svg_path, min_neck_mm=1.0, min_layer_max_width_mm=2
                 vanished += 1
             elif n_er_open == 1:
                 n_after = 1
-                n_er, cc_er, st_er, _ = cv2.connectedComponentsWithStats(eroded_fine, connectivity=8)
-                sig_er_lbls = [
-                    el for el in range(1, n_er)
-                    if int(st_er[el, cv2.CC_STAT_AREA]) >= min_eroded_lobe_px
-                ]
+                n_er_fast = cv2.connectedComponents(eroded_fine, connectivity=8)[0] if cv2.countNonZero(eroded_fine) > 0 else 1
+                if n_er_fast > 2:
+                    n_er, cc_er, st_er, _ = cv2.connectedComponentsWithStats(eroded_fine, connectivity=8)
+                    sig_er_lbls = [
+                        el for el in range(1, n_er)
+                        if int(st_er[el, cv2.CC_STAT_AREA]) >= min_eroded_lobe_px
+                    ]
+                else:
+                    cc_er, sig_er_lbls = None, []
                 if len(sig_er_lbls) > 1:
                     fractures += len(sig_er_lbls) - 1
                     if return_masks:
@@ -605,23 +672,49 @@ def audit_svg_peel_integrity(svg_path, min_neck_mm=1.0, min_layer_max_width_mm=2
         ring_ca = None
         ring_ext = -1
         ring_pad = 6
-        if n_after >= 1 and _has_sig_interior_void(mask, ppm, min_void_mm2=1.5):
-            op_m_bg = _get_opened()
-            tears_op, m_op, cb_op, ca_op, ext_op, _sb_op = _find_bg_void_merges(
-                mask, op_m_bg, ppm, min_void_mm2=1.5, pad=ring_pad
-            )
-            if tears_op > 0:
-                ring_tears = int(tears_op)
-                ring_probe, ring_merges, ring_cb, ring_ca, ring_ext = op_m_bg, m_op, cb_op, ca_op, ext_op
-            elif cv2.countNonZero(er_pinch) > 0:
-                tears_pinch, m_ep, cb_ep, ca_ep, ext_ep, _sb_ep = _find_bg_void_merges(
-                    mask, er_pinch, ppm, min_void_mm2=1.5, pad=ring_pad
-                )
-                if tears_pinch > 0:
-                    ring_tears = int(tears_pinch)
-                    ring_probe, ring_merges, ring_cb, ring_ca, ring_ext = er_pinch, m_ep, cb_ep, ca_ep, ext_ep
-            if ring_tears > 0:
-                fractures += ring_tears
+        if n_after >= 1:
+            # Reuse 1-px padded pad_m1 for exact O(1)-allocation background 4-CC screening!
+            n_vb_1, cc_b_1, st_b_1, _ = cv2.connectedComponentsWithStats((pad_m1 == 0).astype(np.uint8), connectivity=4)
+            sig_seeds_1 = []
+            if n_vb_1 > 2:
+                ext_lbl_1 = int(cc_b_1[0, 0])
+                min_void_px_r = max(4, int(round(1.5 * float(ppm) * float(ppm))))
+                sig_seeds_1.append((ext_lbl_1, 0, 0))
+                for lb_1 in range(1, n_vb_1):
+                    if lb_1 != ext_lbl_1 and int(st_b_1[lb_1, cv2.CC_STAT_AREA]) >= min_void_px_r:
+                        x0_v1 = int(st_b_1[lb_1, cv2.CC_STAT_LEFT])
+                        y0_v1 = int(st_b_1[lb_1, cv2.CC_STAT_TOP])
+                        bw_v1 = int(st_b_1[lb_1, cv2.CC_STAT_WIDTH])
+                        rx_v1 = int(np.argmax(cc_b_1[y0_v1, x0_v1:x0_v1 + bw_v1] == lb_1))
+                        sig_seeds_1.append((lb_1, y0_v1, x0_v1 + rx_v1))
+            if len(sig_seeds_1) > 1:
+                pad_eo_1 = np.pad(er_open, 1, mode="constant", constant_values=0)
+                _nv_eo, cc_eo_1 = cv2.connectedComponents((pad_eo_1 == 0).astype(np.uint8), connectivity=4)
+                seen_eo = set()
+                tears_eo = 0
+                for _lb_s, sy_s, sx_s in sig_seeds_1:
+                    la_eo = int(cc_eo_1[sy_s, sx_s])
+                    if la_eo in seen_eo:
+                        tears_eo += 1
+                    else:
+                        seen_eo.add(la_eo)
+                if tears_eo > 0:
+                    op_m_bg = _get_opened()
+                    tears_op, m_op, cb_op, ca_op, ext_op, _sb_op = _find_bg_void_merges(
+                        mask, op_m_bg, ppm, min_void_mm2=1.5, pad=ring_pad
+                    )
+                    if tears_op > 0:
+                        ring_tears = int(tears_op)
+                        ring_probe, ring_merges, ring_cb, ring_ca, ring_ext = op_m_bg, m_op, cb_op, ca_op, ext_op
+                    elif cv2.countNonZero(er_pinch) > 0:
+                        tears_pinch, m_ep, cb_ep, ca_ep, ext_ep, _sb_ep = _find_bg_void_merges(
+                            mask, er_pinch, ppm, min_void_mm2=1.5, pad=ring_pad
+                        )
+                        if tears_pinch > 0:
+                            ring_tears = int(tears_pinch)
+                            ring_probe, ring_merges, ring_cb, ring_ca, ring_ext = er_pinch, m_ep, cb_ep, ca_ep, ext_ep
+                    if ring_tears > 0:
+                        fractures += ring_tears
 
         is_ghost = (max_w_mm < min_layer_max_width_mm) or (area_mm2 < min_layer_area_mm2)
 
@@ -783,27 +876,38 @@ def _rot_dn_consensus(
     cx: float,
     cy: float,
     n_fold: int,
+    *,
+    min_prec: float = 0.0,
+    min_missing_px: int = 0,
+    max_missing_frac: float = 1.0,
 ) -> Tuple[np.ndarray, np.ndarray, float, float, float]:
     """Rotate bin_mask across D_n folds around (cx, cy) and measure majority consensus + completed rot_iou."""
     sh, sw = bin_mask.shape[:2]
     src_f = bin_mask.astype(np.float32)
-    votes = np.zeros((sh, sw), dtype=np.int32)
-    for k in range(n_fold):
+    votes = bin_mask.astype(np.int32, copy=True)
+    raw_ious: List[float] = []
+    for k in range(1, n_fold):
         ang = 360.0 * float(k) / float(n_fold)
-        if k == 0:
-            rot_k = bin_mask
-        else:
-            mat = cv2.getRotationMatrix2D((cx, cy), ang, 1.0)
-            rot_k = cv2.warpAffine(src_f, mat, (sw, sh), flags=cv2.INTER_LINEAR) >= 0.48
+        mat = cv2.getRotationMatrix2D((cx, cy), ang, 1.0)
+        rot_k = cv2.warpAffine(src_f, mat, (sw, sh), flags=cv2.INTER_LINEAR) >= 0.48
         votes += rot_k.astype(np.int32)
+        inter_r = int((bin_mask & rot_k).sum())
+        uni_r = int((bin_mask | rot_k).sum())
+        raw_ious.append(float(inter_r) / float(max(1, uni_r)))
 
+    mean_raw_iou = sum(raw_ious) / float(max(1, len(raw_ious)))
     req_votes = max(2, int(math.ceil(0.75 * float(n_fold))))
     consensus = votes >= req_votes
     missing = consensus & (~bin_mask)
-    cand = bin_mask | missing
-    prec = float((bin_mask & consensus).sum()) / float(max(1, int(bin_mask.sum())))
+    src_px = max(1, int(bin_mask.sum()))
+    prec = float((bin_mask & consensus).sum()) / float(src_px)
+
+    miss_px = int(missing.sum())
+    if prec < min_prec or miss_px < min_missing_px or float(miss_px) > max_missing_frac * float(src_px):
+        return consensus, missing, prec, 0.0, mean_raw_iou
 
     # Measure full rotational IoU of the majority-voted candidate shape to reject organic asymmetric blobs
+    cand = bin_mask | missing
     cand_f = cand.astype(np.float32)
     ious: List[float] = []
     for k in range(1, n_fold):
@@ -814,15 +918,6 @@ def _rot_dn_consensus(
         uni = int((cand | rot_c).sum())
         ious.append(float(inter) / float(max(1, uni)))
     min_rot_iou = min(ious) if ious else 0.0
-    raw_ious: List[float] = []
-    for k in range(1, n_fold):
-        ang = 360.0 * float(k) / float(n_fold)
-        mat = cv2.getRotationMatrix2D((cx, cy), ang, 1.0)
-        rot_b = cv2.warpAffine(src_f, mat, (sw, sh), flags=cv2.INTER_LINEAR) >= 0.48
-        inter = int((bin_mask & rot_b).sum())
-        uni = int((bin_mask | rot_b).sum())
-        raw_ious.append(float(inter) / float(max(1, uni)))
-    mean_raw_iou = sum(raw_ious) / float(max(1, len(raw_ious)))
     return consensus, missing, prec, min_rot_iou, mean_raw_iou
 
 
@@ -931,8 +1026,30 @@ def heal_local_motif_symmetry(
                 sq_pre = np.zeros((S, S), dtype=bool)
                 sq_pre[y_src0 + dy : y_src1 + dy, x_src0 + dx : x_src1 + dx] = roi_pre[y_src0:y_src1, x_src0:x_src1]
 
+            coarse_m = None
+            coarse_hc = hc
+            if S > 241:
+                c_side = 161
+                coarse_m = cv2.resize(sq_m.astype(np.uint8), (c_side, c_side), interpolation=cv2.INTER_AREA) > 0
+                coarse_hc = float(c_side // 2)
+
+            min_miss_px_raw = max(1, int(math.floor(min_restore_mm2 * p2)))
             for n_fold in (8, 6, 12, 5, 4):
-                _cons, miss_raw, prec, min_riou, raw_riou = _rot_dn_consensus(sq_m, hc, hc, n_fold)
+                if coarse_m is not None:
+                    _, _, c_prec, _, c_raw_iou = _rot_dn_consensus(
+                        coarse_m, coarse_hc, coarse_hc, n_fold, min_prec=1.01
+                    )
+                    if c_prec < 0.68 or c_raw_iou < 0.52:
+                        continue
+                _cons, miss_raw, prec, min_riou, raw_riou = _rot_dn_consensus(
+                    sq_m,
+                    hc,
+                    hc,
+                    n_fold,
+                    min_prec=0.76,
+                    min_missing_px=min_miss_px_raw,
+                    max_missing_frac=0.50,
+                )
                 miss = _filter_real_missing_sectors(miss_raw)
                 miss_mm2 = float(miss.sum()) / p2
                 if miss_mm2 < min_restore_mm2 or float(miss.sum()) > 0.45 * float(max(1, sq_m.sum())):

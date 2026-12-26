@@ -2487,6 +2487,8 @@ def _normalize_draft_spec_dict(
     fallback_prompt: str = "Cozy layered Christmas card shadow box",
 ) -> Tuple[CraftSpec, Dict[str, Any]]:
     """Build and validate a normalized CraftSpec + JSON-safe dict with size_preset included."""
+    if raw is not None and not isinstance(raw, dict):
+        raise ValueError("spec must be a JSON object.")
     src = dict(raw) if isinstance(raw, dict) else {}
     size_preset = str(src.get("size_preset") or "").strip()
     if size_preset in SIZE_PRESETS_MM and ("w_mm" not in src or "h_mm" not in src):
@@ -2494,12 +2496,43 @@ def _normalize_draft_spec_dict(
     elif size_preset in SIZE_PRESETS_MM and src.get("_apply_size_preset"):
         src["w_mm"], src["h_mm"] = SIZE_PRESETS_MM[size_preset]
 
-    prompt_val = str(src.get("prompt") or "").strip() or fallback_prompt
+    raw_prompt_in = src.get("prompt")
+    if raw_prompt_in is not None and not isinstance(raw_prompt_in, str):
+        raise ValueError("prompt must be a string.")
+    prompt_val = str(raw_prompt_in or "").strip() or (fallback_prompt or "")[:MAX_PROMPT_LEN]
     mode_val = str(src.get("mode") or "shadowbox_framed").strip()
     if mode_val not in VALID_MODES:
         mode_val = "shadowbox_framed"
-    w_mm = float(src.get("w_mm", 127.0))
-    h_mm = float(src.get("h_mm", 177.8))
+
+    def _req_float(key: str, default: float) -> float:
+        if key not in src:
+            return default
+        val = src[key]
+        if val is None or isinstance(val, bool):
+            raise ValueError(f"{key} must be a finite positive number.")
+        try:
+            fval = float(val)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{key} must be a finite positive number.") from exc
+        if not math.isfinite(fval):
+            raise ValueError(f"{key} must be a finite positive number.")
+        return fval
+
+    def _req_int(key: str, default: int) -> int:
+        if key not in src:
+            return default
+        val = src[key]
+        if val is None or isinstance(val, bool):
+            raise ValueError(f"{key} must be an integer.")
+        if isinstance(val, float) and (not math.isfinite(val) or not val.is_integer()):
+            raise ValueError(f"{key} must be an integer.")
+        try:
+            return int(val)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{key} must be an integer.") from exc
+
+    w_mm = _req_float("w_mm", 127.0)
+    h_mm = _req_float("h_mm", 177.8)
     frame_val = src.get("frame_shape", "arch")
     if frame_val not in (*VALID_FRAMES, None, ""):
         frame_val = "arch"
@@ -2509,7 +2542,7 @@ def _normalize_draft_spec_dict(
     pack_val = str(src.get("pack_theme") or "Custom_72_Swatch")
     if pack_val not in VALID_PACKS:
         pack_val = "Custom_72_Swatch"
-    max_layers_val = max(MIN_LAYERS, min(MAX_LAYERS, int(src.get("max_layers", 10))))
+    max_layers_val = max(MIN_LAYERS, min(MAX_LAYERS, _req_int("max_layers", 10)))
     conv_val = str(src.get("converter_id") or "semantic_adaptation")
     valid_convs = {c["id"] for c in list_converters()}
     if conv_val not in valid_convs:
@@ -2530,7 +2563,7 @@ def _normalize_draft_spec_dict(
         style_val = "classic"
     try:
         z_foam = float(src.get("zone_foam_mm", DEFAULT_ZONE_FOAM_MM))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         z_foam = DEFAULT_ZONE_FOAM_MM
     if not math.isfinite(z_foam):
         z_foam = DEFAULT_ZONE_FOAM_MM
@@ -2544,10 +2577,15 @@ def _normalize_draft_spec_dict(
         let_val = "stencil_cutout"
     if let_val == "applique_letters" and not allow_mp:
         let_val = "stencil_cutout"
-    swarm_p = max(1, min(4, int(src.get("swarm_personas", 3))))
-    max_r = max(1, min(4, int(src.get("max_orchestration_rounds", 3))))
+    swarm_p = max(1, min(4, _req_int("swarm_personas", 3)))
+    max_r = max(1, min(4, _req_int("max_orchestration_rounds", 3)))
     raw_text = src.get("custom_text")
+    if raw_text is not None and not isinstance(raw_text, str):
+        raise ValueError("custom_text must be a string.")
     clean_text = str(raw_text).strip() if isinstance(raw_text, str) and raw_text.strip() else None
+    raw_notes = src.get("adaptation_notes")
+    if raw_notes is not None and not isinstance(raw_notes, str):
+        raise ValueError("adaptation_notes must be a string.")
 
     spec = validate_and_normalize_spec(
         CraftSpec(
@@ -4381,7 +4419,10 @@ async def chat_turn_endpoint(req: ChatTurnRequest) -> Dict[str, Any]:
     seed_raw = dict(req.draft_spec) if isinstance(req.draft_spec, dict) else {}
     if active_manifest and isinstance(active_manifest.get("spec"), dict) and not seed_raw:
         seed_raw = dict(active_manifest["spec"])
-    _, norm_draft = _normalize_draft_spec_dict(seed_raw, fallback_prompt=msg)
+    try:
+        _, norm_draft = _normalize_draft_spec_dict(seed_raw, fallback_prompt=msg)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
     resolved_key = resolve_env_gemini_api_key(req.api_key)
 
@@ -4441,7 +4482,10 @@ async def chat_turn_endpoint(req: ChatTurnRequest) -> Dict[str, Any]:
             result["tool_call"]["auto_run"] = False
         return result
 
-    return await asyncio.to_thread(_run_turn)
+    try:
+        return await asyncio.to_thread(_run_turn)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @app.post("/api/chat/upload")
@@ -4597,6 +4641,11 @@ async def stage_project_endpoint(req: ProjectStageRequest) -> Any:
     """Run a staged studio procedure ('source' | 'adapted' | 'build') synchronously."""
     if str(req.stage or "").strip().lower() not in _VALID_STAGE_TARGETS:
         raise HTTPException(status_code=400, detail=f"Unsupported stage: {req.stage!r}")
+    if req.spec is not None:
+        try:
+            _normalize_draft_spec_dict(req.spec)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
     resolved_key = resolve_env_gemini_api_key(req.api_key)
     loop = asyncio.get_running_loop()
     try:
@@ -4620,6 +4669,11 @@ async def stage_project_stream_endpoint(req: ProjectStageRequest) -> StreamingRe
     """Run a staged studio procedure ('source' | 'adapted' | 'build') with SSE tool-activity updates."""
     if str(req.stage or "").strip().lower() not in _VALID_STAGE_TARGETS:
         raise HTTPException(status_code=400, detail=f"Unsupported stage: {req.stage!r}")
+    if req.spec is not None:
+        try:
+            _normalize_draft_spec_dict(req.spec)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
     if req.project_id:
         try:
             await asyncio.to_thread(validate_project_dir, PROJECTS_DIR, req.project_id)

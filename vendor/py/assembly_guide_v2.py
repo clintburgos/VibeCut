@@ -21,6 +21,16 @@ from .geom_ops import _geodesic_bfs_dist_mm
 COPLANAR_TOL_MM = 0.12  # Max +/-0.12mm (0.24mm total span < 1 sheet of 0.25mm cardstock)
 
 
+def _fast_edt(mask_bool: np.ndarray) -> np.ndarray:
+    """Exact L2 Euclidean distance transform via OpenCV C++ Felzenszwalb kernel (~10x faster than scipy)."""
+    u8 = np.ascontiguousarray(mask_bool, dtype=np.uint8)
+    if not u8.any():
+        return np.zeros(u8.shape, dtype=np.float32)
+    if u8.all():
+        return np.full(u8.shape, float(max(u8.shape)), dtype=np.float32)
+    return cv2.distanceTransform(u8, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+
+
 def _bilinear_sample(arr: np.ndarray, x: float, y: float) -> float:
     """Evaluate arr at continuous pixel coordinate (x, y) via bilinear interpolation, returning -1.0 if out of bounds."""
     H, W = arr.shape
@@ -301,7 +311,7 @@ def _compute_exposed_edt_mm(
         upper_union |= masks_b2f[j].astype(bool)
     if upper_union.any():
         pad_u = _is_full_sheet_frame(upper_union)
-        edt_u_mm = ndimage.distance_transform_edt(
+        edt_u_mm = _fast_edt(
             np.pad(upper_union, 1, constant_values=pad_u)
         )[1:-1, 1:-1] / float(ppm)
         hidden_cover = edt_u_mm >= 1.0
@@ -322,7 +332,7 @@ def _compute_exposed_edt_mm(
                         exp_void[cc == cid] = False
         if not exp_void.any():
             return np.full((H, W), 999.0, dtype=np.float32)
-        return (np.maximum(0.0, ndimage.distance_transform_edt(~exp_void) - 0.5) / float(ppm)).astype(np.float32)
+        return (np.maximum(0.0, _fast_edt(~exp_void) - 0.5) / float(ppm)).astype(np.float32)
 
     if pad_u:
         inv_exp = np.ones((H + 2, W + 2), dtype=bool)
@@ -333,12 +343,12 @@ def _compute_exposed_edt_mm(
         inv_exp[1:-1, -1] = hidden_cover[:, -1]
         if not (~inv_exp).any():
             return np.full((H, W), 999.0, dtype=np.float32)
-        return (np.maximum(0.0, ndimage.distance_transform_edt(inv_exp)[1:-1, 1:-1] - 0.5) / float(ppm)).astype(np.float32)
+        return (np.maximum(0.0, _fast_edt(inv_exp)[1:-1, 1:-1] - 0.5) / float(ppm)).astype(np.float32)
 
     return (
         np.maximum(
             0.0,
-            ndimage.distance_transform_edt(np.pad(~exp_void, 1, constant_values=False))[1:-1, 1:-1] - 0.5,
+            _fast_edt(np.pad(~exp_void, 1, constant_values=False))[1:-1, 1:-1] - 0.5,
         ) / float(ppm)
     ).astype(np.float32)
 
@@ -424,7 +434,7 @@ def compute_human_foam_placements(
             "depth_zone_id": _dz_at(idx_i),
             "zone_foam_mm": round(foam_step_mm, 3),
             "foam_gap_mm": round(foam_step_mm * max(1, int(sp_layers)), 3) if canon_bond == "FOAM_TAPE" else 0.0,
-            "layer_thickness_mm": round(step_thick_mm[idx_i], 3),
+            "layer_thickness_mm": round(sheet_thick_mm[idx_i], 3),
         }
 
     mp_set = {int(idx) for idx in (multipiece_layer_indices or ()) if 0 < int(idx) < len(masks_b2f)}
@@ -432,7 +442,7 @@ def compute_human_foam_placements(
     edt_border_mm = (
         np.maximum(
             0.0,
-            ndimage.distance_transform_edt(np.pad(opaque_border_b, 1, constant_values=False))[1:-1, 1:-1] - 0.5,
+            _fast_edt(np.pad(opaque_border_b, 1, constant_values=False))[1:-1, 1:-1] - 0.5,
         ) / float(ppm)
         if opaque_border_b is not None
         else None
@@ -903,7 +913,7 @@ def compute_human_foam_placements(
 
         edt_ov_mm = np.maximum(
             0.0,
-            ndimage.distance_transform_edt(np.pad(ov, 1, constant_values=False))[1:-1, 1:-1] - 0.5,
+            _fast_edt(np.pad(ov, 1, constant_values=False))[1:-1, 1:-1] - 0.5,
         ) / float(ppm)
         edt_exposed_mm = _compute_exposed_edt_mm(masks_b2f, i, float(ppm), is_framed_i)
         m_ds = cv2.resize(m_i.astype(np.float32), (w_ds, h_ds), interpolation=cv2.INTER_AREA) >= 0.15
@@ -917,7 +927,7 @@ def compute_human_foam_placements(
             edt_self_mm = (
                 np.maximum(
                     0.0,
-                    ndimage.distance_transform_edt(np.pad(m_i, 1, constant_values=False))[1:-1, 1:-1] - 0.5,
+                    _fast_edt(np.pad(m_i, 1, constant_values=False))[1:-1, 1:-1] - 0.5,
                 ) / float(ppm)
             )
             core_centers_6mm = edt_self_mm >= (3.0 - 1e-6)
@@ -927,7 +937,7 @@ def compute_human_foam_placements(
                 _record_flat_glue(i, m_i, "FLAT_GLUE")
                 continue
             broad_core_6mm = (
-                (ndimage.distance_transform_edt(~core_centers_6mm) / float(ppm)) <= (3.0 + 1e-6)
+                (_fast_edt(~core_centers_6mm) / float(ppm)) <= (3.0 + 1e-6)
             ) & m_i
             broad_core_ds = (
                 cv2.resize(broad_core_6mm.astype(np.float32), (w_ds, h_ds), interpolation=cv2.INTER_AREA) >= 0.25
@@ -959,7 +969,7 @@ def compute_human_foam_placements(
                 and unreach_frac_c <= 0.08
                 and np.any(fin_c)
             ):
-                edt_to_foam_mm = ndimage.distance_transform_edt(~cur_foam_mask) / float(ppm)
+                edt_to_foam_mm = _fast_edt(~cur_foam_mask) / float(ppm)
                 euclid_max_mm = float(edt_to_foam_mm[m_i].max()) if m_i.any() else 999.0
                 edt_ds_mm = cv2.resize(edt_to_foam_mm.astype(np.float32), (w_ds, h_ds), interpolation=cv2.INTER_AREA)
                 # Grant perimeter-bridge credit only when reachable pixels have low tortuosity (blocks floppy zigzag tendrils).
@@ -984,7 +994,7 @@ def compute_human_foam_placements(
                 and np.any(fin_c)
                 and max_geo_c > cantilever_limit
             ):
-                edt_to_foam_mm = ndimage.distance_transform_edt(~cur_foam_mask) / float(ppm)
+                edt_to_foam_mm = _fast_edt(~cur_foam_mask) / float(ppm)
                 euclid_max_mm = float(edt_to_foam_mm[m_i].max()) if m_i.any() else 999.0
                 sheet_diag_mm = math.hypot(float(W), float(H)) / float(ppm)
                 over_c = fin_c & (gdist_c > cantilever_limit)
@@ -1036,7 +1046,7 @@ def compute_human_foam_placements(
             ):
                 core_fin = fin_c & broad_core_ds
                 core_max_geo = float(gdist_c[core_fin].max()) if np.any(core_fin) else 0.0
-                edt_to_foam_mm = ndimage.distance_transform_edt(~cur_foam_mask) / float(ppm)
+                edt_to_foam_mm = _fast_edt(~cur_foam_mask) / float(ppm)
                 euclid_max_mm = float(edt_to_foam_mm[m_i].max()) if m_i.any() else 999.0
                 core_euclid_mm = float(edt_to_foam_mm[broad_core_6mm].max()) if (broad_core_6mm is not None and broad_core_6mm.any()) else 0.0
                 sheet_diag_mm = math.hypot(float(W), float(H)) / float(ppm)
@@ -1276,7 +1286,7 @@ def compute_human_foam_placements(
                             eff_bmask2 = bmask.copy()
                             pad_tr2 = cv2.dilate(cand_strip_u8, pad_strip_k) > 0
                             eff_bmask2 &= ~pad_tr2[oy:oy + bh_b, ox:ox + bw_b]
-                            dist_from_s = ndimage.distance_transform_edt(~(cand_strip_u8 > 0))[oy:oy + bh_b, ox:ox + bw_b]
+                            dist_from_s = _fast_edt(~(cand_strip_u8 > 0))[oy:oy + bh_b, ox:ox + bw_b]
                             seg2 = _best_strip_segment(
                                 eff_bmask2, min_len_sub_px, horizontal=horiz, prefer_last=b_pref_last, score_map=dist_from_s
                             )
@@ -1351,7 +1361,7 @@ def compute_human_foam_placements(
                                 rem_strip &= ~(
                                     cv2.dilate(cur_occ_b, np.ones((sep_b, sep_b), np.uint8)) > 0
                                 )
-                                sc_map = ndimage.distance_transform_edt(~(cur_occ_b > 0))
+                                sc_map = _fast_edt(~(cur_occ_b > 0))
                             else:
                                 sc_map = np.minimum(strip_edt_mm, edt_exposed_mm)
                             seg_h = _best_strip_segment(rem_strip, min_plaque_strip_px, horizontal=True, score_map=sc_map)
@@ -1724,7 +1734,7 @@ def compute_human_foam_placements(
                 cand_mode = cand_mode_p
                 edt_ov_mm = np.maximum(
                     0.0,
-                    ndimage.distance_transform_edt(np.pad(ov, 1, constant_values=False))[1:-1, 1:-1] - 0.5,
+                    _fast_edt(np.pad(ov, 1, constant_values=False))[1:-1, 1:-1] - 0.5,
                 ) / float(ppm)
                 spacer_layers = (
                     max(1, int(math.ceil((z_peak + foam_step_mm - support_z_target - 1e-6) / foam_step_mm)))
@@ -1782,7 +1792,7 @@ def compute_human_foam_placements(
         supported_i = m_i & ov
         hover_i = m_i & (~supported_i)
         if canon_style == "contour_relief" and supported_i.any() and hover_i.any():
-            edt_sup_mm = ndimage.distance_transform_edt(~supported_i) / float(ppm)
+            edt_sup_mm = _fast_edt(~supported_i) / float(ppm)
             bridged_i = hover_i & below_union & (edt_sup_mm <= 4.5)
             effective_sup_i = supported_i | bridged_i
             true_hover_i = m_i & (~effective_sup_i)
@@ -1913,7 +1923,70 @@ def compute_human_foam_placements(
             retry_bleed = sum(int(p.get("edge_bleed_px", 0)) for p in retry_pls)
             retry_exp = sum(int(p.get("exposed_edge_violations", 0)) for p in retry_pls)
             if retry_air < orig_air and retry_bleed == 0 and retry_exp == 0:
-                return retry_pls, retry_bds
+                placements, eff_bondings = retry_pls, retry_bds
+
+    # Enforce MAX_STACK_HEIGHT_MM (9.0 mm) rabbet-depth ceiling on framed contour_relief stacks:
+    if _allow_cliff_demote and stack_has_frame and canon_style == "contour_relief" and n_layers > 1:
+        def _calc_hybrid_z_total(pls_chk: list[dict]) -> tuple[float, float, int]:
+            fixed_mm = 0.0
+            foam_mm_tot = 0.0
+            foam_units = 0
+            for idx_z, pl_z in enumerate(pls_chk):
+                t_p = float(pl_z.get("layer_thickness_mm") or DEFAULT_FLUSH_SHEET_THICKNESS_MM)
+                fixed_mm += t_p
+                if idx_z == 0:
+                    continue
+                ssb_z = str(pl_z.get("sub_stack_bonding") or "").strip().upper()
+                if ssb_z == "ADHESIVE_SHEET":
+                    fixed_mm += float(DEFAULT_ADHESIVE_SHEET_THICKNESS_MM)
+                elif str(pl_z.get("bonding") or "").strip().upper() == "FOAM_TAPE":
+                    sp_u = max(1, int(pl_z.get("spacer_layers", 1) or 1))
+                    zf_u = float(pl_z.get("zone_foam_mm") or foam_step_mm)
+                    foam_units += sp_u
+                    foam_mm_tot += sp_u * zf_u
+            return fixed_mm + foam_mm_tot, fixed_mm, foam_units
+
+        tot_z_mm, fixed_z_mm, total_sp_units = _calc_hybrid_z_total(placements)
+        if tot_z_mm > float(MAX_STACK_HEIGHT_MM) - 0.02 and total_sp_units > 0:
+            avail_foam_mm = max(0.0, float(MAX_STACK_HEIGHT_MM) - 0.08 - fixed_z_mm)
+            clamped_zf = math.floor((avail_foam_mm / float(total_sp_units)) * 100.0) / 100.0
+            adj_b_z = list(eff_bondings)
+            adj_ss_z = [
+                ("BASE" if idx_z == 0 else str(placements[idx_z].get("sub_stack_bonding") or ("FOAM_SPACER" if eff_bondings[idx_z] == "FOAM_TAPE" else "ADHESIVE_SHEET")))
+                for idx_z in range(n_layers)
+            ]
+            if clamped_zf < 0.40:
+                clamped_zf = 0.40
+                max_units = max(1, int(math.floor((float(MAX_STACK_HEIGHT_MM) - 0.08 - fixed_z_mm) / 0.40)))
+                foam_idxs = [
+                    idx_z for idx_z in range(1, n_layers)
+                    if str(placements[idx_z].get("bonding") or "").upper() == "FOAM_TAPE"
+                ]
+                # Preserve the outermost framed spacer last; demote earliest excess interior spacers to ADHESIVE_SHEET
+                for dem_idx in foam_idxs[:-1]:
+                    if len([k for k in foam_idxs if adj_b_z[k] == "FOAM_TAPE"]) <= max_units:
+                        break
+                    adj_b_z[dem_idx] = "FLAT_GLUE"
+                    adj_ss_z[dem_idx] = "ADHESIVE_SHEET"
+            placements, eff_bondings = compute_human_foam_placements(
+                masks_b2f,
+                adj_b_z,
+                ppm,
+                dot_d_mm=dot_d_mm,
+                strip_w_mm=strip_w_mm,
+                margin_mm=margin_mm,
+                max_cantilever_mm=max_cantilever_mm,
+                max_dots=max_dots,
+                perimeter_only=perimeter_only,
+                opaque_border_mask=opaque_border_mask,
+                _allow_cliff_demote=False,
+                multipiece_layer_indices=multipiece_layer_indices,
+                sub_stack_bondings=adj_ss_z,
+                depth_zone_ids=depth_zone_ids,
+                zone_foam_mm=max(0.40, clamped_zf),
+                layer_thicknesses_mm=layer_thicknesses_mm,
+                style_profile=style_profile,
+            )
 
     return placements, eff_bondings
 

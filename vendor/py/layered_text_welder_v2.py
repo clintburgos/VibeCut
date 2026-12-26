@@ -185,12 +185,32 @@ def _wrap_long_lines(lines, styles, max_chars=18):
     return out_l, out_s
 
 
+def _fast_fill_holes(mask_b: np.ndarray) -> np.ndarray:
+    """Bit-exact 4-connected interior hole fill via OpenCV C++ floodFill (~45x faster than scipy binary_fill_holes)."""
+    m = np.asarray(mask_b, dtype=bool)
+    if not m.any():
+        return m.copy()
+    inv = np.pad((~m).astype(np.uint8), 1, mode="constant", constant_values=1)
+    cv2.floodFill(inv, None, (0, 0), 2)
+    return inv[1:-1, 1:-1] != 2
+
+
+def _fast_edt(mask_b: np.ndarray) -> np.ndarray:
+    """Exact L2 Euclidean distance transform via OpenCV C++ Felzenszwalb kernel (~10x faster than scipy)."""
+    u8 = np.ascontiguousarray(mask_b, dtype=np.uint8)
+    if not u8.any():
+        return np.zeros(u8.shape, dtype=np.float32)
+    if u8.all():
+        return np.full(u8.shape, float(max(u8.shape)), dtype=np.float32)
+    return cv2.distanceTransform(u8, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+
+
 def _count_interior_holes(mask_b: np.ndarray) -> int:
     """Count distinct interior counter holes inside a binary glyph mask."""
     m = mask_b > 0
     if not m.any():
         return 0
-    holes = binary_fill_holes(m) & (~m)
+    holes = _fast_fill_holes(m) & (~m)
     if not holes.any():
         return 0
     return int(cv2.connectedComponents(holes.astype(np.uint8), connectivity=8)[0] - 1)
@@ -201,7 +221,7 @@ def _count_real_interior_holes(mask_b: np.ndarray, ppm: float, min_hole_mm2: flo
     m = mask_b > 0
     if not m.any() or float(ppm) <= 0.0:
         return 0
-    holes = binary_fill_holes(m) & (~m)
+    holes = _fast_fill_holes(m) & (~m)
     if not holes.any():
         return 0
     n_h, _cc_h, st_h, _ = cv2.connectedComponentsWithStats(holes.astype(np.uint8), connectivity=8)
@@ -218,7 +238,7 @@ def _fill_subkerf_aa_holes(mask_b: np.ndarray, ppm: float, max_speck_mm2: float 
     m = (mask_b > 0).copy()
     if not m.any() or float(ppm) <= 0.0:
         return m
-    holes = binary_fill_holes(m) & (~m)
+    holes = _fast_fill_holes(m) & (~m)
     if not holes.any():
         return m
     n_h, cc_h, st_h, _ = cv2.connectedComponentsWithStats(holes.astype(np.uint8), connectivity=8)
@@ -257,7 +277,7 @@ def _thicken_hairline_glyph_strokes(
         thin = (cur > 0) & (opened == 0)
         if not thin.any():
             break
-        holes = binary_fill_holes(cur > 0) & (cur == 0)
+        holes = _fast_fill_holes(cur > 0) & (cur == 0)
         holes_guard = (cv2.dilate(holes.astype(np.uint8), k_3) > 0) if holes.any() else np.zeros_like(cur, dtype=bool)
         inward_bays = (cv2.morphologyEx(cur, cv2.MORPH_CLOSE, k_bay) > 0) & (cur == 0)
         if inward_bays.any():
@@ -457,7 +477,7 @@ def _upsize_punctuation_dots(
         other_mask = cur & (~comp_mask)
         if not other_mask.any():
             continue
-        other_dist_mm = distance_transform_edt(~other_mask) / ppm_f
+        other_dist_mm = _fast_edt(~other_mask) / ppm_f
 
         cur_gap_ok = float(other_dist_mm[comp_mask].min()) >= req_dist_mm
         if (not needs_upsize) and cur_gap_ok:
@@ -522,10 +542,10 @@ def _upsize_punctuation_dots(
         if placed:
             cc_lab[comp_mask] = 0
 
-    # Ensure tiny non-dot punctuation cutouts (apostrophe ', quote ", semicolon tail ;) also stay >= min_non_dot_area_mm2
+    # Ensure tiny non-dot punctuation cutouts (apostrophe ', quote ", semicolon tail ;, standalone period .) also stay >= min_non_dot_area_mm2
     if float(min_non_dot_area_mm2) > 0.0:
         k_3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-        for _step in range(2):
+        for _step in range(6):
             n_g, cc_g, st_g, _ = cv2.connectedComponentsWithStats(cur.astype(np.uint8), connectivity=8)
             grew = False
             for lbl in range(1, n_g):
@@ -537,10 +557,15 @@ def _upsize_punctuation_dots(
                 if not other.any():
                     continue
                 dil = cv2.dilate(comp.astype(np.uint8), k_3) > 0
-                d_oth = distance_transform_edt(~other) / ppm_f
-                if float(d_oth[dil].min()) < req_dist_mm:
-                    continue
-                cand = other | dil
+                d_oth = _fast_edt(~other) / ppm_f
+                if float(d_oth[dil].min()) >= req_dist_mm:
+                    dil_safe = dil
+                else:
+                    # Directional growth: expand only into neighbor-safe pixels (e.g. upward/outward on "Let's" apostrophe)
+                    dil_safe = comp | (dil & (d_oth >= req_dist_mm))
+                    if not np.any(dil_safe != comp):
+                        continue
+                cand = other | dil_safe
                 if (
                     int(cv2.connectedComponents(cand.astype(np.uint8), connectivity=8)[0] - 1) == n_outer0
                     and _count_real_interior_holes(cand, ppm_f, min_hole_mm2=1.0) == real_holes0
@@ -576,18 +601,29 @@ def _enforce_min_aperture_gaps(
         if n_cc - 1 != n_cc0:
             break
         worst_pair = None
+        r_win = max(4, int(math.ceil(req_dist_mm * ppm_f)) + 3)
         for lbl in range(1, n_cc):
-            comp = cc_lab == lbl
-            other = cur & (~comp)
-            if not other.any():
+            bx0 = int(st[lbl, cv2.CC_STAT_LEFT])
+            by0 = int(st[lbl, cv2.CC_STAT_TOP])
+            bw_c = int(st[lbl, cv2.CC_STAT_WIDTH])
+            bh_c = int(st[lbl, cv2.CC_STAT_HEIGHT])
+            wy0 = max(0, by0 - r_win)
+            wy1 = min(H, by0 + bh_c + r_win)
+            wx0 = max(0, bx0 - r_win)
+            wx1 = min(W, bx0 + bw_c + r_win)
+            sub_cc = cc_lab[wy0:wy1, wx0:wx1]
+            sub_other = (sub_cc > 0) & (sub_cc != lbl)
+            if not sub_other.any():
                 continue
-            d_oth = distance_transform_edt(~other) / ppm_f
-            min_d = float(d_oth[comp].min())
+            sub_comp = sub_cc == lbl
+            d_oth_sub = _fast_edt(~sub_other) / ppm_f
+            min_d = float(d_oth_sub[sub_comp].min())
             if min_d < req_dist_mm:
                 # Find closest neighboring component label
-                ys_c, xs_c = np.where(comp)
-                k_min = int(np.argmin(d_oth[ys_c, xs_c]))
-                py, px = int(ys_c[k_min]), int(xs_c[k_min])
+                ys_c_sub, xs_c_sub = np.where(sub_comp)
+                k_min = int(np.argmin(d_oth_sub[ys_c_sub, xs_c_sub]))
+                py = int(ys_c_sub[k_min]) + wy0
+                px = int(xs_c_sub[k_min]) + wx0
                 r_q = max(3, int(math.ceil(req_dist_mm * ppm_f)) + 2)
                 y0, y1 = max(0, py - r_q), min(H, py + r_q + 1)
                 x0, x1 = max(0, px - r_q), min(W, px + r_q + 1)
@@ -624,7 +660,7 @@ def _enforce_min_aperture_gaps(
             comp = cc_lab == target_lbl
             other = cur & (~comp)
             ys_c, xs_c = np.where(comp)
-            d_oth = distance_transform_edt(~other) / ppm_f
+            d_oth = _fast_edt(~other) / ppm_f
             base_min = float(d_oth[comp].min())
             for sx, sy in step_dirs:
                 dx_px, dy_px = sx * sign, sy * sign
@@ -655,18 +691,32 @@ def _min_inter_cc_gap_mm(mask_b: np.ndarray, ppm: float) -> float:
     """Return minimum edge-to-edge Euclidean gap (mm) between any two distinct CCs in mask_b."""
     m = mask_b > 0
     ppm_f = max(float(ppm), 1e-6)
-    n_cc, cc_lab = cv2.connectedComponents(m.astype(np.uint8), connectivity=8)
+    H, W = m.shape[:2]
+    n_cc, cc_lab, st, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
     if n_cc <= 2:
         return 999.0
-    best = 999.0
+    best_px = float("inf")
     for lbl in range(1, n_cc):
-        comp = cc_lab == lbl
-        other = m & (~comp)
-        if not other.any():
+        bx0 = int(st[lbl, cv2.CC_STAT_LEFT])
+        by0 = int(st[lbl, cv2.CC_STAT_TOP])
+        bw_c = int(st[lbl, cv2.CC_STAT_WIDTH])
+        bh_c = int(st[lbl, cv2.CC_STAT_HEIGHT])
+        if math.isfinite(best_px):
+            r_w = max(3, int(math.ceil(best_px)) + 2)
+            wy0, wy1 = max(0, by0 - r_w), min(H, by0 + bh_c + r_w)
+            wx0, wx1 = max(0, bx0 - r_w), min(W, bx0 + bw_c + r_w)
+        else:
+            wy0, wy1, wx0, wx1 = 0, H, 0, W
+        sub_cc = cc_lab[wy0:wy1, wx0:wx1]
+        sub_oth = (sub_cc > 0) & (sub_cc != lbl)
+        if not sub_oth.any():
             continue
-        d_px = float(distance_transform_edt(~other)[comp].min())
-        best = min(best, max(0.0, d_px - 1.0) / ppm_f)
-    return best
+        d_px = float(_fast_edt(~sub_oth)[sub_cc == lbl].min())
+        if d_px < best_px:
+            best_px = d_px
+    if not math.isfinite(best_px):
+        return 999.0
+    return max(0.0, best_px - 1.0) / ppm_f
 
 
 def validate_stencil_plaque_mask(
@@ -686,7 +736,7 @@ def validate_stencil_plaque_mask(
         return False
     if int(cv2.connectedComponents(m.astype(np.uint8), connectivity=8)[0] - 1) != 1:
         return False
-    holes = binary_fill_holes(m) & (~m)
+    holes = _fast_fill_holes(m) & (~m)
     if not holes.any():
         return False
     p2 = ppm_f * ppm_f
@@ -729,7 +779,7 @@ def validate_stencil_plaque_mask(
     er = (dt >= r_px).astype(np.uint8)
     if allow_raster_dust:
         n_er, _, st_er, _ = cv2.connectedComponentsWithStats(er, connectivity=8)
-        min_er_sig_px = max(4, int(round(0.04 * eff_ppm * eff_ppm)))
+        min_er_sig_px = max(4, int(round(0.075 * eff_ppm * eff_ppm)))
         sig_er_cc = sum(1 for lbl_e in range(1, n_er) if int(st_er[lbl_e, cv2.CC_STAT_AREA]) >= min_er_sig_px)
         if sig_er_cc != 1:
             return False
@@ -777,14 +827,14 @@ def reinforce_stencil_sheet_webs(
 ) -> np.ndarray:
     """Reinforce narrow solid-paper webs/pinches (<min_neck_mm) in a 1-piece stencil sheet without closing letter apertures."""
     fg = (stencil_fg > 0).copy()
-    plq = (plaque_mask > 0) if plaque_mask is not None else binary_fill_holes(fg)
+    plq = (plaque_mask > 0) if plaque_mask is not None else _fast_fill_holes(fg)
     ppm_f = max(float(ppm), 1e-6)
     p2 = ppm_f * ppm_f
     H, W = fg.shape
     floor_mm = 1.06
     eff_neck = max(floor_mm, float(min_neck_mm))
     b_px = int(bridge_px) if bridge_px is not None else max(3, int(math.ceil(eff_neck * ppm_f)))
-    base_h = binary_fill_holes(fg) & (~fg)
+    base_h = _fast_fill_holes(fg) & (~fg)
     n_bh, cc_bh, st_bh, _ = cv2.connectedComponentsWithStats(base_h.astype(np.uint8), connectivity=8)
     n_ap_lock = n_bh - 1
     if n_ap_lock < 1:
@@ -794,14 +844,15 @@ def reinforce_stencil_sheet_webs(
         for b_lbl in range(1, n_bh)
     }
     eff_min_ap = max(1.8, min(float(min_aperture_mm2), 0.78 * min(orig_ap_areas_mm2.values(), default=float(min_aperture_mm2))))
-    reinf_thicks = sorted(
-        {
-            b_px,
-            max(3, int(math.ceil(eff_neck * ppm_f))),
-            max(3, int(round(eff_neck * ppm_f))),
-        },
-        reverse=True,
-    )
+    thick_set = {
+        b_px,
+        max(3, int(math.ceil(eff_neck * ppm_f))),
+        max(3, int(round(eff_neck * ppm_f))),
+    }
+    if eff_neck >= 1.25:
+        thick_set.add(max(3, b_px - 2))
+    reinf_thicks = sorted(thick_set, reverse=True)
+    eff_max_pairs = max(4, int(max_pairs_per_comp)) if eff_neck >= 1.25 else max(1, int(max_pairs_per_comp))
     max_pinch_gap_px = 4.2 * ppm_f
     k_slit_chk = np.ones((max(3, int(round(0.50 * ppm_f)) | 1),) * 2, dtype=np.uint8)
     for _r_it in range(18):
@@ -812,10 +863,11 @@ def reinforce_stencil_sheet_webs(
             min_max_w_mm=2.0,
             min_area_mm2=25.0,
             min_comp_area_mm2=float(min_comp_area_mm2),
-            max_pairs_per_comp=int(max_pairs_per_comp),
+            max_pairs_per_comp=eff_max_pairs,
         )
-        # Also catch lobes whose own width is 1.02..eff_neck mm (e.g. 'Y' V-bowl) that vanish from sub_eo at eff_neck
-        if eff_neck > 1.03:
+        tried_low = False
+        if (ok_st or not pinch_pairs) and eff_neck > 1.03:
+            tried_low = True
             ok_low, pairs_low = _find_glyph_edt_issues(
                 fg,
                 ppm_f,
@@ -823,124 +875,161 @@ def reinforce_stencil_sheet_webs(
                 min_max_w_mm=2.0,
                 min_area_mm2=25.0,
                 min_comp_area_mm2=float(min_comp_area_mm2),
-                max_pairs_per_comp=int(max_pairs_per_comp),
+                max_pairs_per_comp=eff_max_pairs,
             )
             if not ok_low and pairs_low:
-                seen_p = set(pinch_pairs)
-                for pr in pairs_low:
-                    if pr not in seen_p:
-                        pinch_pairs.append(pr)
-                        seen_p.add(pr)
+                pinch_pairs = list(pairs_low)
                 ok_st = False
         if ok_st or not pinch_pairs:
             break
-        progressed = False
-        # Try shortest pinch first and iterate any remaining pairs if an unbridgeable bay blocks progress.
-        for pt1, pt2 in pinch_pairs:
-            if math.hypot(pt2[0] - pt1[0], pt2[1] - pt1[1]) > max_pinch_gap_px:
-                continue
-            for t_px in reinf_thicks:
-                line_u8 = np.zeros((H, W), dtype=np.uint8)
-                cv2.line(line_u8, pt1, pt2, 1, thickness=t_px)
-                cand_fg = (fg | (line_u8 > 0)) & plq
-                if not np.any(cand_fg != fg):
+
+        def _try_bridge_pairs(cand_pairs):
+            nonlocal fg
+            for pt1, pt2 in cand_pairs:
+                if math.hypot(pt2[0] - pt1[0], pt2[1] - pt1[1]) > max_pinch_gap_px:
                     continue
-                if int(cv2.connectedComponents(cand_fg.astype(np.uint8), connectivity=8)[0] - 1) != 1:
-                    continue
-                cand_h = binary_fill_holes(cand_fg) & (~cand_fg)
-                n_ch, cc_ch, st_ch, _ = cv2.connectedComponentsWithStats(cand_h.astype(np.uint8), connectivity=8)
-                if (n_ch - 1) != n_ap_lock:
-                    continue
-                ap_ok = True
-                for h_lbl in range(1, n_ch):
-                    new_a = float(st_ch[h_lbl, cv2.CC_STAT_AREA]) / p2
-                    if new_a < eff_min_ap:
-                        ap_ok = False
-                        break
-                    ov_bh = cc_bh[cc_ch == h_lbl]
-                    src_ids = ov_bh[ov_bh > 0]
-                    if src_ids.size > 0:
-                        orig_a = max(orig_ap_areas_mm2.get(int(bid), new_a) for bid in np.unique(src_ids))
-                        if new_a < 0.78 * orig_a:
+                for t_px in reinf_thicks:
+                    line_u8 = np.zeros((H, W), dtype=np.uint8)
+                    cv2.line(line_u8, pt1, pt2, 1, thickness=t_px)
+                    cand_fg = (fg | (line_u8 > 0)) & plq
+                    if not np.any(cand_fg != fg):
+                        continue
+                    if int(cv2.connectedComponents(cand_fg.astype(np.uint8), connectivity=8)[0] - 1) != 1:
+                        continue
+                    cand_h = _fast_fill_holes(cand_fg) & (~cand_fg)
+                    n_ch, cc_ch, st_ch, _ = cv2.connectedComponentsWithStats(cand_h.astype(np.uint8), connectivity=8)
+                    if (n_ch - 1) != n_ap_lock:
+                        continue
+                    ap_ok = True
+                    for h_lbl in range(1, n_ch):
+                        new_a = float(st_ch[h_lbl, cv2.CC_STAT_AREA]) / p2
+                        if new_a < eff_min_ap:
                             ap_ok = False
                             break
-                    hm = (cc_ch == h_lbl).astype(np.uint8)
-                    dt_hm = cv2.distanceTransform(np.pad(hm, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
-                    if (2.0 * float(dt_hm.max()) / ppm_f) < 0.82:
-                        ap_ok = False
-                        break
-                if not ap_ok:
-                    continue
-                x0_l = max(0, min(pt1[0], pt2[0]) - t_px - 4)
-                x1_l = min(W, max(pt1[0], pt2[0]) + t_px + 5)
-                y0_l = max(0, min(pt1[1], pt2[1]) - t_px - 4)
-                y1_l = min(H, max(pt1[1], pt2[1]) + t_px + 5)
-                lb_l = (~fg[y0_l:y1_l, x0_l:x1_l]).astype(np.uint8)
-                la_l = (~cand_fg[y0_l:y1_l, x0_l:x1_l]).astype(np.uint8)
-                tb_l = int(np.count_nonzero(lb_l & (~cv2.morphologyEx(lb_l, cv2.MORPH_OPEN, k_slit_chk))))
-                ta_l = int(np.count_nonzero(la_l & (~cv2.morphologyEx(la_l, cv2.MORPH_OPEN, k_slit_chk))))
-                slit_reject = (
-                    (eff_neck >= 1.25 and ta_l > tb_l)
-                    or (ta_l - tb_l >= 5)
-                    or (
-                        (tb_l >= 4 and ta_l - tb_l >= 4)
-                        if int(max_pairs_per_comp) > 1
-                        else (ta_l >= 7 and ta_l - tb_l >= 2)
+                        hx0 = int(st_ch[h_lbl, cv2.CC_STAT_LEFT])
+                        hy0 = int(st_ch[h_lbl, cv2.CC_STAT_TOP])
+                        hw_c = int(st_ch[h_lbl, cv2.CC_STAT_WIDTH])
+                        hh_c = int(st_ch[h_lbl, cv2.CC_STAT_HEIGHT])
+                        hm_sub = cc_ch[hy0 : hy0 + hh_c, hx0 : hx0 + hw_c] == h_lbl
+                        ov_bh = cc_bh[hy0 : hy0 + hh_c, hx0 : hx0 + hw_c][hm_sub]
+                        src_ids = ov_bh[ov_bh > 0]
+                        if src_ids.size > 0:
+                            orig_a = max(orig_ap_areas_mm2.get(int(bid), new_a) for bid in np.unique(src_ids))
+                            if new_a < 0.78 * orig_a:
+                                ap_ok = False
+                                break
+                        dt_hm = cv2.distanceTransform(
+                            np.pad(hm_sub.astype(np.uint8), 1, mode="constant", constant_values=0), cv2.DIST_L2, 5
+                        )[1:-1, 1:-1]
+                        if (2.0 * float(dt_hm.max()) / ppm_f) < 0.82:
+                            ap_ok = False
+                            break
+                    if not ap_ok:
+                        continue
+                    x0_l = max(0, min(pt1[0], pt2[0]) - t_px - 4)
+                    x1_l = min(W, max(pt1[0], pt2[0]) + t_px + 5)
+                    y0_l = max(0, min(pt1[1], pt2[1]) - t_px - 4)
+                    y1_l = min(H, max(pt1[1], pt2[1]) + t_px + 5)
+                    lb_l = (~fg[y0_l:y1_l, x0_l:x1_l]).astype(np.uint8)
+                    la_l = (~cand_fg[y0_l:y1_l, x0_l:x1_l]).astype(np.uint8)
+                    tb_l = int(np.count_nonzero(lb_l & (~cv2.morphologyEx(lb_l, cv2.MORPH_OPEN, k_slit_chk))))
+                    ta_l = int(np.count_nonzero(la_l & (~cv2.morphologyEx(la_l, cv2.MORPH_OPEN, k_slit_chk))))
+                    slit_reject = (
+                        (eff_neck >= 1.25 and ta_l > tb_l + 2)
+                        or (ta_l - tb_l >= 5)
+                        or (
+                            (tb_l >= 4 and ta_l - tb_l >= 4)
+                            if int(max_pairs_per_comp) > 1
+                            else (ta_l >= 7 and ta_l - tb_l >= 2)
+                        )
                     )
-                )
-                if slit_reject:
-                    continue
-                fg = cand_fg
-                progressed = True
-                break
-            else:
-                # Pinch across a serif/concave bay mouth (e.g. 'M'/'E'/'S'/'Y') where direct pt1->pt2 crosses a glyph bar:
-                # slightly ease the pinched bay wall around the midpoint of (pt1, pt2) without splitting any glyph hole.
-                mx, my = (pt1[0] + pt2[0]) // 2, (pt1[1] + pt2[1]) // 2
-                r_ease = max(2, int(math.ceil(0.85 * eff_neck * ppm_f)))
-                y0_e, y1_e = max(0, my - r_ease), min(H, my + r_ease + 1)
-                x0_e, x1_e = max(0, mx - r_ease), min(W, mx + r_ease + 1)
-                sub_fg = fg[y0_e:y1_e, x0_e:x1_e]
-                if sub_fg.any() and (~sub_fg).any():
-                    k_c = max(5, int(math.ceil((eff_neck + 0.35) * ppm_f)) | 1)
-                    k_el = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_c, k_c))
-                    sub_closed = cv2.morphologyEx(sub_fg.astype(np.uint8), cv2.MORPH_CLOSE, k_el) > 0
-                    # Only flip the 1-px skin of the pinched bay wall so serif strokes never thin below 0.50 mm
-                    edge_flip = (cv2.dilate(sub_fg.astype(np.uint8), np.ones((3, 3), dtype=np.uint8)) > 0) & (~sub_fg) & sub_closed
-                    if edge_flip.any():
-                        cand_sub = (sub_fg | edge_flip) & plq[y0_e:y1_e, x0_e:x1_e]
-                        let_b = (~sub_fg).astype(np.uint8)
-                        let_a = (~cand_sub).astype(np.uint8)
-                        thin_b = int(np.count_nonzero(let_b & (~cv2.morphologyEx(let_b, cv2.MORPH_OPEN, k_slit_chk))))
-                        thin_a = int(np.count_nonzero(let_a & (~cv2.morphologyEx(let_a, cv2.MORPH_OPEN, k_slit_chk))))
-                        if thin_a <= thin_b:
-                            cand_fg = fg.copy()
-                            cand_fg[y0_e:y1_e, x0_e:x1_e] = cand_sub
-                            if int(cv2.connectedComponents(cand_fg.astype(np.uint8), connectivity=8)[0] - 1) == 1:
-                                cand_h = binary_fill_holes(cand_fg) & (~cand_fg)
-                                n_ch, cc_ch, st_ch, _ = cv2.connectedComponentsWithStats(cand_h.astype(np.uint8), connectivity=8)
-                                if (n_ch - 1) == n_ap_lock:
-                                    ap_ok2 = True
-                                    for h_lbl in range(1, n_ch):
-                                        new_a = float(st_ch[h_lbl, cv2.CC_STAT_AREA]) / p2
-                                        if new_a < eff_min_ap:
-                                            ap_ok2 = False
-                                            break
-                                        ov_bh = cc_bh[cc_ch == h_lbl]
-                                        src_ids = ov_bh[ov_bh > 0]
-                                        if src_ids.size > 0:
-                                            orig_a = max(orig_ap_areas_mm2.get(int(bid), new_a) for bid in np.unique(src_ids))
-                                            if new_a < 0.78 * orig_a:
+                    if slit_reject:
+                        continue
+                    fg = cand_fg
+                    return True
+                else:
+                    mx, my = (pt1[0] + pt2[0]) // 2, (pt1[1] + pt2[1]) // 2
+                    r_ease = max(2, int(math.ceil(0.85 * eff_neck * ppm_f)))
+                    y0_e, y1_e = max(0, my - r_ease), min(H, my + r_ease + 1)
+                    x0_e, x1_e = max(0, mx - r_ease), min(W, mx + r_ease + 1)
+                    sub_fg = fg[y0_e:y1_e, x0_e:x1_e]
+                    if sub_fg.any() and (~sub_fg).any():
+                        k_c = max(5, int(math.ceil((eff_neck + 0.35) * ppm_f)) | 1)
+                        k_el = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_c, k_c))
+                        sub_closed = cv2.morphologyEx(sub_fg.astype(np.uint8), cv2.MORPH_CLOSE, k_el) > 0
+                        edge_flip = (cv2.dilate(sub_fg.astype(np.uint8), np.ones((3, 3), dtype=np.uint8)) > 0) & (~sub_fg) & sub_closed
+                        if edge_flip.any():
+                            cand_sub = (sub_fg | edge_flip) & plq[y0_e:y1_e, x0_e:x1_e]
+                            let_b = (~sub_fg).astype(np.uint8)
+                            let_a = (~cand_sub).astype(np.uint8)
+                            thin_b = int(np.count_nonzero(let_b & (~cv2.morphologyEx(let_b, cv2.MORPH_OPEN, k_slit_chk))))
+                            thin_a = int(np.count_nonzero(let_a & (~cv2.morphologyEx(let_a, cv2.MORPH_OPEN, k_slit_chk))))
+                            if thin_a <= thin_b + 1:
+                                cand_fg = fg.copy()
+                                cand_fg[y0_e:y1_e, x0_e:x1_e] = cand_sub
+                                if int(cv2.connectedComponents(cand_fg.astype(np.uint8), connectivity=8)[0] - 1) == 1:
+                                    cand_h = _fast_fill_holes(cand_fg) & (~cand_fg)
+                                    n_ch, cc_ch, st_ch, _ = cv2.connectedComponentsWithStats(cand_h.astype(np.uint8), connectivity=8)
+                                    if (n_ch - 1) == n_ap_lock:
+                                        ap_ok2 = True
+                                        for h_lbl in range(1, n_ch):
+                                            new_a = float(st_ch[h_lbl, cv2.CC_STAT_AREA]) / p2
+                                            if new_a < eff_min_ap:
                                                 ap_ok2 = False
                                                 break
-                                        hm = (cc_ch == h_lbl).astype(np.uint8)
-                                        dt_hm = cv2.distanceTransform(np.pad(hm, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
-                                        if (2.0 * float(dt_hm.max()) / ppm_f) < 0.82:
-                                            ap_ok2 = False
-                                            break
-                                    if ap_ok2 and np.any(cand_fg != fg):
-                                        fg = cand_fg
-                                        progressed = True
+                                            hx0 = int(st_ch[h_lbl, cv2.CC_STAT_LEFT])
+                                            hy0 = int(st_ch[h_lbl, cv2.CC_STAT_TOP])
+                                            hw_c = int(st_ch[h_lbl, cv2.CC_STAT_WIDTH])
+                                            hh_c = int(st_ch[h_lbl, cv2.CC_STAT_HEIGHT])
+                                            hm_sub = cc_ch[hy0 : hy0 + hh_c, hx0 : hx0 + hw_c] == h_lbl
+                                            ov_bh = cc_bh[hy0 : hy0 + hh_c, hx0 : hx0 + hw_c][hm_sub]
+                                            src_ids = ov_bh[ov_bh > 0]
+                                            if src_ids.size > 0:
+                                                orig_a = max(orig_ap_areas_mm2.get(int(bid), new_a) for bid in np.unique(src_ids))
+                                                if new_a < 0.78 * orig_a:
+                                                    ap_ok2 = False
+                                                    break
+                                            dt_hm = cv2.distanceTransform(
+                                                np.pad(hm_sub.astype(np.uint8), 1, mode="constant", constant_values=0), cv2.DIST_L2, 5
+                                            )[1:-1, 1:-1]
+                                            if (2.0 * float(dt_hm.max()) / ppm_f) < 0.82:
+                                                ap_ok2 = False
+                                                break
+                                        if ap_ok2 and np.any(cand_fg != fg):
+                                            fg = cand_fg
+                                            return True
+                        k_tip = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+                        sub_op = cv2.morphologyEx(sub_fg.astype(np.uint8), cv2.MORPH_OPEN, k_tip) > 0
+                        tip_diff = sub_fg & (~sub_op)
+                        if tip_diff.any() and int(tip_diff.sum()) <= max(3, int(round(0.16 * p2))):
+                            cand_fg = fg.copy()
+                            cand_fg[y0_e:y1_e, x0_e:x1_e] = sub_op
+                            if int(cv2.connectedComponents(cand_fg.astype(np.uint8), connectivity=8)[0] - 1) == 1:
+                                cand_h = _fast_fill_holes(cand_fg) & (~cand_fg)
+                                n_ch, _, st_ch, _ = cv2.connectedComponentsWithStats(cand_h.astype(np.uint8), connectivity=8)
+                                if (n_ch - 1) == n_ap_lock and all(
+                                    (float(st_ch[h_lbl, cv2.CC_STAT_AREA]) / p2) >= eff_min_ap for h_lbl in range(1, n_ch)
+                                ):
+                                    fg = cand_fg
+                                    return True
+            return False
+
+        progressed = _try_bridge_pairs(pinch_pairs)
+        if (not progressed) and (not tried_low) and eff_neck > 1.03:
+            ok_low, pairs_low = _find_glyph_edt_issues(
+                fg,
+                ppm_f,
+                min_neck_mm=1.02,
+                min_max_w_mm=2.0,
+                min_area_mm2=25.0,
+                min_comp_area_mm2=float(min_comp_area_mm2),
+                max_pairs_per_comp=eff_max_pairs,
+            )
+            if not ok_low and pairs_low:
+                seen_p = set(pinch_pairs)
+                extra_low = [pr for pr in pairs_low if pr not in seen_p]
+                if extra_low:
+                    progressed = _try_bridge_pairs(extra_low)
         if not progressed:
             break
     return fg
@@ -967,6 +1056,24 @@ def build_stencil_plaque_layer(
     eff_bridge_mm = max(floor_mm, float(bridge_w_mm), 1.12 if not is_glitter else 1.40)
     eff_min_web_mm = max(floor_mm, float(min_web_mm), 1.12 if not is_glitter else 1.40)
     eff_gap_mm = max(eff_min_web_mm + 0.03, 1.38 if is_glitter else 1.14)
+
+    # Crop full-canvas plaque/letter masks to tight active ROI so morphology & EDT never scan empty die-cut canvas
+    H_orig, W_orig = plaque_mask.shape[:2]
+    active_union = (plaque_mask > 0) | (letters_mask > 0)
+    ys_act, xs_act = np.nonzero(active_union)
+    roi_offset = None
+    if len(ys_act) > 0:
+        roi_m = max(8, int(math.ceil((float(min_border_mm) + 2.8) * ppm_f)))
+        ry0 = max(0, int(ys_act.min()) - roi_m)
+        ry1 = min(H_orig, int(ys_act.max()) + 1 + roi_m)
+        rx0 = max(0, int(xs_act.min()) - roi_m)
+        rx1 = min(W_orig, int(xs_act.max()) + 1 + roi_m)
+        if (ry1 - ry0) * (rx1 - rx0) < int(0.65 * H_orig * W_orig):
+            roi_offset = (ry0, ry1, rx0, rx1)
+            plaque_mask = plaque_mask[ry0:ry1, rx0:rx1]
+            letters_mask = letters_mask[ry0:ry1, rx0:rx1]
+            if clip_mask is not None:
+                clip_mask = clip_mask[ry0:ry1, rx0:rx1]
 
     plq = binary_fill_holes(plaque_mask > 0)
     n_p, cc_p, st_p, _ = cv2.connectedComponentsWithStats(plq.astype(np.uint8), connectivity=8)
@@ -1395,12 +1502,41 @@ def build_stencil_plaque_layer(
             allow_raster_dust=True,
         ):
             stencil_fg = cand_multi
+    # Resolve any 2x2 diagonal checkerboard saddles in stencil_fg so 16-ppm SDF contours never self-pinch <0.05 mm
+    a_sd, b_sd, c_sd, d_sd = stencil_fg[:-1, :-1], stencil_fg[:-1, 1:], stencil_fg[1:, :-1], stencil_fg[1:, 1:]
+    ys_s1, xs_s1 = np.where(a_sd & (~b_sd) & (~c_sd) & d_sd)
+    ys_s2, xs_s2 = np.where((~a_sd) & b_sd & c_sd & (~d_sd))
+    if len(ys_s1) > 0 or len(ys_s2) > 0:
+        h_cnt0 = int(cv2.connectedComponents((_fast_fill_holes(stencil_fg) & (~stencil_fg)).astype(np.uint8), connectivity=8)[0] - 1)
+        for sy, sx in zip(ys_s1.tolist(), xs_s1.tolist()):
+            for cy_s, cx_s in ((sy, sx + 1), (sy + 1, sx)):
+                if plq[cy_s, cx_s] and not stencil_fg[cy_s, cx_s]:
+                    stencil_fg[cy_s, cx_s] = True
+                    if int(cv2.connectedComponents((_fast_fill_holes(stencil_fg) & (~stencil_fg)).astype(np.uint8), connectivity=8)[0] - 1) == h_cnt0:
+                        break
+                    stencil_fg[cy_s, cx_s] = False
+        for sy, sx in zip(ys_s2.tolist(), xs_s2.tolist()):
+            for cy_s, cx_s in ((sy, sx), (sy + 1, sx + 1)):
+                if plq[cy_s, cx_s] and not stencil_fg[cy_s, cx_s]:
+                    stencil_fg[cy_s, cx_s] = True
+                    if int(cv2.connectedComponents((_fast_fill_holes(stencil_fg) & (~stencil_fg)).astype(np.uint8), connectivity=8)[0] - 1) == h_cnt0:
+                        break
+                    stencil_fg[cy_s, cx_s] = False
     cur_letters = plq & (~stencil_fg)
 
     n_final_cc = int(cv2.connectedComponents(stencil_fg.astype(np.uint8), connectivity=8)[0] - 1)
     assert n_final_cc == 1, f"Stencil foreground sheet must be strictly 1 piece, got {n_final_cc}"
     holes_clean = binary_fill_holes(stencil_fg) & (~stencil_fg)
     expected_apertures = int(cv2.connectedComponents(holes_clean.astype(np.uint8), connectivity=8)[0] - 1)
+    if roi_offset is not None:
+        ry0, ry1, rx0, rx1 = roi_offset
+        plq_full = np.zeros((H_orig, W_orig), dtype=bool)
+        fg_full = np.zeros((H_orig, W_orig), dtype=bool)
+        let_full = np.zeros((H_orig, W_orig), dtype=bool)
+        plq_full[ry0:ry1, rx0:rx1] = plq
+        fg_full[ry0:ry1, rx0:rx1] = stencil_fg
+        let_full[ry0:ry1, rx0:rx1] = cur_letters
+        plq, stencil_fg, cur_letters = plq_full, fg_full, let_full
     return {
         "plaque_bg_mask": plq,
         "stencil_fg_mask": stencil_fg,
@@ -1420,6 +1556,7 @@ def _find_glyph_edt_issues(
     min_area_mm2: float = 26.0,
     min_comp_area_mm2: float = 1.05,
     max_pairs_per_comp: int = 1,
+    return_pairs: bool = True,
 ):
     """Audit glyphs via Gate #10 exact-EDT (20 px/mm) and return (ok, pinch_pairs_native_xy)."""
     m_full = mask_b > 0
@@ -1477,13 +1614,15 @@ def _find_glyph_edt_issues(
 
     all_ok = True
     pinch_pairs = []
+    pad_lobe = max(32, int(round(5.0 * eff_ppm)))
 
     def _all_pairs_native(sub_cc, lobe_ids, ox, oy):
-        # Connect each secondary lobe to the largest lobe (sorted shortest bridge first)
+        # Connect each secondary lobe to the largest lobe (sorted shortest bridge first) using tight local ROI EDT
         areas = [int(np.count_nonzero(sub_cc == lid)) for lid in lobe_ids]
         main_id = lobe_ids[int(np.argmax(areas))]
         main_m = sub_cc == main_id
-        d_map, (iy_m, ix_m) = distance_transform_edt(~main_m, return_indices=True)
+        sh_h, sh_w = sub_cc.shape
+        full_edt_cache = None
         out_pairs = []
         for lid in lobe_ids:
             if lid == main_id:
@@ -1491,10 +1630,28 @@ def _find_glyph_edt_issues(
             ly, lx = np.where(sub_cc == lid)
             if len(ly) == 0:
                 continue
-            k = int(np.argmin(d_map[ly, lx]))
-            dv = float(d_map[ly[k], lx[k]])
-            y2_h, x2_h = int(ly[k]), int(lx[k])
-            y1_h, x1_h = int(iy_m[y2_h, x2_h]), int(ix_m[y2_h, x2_h])
+            wy0 = max(0, int(ly.min()) - pad_lobe)
+            wy1 = min(sh_h, int(ly.max()) + pad_lobe + 1)
+            wx0 = max(0, int(lx.min()) - pad_lobe)
+            wx1 = min(sh_w, int(lx.max()) + pad_lobe + 1)
+            sub_main = main_m[wy0:wy1, wx0:wx1]
+            if sub_main.any():
+                d_loc, (iy_l, ix_l) = distance_transform_edt(~sub_main, return_indices=True)
+                ly_rel = ly - wy0
+                lx_rel = lx - wx0
+                k = int(np.argmin(d_loc[ly_rel, lx_rel]))
+                dv = float(d_loc[ly_rel[k], lx_rel[k]])
+                y2_h, x2_h = int(ly[k]), int(lx[k])
+                y1_h = int(iy_l[ly_rel[k], lx_rel[k]]) + wy0
+                x1_h = int(ix_l[ly_rel[k], lx_rel[k]]) + wx0
+            else:
+                if full_edt_cache is None:
+                    full_edt_cache = distance_transform_edt(~main_m, return_indices=True)
+                d_map, (iy_m, ix_m) = full_edt_cache
+                k = int(np.argmin(d_map[ly, lx]))
+                dv = float(d_map[ly[k], lx[k]])
+                y2_h, x2_h = int(ly[k]), int(lx[k])
+                y1_h, x1_h = int(iy_m[y2_h, x2_h]), int(ix_m[y2_h, x2_h])
             p1 = (x0 + int(round((ox + x1_h) * sx_to_native)), y0 + int(round((oy + y1_h) * sy_to_native)))
             p2 = (x0 + int(round((ox + x2_h) * sx_to_native)), y0 + int(round((oy + y2_h) * sy_to_native)))
             out_pairs.append((dv, p1, p2))
@@ -1515,6 +1672,8 @@ def _find_glyph_edt_issues(
         if n_op - 1 == 0:
             return False, []
         if n_op - 1 > 1:
+            if not return_pairs:
+                return False, []
             all_ok = False
             pinch_pairs.extend(_all_pairs_native(cc_op, list(range(1, n_op)), bx, by))
             continue
@@ -1528,6 +1687,8 @@ def _find_glyph_edt_issues(
                 counts = np.bincount(eo_vals, minlength=n_ep)
                 sig_ep = [el for el in range(1, n_ep) if int(counts[el]) >= min_pinch_seed_px]
                 if len(sig_ep) > 1:
+                    if not return_pairs:
+                        return False, []
                     all_ok = False
                     pinch_pairs.extend(_all_pairs_native(cc_ep, sig_ep, bx, by))
                     continue
@@ -1536,6 +1697,8 @@ def _find_glyph_edt_issues(
         n_er, cc_er, st_er, _ = cv2.connectedComponentsWithStats(sub_ef, connectivity=8)
         sig_er = [el for el in range(1, n_er) if int(st_er[el, cv2.CC_STAT_AREA]) >= min_eroded_lobe_px]
         if len(sig_er) > 1:
+            if not return_pairs:
+                return False, []
             all_ok = False
             pinch_pairs.extend(_all_pairs_native(cc_er, sig_er, bx, by))
 
@@ -1558,6 +1721,7 @@ def validate_cuttable_glyph_mask(
         min_max_w_mm=min_max_w_mm,
         min_area_mm2=min_area_mm2,
         min_comp_area_mm2=min_comp_area_mm2,
+        return_pairs=False,
     )
     return bool(ok)
 
@@ -1567,7 +1731,7 @@ def reinforce_glyph_pinches(
     ppm: float,
     min_neck_mm: float = GLYPH_REINFORCE_FLOOR_MM,
     clip_mask: np.ndarray = None,
-    max_iters: int = 3,
+    max_iters: int = 5,
 ) -> np.ndarray:
     """Locally reinforce sub-floor internal glyph pinches and slender stems without fusing letters or counter holes."""
     cur = (mask_b > 0).copy()
@@ -1581,6 +1745,8 @@ def reinforce_glyph_pinches(
         {
             max(3, int(math.ceil((eff_neck_mm + 0.30) * ppm_f))),
             max(3, int(math.ceil((eff_neck_mm + 0.15) * ppm_f))),
+            max(3, int(round(eff_neck_mm * ppm_f))),
+            max(2, int(round(0.75 * eff_neck_mm * ppm_f))),
         },
         reverse=True,
     )
@@ -1591,54 +1757,124 @@ def reinforce_glyph_pinches(
         ok, pairs = _find_glyph_edt_issues(cur, ppm_f, min_neck_mm=eff_neck_mm)
         if ok:
             break
-        holes_cur = binary_fill_holes(cur) & (~cur)
-        holes_guard = (cv2.dilate(holes_cur.astype(np.uint8), np.ones((3, 3), dtype=np.uint8)) > 0) if holes_cur.any() else np.zeros_like(cur, dtype=bool)
+        holes_cur = _fast_fill_holes(cur) & (~cur)
         progressed = False
+        unbridged_pts: list[tuple[int, int]] = []
         if pairs:
             for p1, p2 in pairs:
-                if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > max_gap_px:
+                pair_done = False
+                if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) <= max_gap_px:
+                    for thick_px in thick_cands:
+                        line_u8 = np.zeros_like(cur, dtype=np.uint8)
+                        cv2.line(line_u8, p1, p2, 1, thickness=thick_px)
+                        cand_b = cur | ((line_u8 > 0) & (~holes_cur))
+                        if clip_mask is not None:
+                            cand_b &= (clip_mask > 0)
+                        n_cc1 = int(cv2.connectedComponents(cand_b.astype(np.uint8), connectivity=8)[0] - 1)
+                        if n_cc1 != n_cc0:
+                            continue
+                        if _count_real_interior_holes(cand_b, ppm_f, min_hole_mm2=1.0) != n_holes0:
+                            continue
+                        if np.any(cand_b != cur):
+                            cur = cand_b
+                            progressed = True
+                            pair_done = True
+                            break
+                if not pair_done:
+                    unbridged_pts.append(p1)
+                    unbridged_pts.append(p2)
+        if (not progressed) or unbridged_pts:
+            # Outward-only 1px thickening on any component still failing eff_neck_mm while freezing interior counter holes
+            n_g, cc_g = cv2.connectedComponents(cur.astype(np.uint8), connectivity=8)
+            for lbl in range(1, n_g):
+                comp = cc_g == lbl
+                if validate_cuttable_glyph_mask(
+                    comp, ppm_f, min_neck_mm=eff_neck_mm, min_max_w_mm=0.5, min_area_mm2=0.5, min_comp_area_mm2=0.5
+                ):
                     continue
-                for thick_px in thick_cands:
-                    line_u8 = np.zeros_like(cur, dtype=np.uint8)
-                    cv2.line(line_u8, p1, p2, 1, thickness=thick_px)
-                    cand_b = cur | ((line_u8 > 0) & (~holes_guard))
+                other_g = cur & (~comp)
+                d_oth_px = _fast_edt(~other_g) if other_g.any() else None
+                k_close_v = cv2.getStructuringElement(
+                    cv2.MORPH_ELLIPSE, (max(5, int(math.ceil(eff_neck_mm * ppm_f)) | 1),) * 2
+                )
+                closed_comp = (cv2.morphologyEx(comp.astype(np.uint8), cv2.MORPH_CLOSE, k_close_v) > 0) & (~holes_cur)
+                if d_oth_px is not None:
+                    closed_comp = comp | (closed_comp & (d_oth_px >= 1.8))
+                best_cand_b = None
+                for cand_mode in ("close_freeze", "close_and_dil_freeze", "dil_open"):
+                    if cand_mode == "close_freeze":
+                        dil_raw = closed_comp
+                    elif cand_mode == "close_and_dil_freeze":
+                        dil_raw = (cv2.dilate(closed_comp.astype(np.uint8), k_stem) > 0) & (~holes_cur)
+                    else:
+                        dil_raw = cv2.dilate(closed_comp.astype(np.uint8), k_stem) > 0
+                    if d_oth_px is not None:
+                        dil_c = comp | (dil_raw & (d_oth_px >= 1.8))
+                    else:
+                        dil_c = dil_raw
+                    cand_b = cur | dil_c
                     if clip_mask is not None:
                         cand_b &= (clip_mask > 0)
-                    n_cc1 = int(cv2.connectedComponents(cand_b.astype(np.uint8), connectivity=8)[0] - 1)
-                    if n_cc1 != n_cc0:
+                    if int(cv2.connectedComponents(cand_b.astype(np.uint8), connectivity=8)[0] - 1) != n_cc0:
                         continue
                     if _count_real_interior_holes(cand_b, ppm_f, min_hole_mm2=1.0) != n_holes0:
                         continue
                     if np.any(cand_b != cur):
-                        cur = cand_b
-                        progressed = True
-                        break
-        else:
-            # Uniformly slender glyph components (e.g. '!' dot or narrow 'I'/'7' stem with max_w < eff_neck_mm):
-            # gently thicken ONLY those thin components by 1px strictly outward while preserving holes and letter separation.
-            n_g, cc_g = cv2.connectedComponents(cur.astype(np.uint8), connectivity=8)
-            for lbl in range(1, n_g):
-                comp = cc_g == lbl
-                dt_c = cv2.distanceTransform(
-                    np.pad(comp.astype(np.uint8), 1, mode="constant", constant_values=0), cv2.DIST_L2, 5
-                )[1:-1, 1:-1]
-                max_w_c = 2.0 * float(dt_c.max()) / ppm_f
-                if max_w_c >= eff_neck_mm + 0.10:
-                    continue
-                dil_c = (cv2.dilate(comp.astype(np.uint8), k_stem) > 0) & (~holes_guard)
-                cand_b = cur | dil_c
-                if clip_mask is not None:
-                    cand_b &= (clip_mask > 0)
-                if int(cv2.connectedComponents(cand_b.astype(np.uint8), connectivity=8)[0] - 1) != n_cc0:
-                    continue
-                if _count_real_interior_holes(cand_b, ppm_f, min_hole_mm2=1.0) != n_holes0:
-                    continue
-                if np.any(cand_b != cur):
-                    cur = cand_b
+                        if best_cand_b is None:
+                            best_cand_b = cand_b
+                        if validate_cuttable_glyph_mask(
+                            dil_c & (clip_mask > 0) if clip_mask is not None else dil_c,
+                            ppm_f,
+                            min_neck_mm=eff_neck_mm,
+                            min_max_w_mm=0.5,
+                            min_area_mm2=0.5,
+                            min_comp_area_mm2=0.5,
+                        ):
+                            best_cand_b = cand_b
+                            break
+                        best_cand_b = cand_b
+                if best_cand_b is not None:
+                    cur = best_cand_b
                     progressed = True
         if not progressed:
             break
     return cur
+
+
+def _split_double_quote_ticks(arr_q: np.ndarray, ppm_f: float, min_stroke_mm: float = 0.85) -> list[np.ndarray]:
+    """Split a straight double-quote glyph into two individually thickened ticks so layout tracking enforces peel-safe web width."""
+    lh = arr_q.shape[0]
+    pad_x = max(4, int(math.ceil(1.6 * float(ppm_f))))
+    n_q, cc_q, st_q, cen_q = cv2.connectedComponentsWithStats(arr_q.astype(np.uint8), connectivity=8)
+    lbls = [lb for lb in range(1, n_q) if int(st_q[lb, cv2.CC_STAT_AREA]) >= 2]
+    raw_ticks: list[np.ndarray] = []
+    if len(lbls) >= 2:
+        top2 = sorted(lbls, key=lambda lb: int(st_q[lb, cv2.CC_STAT_AREA]), reverse=True)[:2]
+        top2.sort(key=lambda lb: float(cen_q[lb, 0]))
+        for lb in top2:
+            x0 = int(st_q[lb, cv2.CC_STAT_LEFT])
+            w_c = int(st_q[lb, cv2.CC_STAT_WIDTH])
+            raw_ticks.append((cc_q[:, x0 : x0 + w_c] == lb))
+    else:
+        _, xs_all = np.where(arr_q)
+        if len(xs_all) == 0:
+            return []
+        x0_a, x1_a = int(xs_all.min()), int(xs_all.max())
+        mid_x = (x0_a + x1_a) // 2
+        raw_ticks.append(arr_q[:, x0_a : max(x0_a + 1, mid_x)])
+        raw_ticks.append(arr_q[:, min(x1_a, mid_x + 1) : x1_a + 1])
+
+    out_ticks: list[np.ndarray] = []
+    for rt in raw_ticks:
+        if not rt.any():
+            continue
+        padded = np.zeros((lh, rt.shape[1] + 2 * pad_x), dtype=bool)
+        padded[:, pad_x : pad_x + rt.shape[1]] = rt
+        thick = _thicken_hairline_glyph_strokes(padded, ppm_f, min_stroke_mm=min_stroke_mm)
+        _, xs_t = np.where(thick)
+        if len(xs_t) > 0:
+            out_ticks.append(thick[:, int(xs_t.min()) : int(xs_t.max()) + 1])
+    return out_ticks
 
 
 def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
@@ -1698,7 +1934,7 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
         fam = normalize_font_style_name(st, prompt=prompt, custom_text=txt, mode=mode, frame_shape=frame_shape)
         font = _load_font_safe(fam, f_sz, prompt=prompt, custom_text=txt, mode=mode, frame_shape=frame_shape)
         is_all_caps = txt == txt.upper()
-        if (fam == "script_bold" and not stencil_mode and not is_all_caps) or (not stencil_mode and fam == "script_bold" and not is_all_caps):
+        if (not stencil_mode) and fam == "script_bold" and (not is_all_caps) and ('"' not in txt):
             bb2 = dt.textbbox((0, 0), txt, font=font)
             lw = max(8, bb2[2] - bb2[0] + 16)
             lh = max(12, bb2[3] - bb2[1] + 16)
@@ -1709,6 +1945,7 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
         lh = max(12, lbb[3] - lbb[1] + 16)
         y_off = 8 - lbb[1]
         cimgs = []
+        tick_stroke_mm = (1.38 if is_glitter else 1.14) if not stencil_mode else (0.85 if is_glitter else 0.75)
         for ch in txt:
             if ch == " ":
                 cimgs.append(None)
@@ -1718,9 +1955,12 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
             im = Image.new("L", (cw, lh), 0)
             ImageDraw.Draw(im).text((4 - cb[0], y_off), ch, fill=255, font=font)
             arr_c = np.array(im) > 127
+            if ch == '"':
+                cimgs.extend(_split_double_quote_ticks(arr_c, ppm_f, min_stroke_mm=tick_stroke_mm))
+                continue
             if ch in ("!", "?"):
                 arr_c = _ensure_punctuation_dot_separation(
-                    arr_c, ch, ppm_f, min_gap_mm=(1.15 if stencil_mode else 0.72)
+                    arr_c, ch, ppm_f, min_gap_mm=((1.46 if is_glitter else 1.15) if stencil_mode else 0.72)
                 )
             elif ch not in ("i", "j", ":", ";", ".", ","):
                 arr_c = _thicken_hairline_glyph_strokes(arr_c, ppm_f)
@@ -1759,7 +1999,7 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
                 scale = min(1.0, (in_w_px * 0.92) / float(tw))
             else:
                 n_sp = txt.count(" ")
-                fixed_px = eff_track_px * max(0, len(txt) - 1) + space_px * n_sp
+                fixed_px = eff_track_px * max(0, len(txt) + txt.count('"') - 1) + space_px * n_sp
                 ink_budget = max(20.0, in_w_px * 0.94 - float(fixed_px))
                 ink_120 = 0
                 for ch in txt:
@@ -1807,7 +2047,7 @@ def _render_clean_text_mask(lines, target_w_mm=140.0, ppm=5.0,
                 ppm_f,
                 target_diam_mm=dot_diam_mm,
                 min_gap_mm=dot_gap_mm,
-                min_non_dot_area_mm2=(3.55 if stencil_mode else 0.0),
+                min_non_dot_area_mm2=(3.55 if stencil_mode else (2.25 if is_glitter else 0.0)),
             )
             if stencil_mode:
                 m_out = _enforce_min_aperture_gaps(m_out, ppm_f, min_gap_mm=dot_gap_mm)

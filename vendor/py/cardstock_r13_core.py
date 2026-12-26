@@ -1,4 +1,4 @@
-import json, math, os, re
+import bisect, json, math, os, re
 from collections import deque
 import cv2
 import numpy as np
@@ -194,9 +194,16 @@ def _detect_macro_corners_arclength(pts, corner_deg=42.0, window_pt=2.84):
     nms_rad = win * 0.85
     for idx in order:
         si = float(s_single[idx])
-        if all(min(abs(si - sc), perim - abs(si - sc)) >= nms_rad for sc in chosen_s):
+        if not chosen_s:
             chosen.append(int(idx))
             chosen_s.append(si)
+            continue
+        pos = bisect.bisect_left(chosen_s, si)
+        s_prev = chosen_s[pos - 1] if pos > 0 else (chosen_s[-1] - perim)
+        s_next = chosen_s[pos] if pos < len(chosen_s) else (chosen_s[0] + perim)
+        if (si - s_prev) >= nms_rad and (s_next - si) >= nms_rad:
+            chosen.append(int(idx))
+            chosen_s.insert(pos, si)
     chosen.sort()
     return chosen
 

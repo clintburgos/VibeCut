@@ -466,6 +466,8 @@ def advise_foam(
     sub_stack_bondings: Optional[List[str]] = None,
     depth_zone_ids: Optional[List[int]] = None,
     layer_thicknesses_mm: Optional[List[float]] = None,
+    precomputed_placements: Optional[List[Dict[str, Any]]] = None,
+    precomputed_eff_bondings: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Fast deterministic (<120 ms) foam-tape Z-parallax, overhang demotion, and hideable pad advisor."""
     if not masks:
@@ -498,20 +500,24 @@ def advise_foam(
             rabbet[:, w_m - rabbet_px:] = True
             opaque_border = rabbet & (masks[-1] > 0)
 
-    placements, eff_bondings = compute_human_foam_placements(
-        masks,
-        bondings,
-        p,
-        max_dots=20,
-        perimeter_only=is_led,
-        opaque_border_mask=opaque_border,
-        multipiece_layer_indices=multipiece_layer_indices,
-        sub_stack_bondings=sub_stack_bondings,
-        depth_zone_ids=depth_zone_ids,
-        zone_foam_mm=zone_foam_mm,
-        layer_thicknesses_mm=layer_thicknesses_mm,
-        style_profile=style_profile,
-    )
+    if precomputed_placements is not None and precomputed_eff_bondings is not None:
+        placements = precomputed_placements
+        eff_bondings = list(precomputed_eff_bondings)
+    else:
+        placements, eff_bondings = compute_human_foam_placements(
+            masks,
+            bondings,
+            p,
+            max_dots=20,
+            perimeter_only=is_led,
+            opaque_border_mask=opaque_border,
+            multipiece_layer_indices=multipiece_layer_indices,
+            sub_stack_bondings=sub_stack_bondings,
+            depth_zone_ids=depth_zone_ids,
+            zone_foam_mm=zone_foam_mm,
+            layer_thicknesses_mm=layer_thicknesses_mm,
+            style_profile=style_profile,
+        )
     z_mm_by_layer = _extract_layer_z_mm(placements, eff_bondings, len(masks), masks=masks, ppm=p)
     dz_set = {
         pl.get("depth_zone_id")

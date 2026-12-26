@@ -203,12 +203,13 @@ def _artifact_paths_for_project(pdir: Path) -> Dict[str, str]:
 
 
 def _cap_call_tool_result(result: Dict[str, Any]) -> Dict[str, Any]:
-    """Enforce strict <= 1 MiB (1,048,576 bytes) CallToolResult JSON payload ceiling."""
-    encoded = json.dumps(result, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    """Enforce strict <= 1 MiB (1,048,576 bytes) RFC-8259 CallToolResult JSON payload ceiling."""
+    safe_res = json_safe(result)
+    encoded = json.dumps(safe_res, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(encoded) <= MAX_CALL_TOOL_RESULT_BYTES:
-        return result
+        return safe_res
 
-    trimmed = json.loads(json.dumps(result))
+    trimmed = json.loads(encoded.decode("utf-8"))
     sc = trimmed.get("structuredContent")
     if isinstance(sc, dict):
         if isinstance(sc.get("projects"), list):
@@ -222,7 +223,7 @@ def _cap_call_tool_result(result: Dict[str, Any]) -> Dict[str, Any]:
                     pobj["swatches"] = pobj["swatches"][:16]
         if isinstance(sc.get("swatch_catalog"), list) and len(sc["swatch_catalog"]) > 24:
             sc["swatch_catalog"] = sc["swatch_catalog"][:24]
-    encoded2 = json.dumps(trimmed, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    encoded2 = json.dumps(trimmed, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(encoded2) <= MAX_CALL_TOOL_RESULT_BYTES:
         return trimmed
 
@@ -232,13 +233,33 @@ def _cap_call_tool_result(result: Dict[str, Any]) -> Dict[str, Any]:
         sc.pop("swatch_catalog", None)
         if isinstance(sc.get("project"), dict):
             sc["project"] = _compact_project_summary(sc["project"])
-    encoded3 = json.dumps(trimmed, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    encoded3 = json.dumps(trimmed, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(encoded3) <= MAX_CALL_TOOL_RESULT_BYTES:
         return trimmed
 
-    raise ValueError(
-        f"Tool result exceeds 1 MiB CallToolResult ceiling ({len(encoded3)} > {MAX_CALL_TOOL_RESULT_BYTES} bytes)."
-    )
+    # Stage 4 hard guarantee: bound content[*].text and oversized structuredContent fields so no error or
+    # adversarial echo can ever exceed 1 MiB or raise -32603 inside error handlers.
+    if isinstance(trimmed.get("content"), list):
+        for item in trimmed["content"]:
+            if isinstance(item, dict) and isinstance(item.get("text"), str) and len(item["text"]) > 32_768:
+                item["text"] = item["text"][:32_768] + "… [truncated]"
+    if isinstance(sc, dict):
+        for k in list(sc.keys()):
+            val_enc = json.dumps(sc[k], separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+            if len(val_enc) > 128_000:
+                if isinstance(sc[k], str):
+                    sc[k] = sc[k][:32_768] + "… [truncated]"
+                else:
+                    sc[k] = {"truncated": True, "original_bytes": len(val_enc)}
+    encoded4 = json.dumps(trimmed, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    if len(encoded4) <= MAX_CALL_TOOL_RESULT_BYTES:
+        return trimmed
+
+    return {
+        "content": [{"type": "text", "text": "Tool response truncated to fit 1 MiB MCP CallToolResult ceiling."}],
+        "isError": bool(trimmed.get("isError", False)),
+        "structuredContent": {"truncated": True},
+    }
 
 
 def _ok_result(text: str, structured: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -700,7 +721,13 @@ def _tool_submit_visual_audit(args: Dict[str, Any]) -> Dict[str, Any]:
 
         # Step 1 Zero-Prior Blind-Eye severe/fail signals
         be_score_raw = merged_be.get("visual_craft_score")
-        be_score = float(be_score_raw) if isinstance(be_score_raw, (int, float)) and not isinstance(be_score_raw, bool) else None
+        be_score = (
+            float(be_score_raw)
+            if isinstance(be_score_raw, (int, float))
+            and not isinstance(be_score_raw, bool)
+            and (float(be_score_raw) == float(be_score_raw) and abs(float(be_score_raw)) != float("inf"))
+            else None
+        )
         if bool(merged_be.get("has_shredded_or_floating_subject")):
             _push_severe("BLIND_EYE_SHREDDED_HERO", "vlm_recognition", "hero_subject", "Blind-Eye VLM flagged a shredded, fragmented, or floating subject silhouette.", be_score)
             fail_reasons.append("Blind-Eye Step 1 shredded/floating subject")
@@ -763,16 +790,21 @@ def _tool_submit_visual_audit(args: Dict[str, Any]) -> Dict[str, Any]:
 
         # Aesthetic Judge weighted score + axis floor + fatal flaw
         axes_dict = aes.get("axes") if isinstance(aes.get("axes"), dict) else {}
-        aes_score = compute_weighted_aesthetic_score(axes_dict, style_profile=style_profile) if axes_dict else aes.get("aesthetic_score")
+        clean_axes_dict = {
+            k: float(v)
+            for k, v in axes_dict.items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and (float(v) == float(v) and abs(float(v)) != float("inf"))
+        }
+        aes_score = compute_weighted_aesthetic_score(clean_axes_dict, style_profile=style_profile) if clean_axes_dict else aes.get("aesthetic_score")
         if aes_score is not None:
-            aes_score = float(aes_score)
+            aes_f = float(aes_score)
+            aes_score = aes_f if (aes_f == aes_f and abs(aes_f) != float("inf")) else None
         min_axis_score: Optional[float] = None
-        if axes_dict:
-            numeric_axes = [float(v) for v in axes_dict.values() if isinstance(v, (int, float)) and not isinstance(v, bool)]
-            if numeric_axes:
-                min_axis_score = round(min(numeric_axes), 2)
+        if clean_axes_dict:
+            min_axis_score = round(min(clean_axes_dict.values()), 2)
         elif isinstance(aes.get("min_axis_score"), (int, float)) and not isinstance(aes.get("min_axis_score"), bool):
-            min_axis_score = float(aes["min_axis_score"])
+            maf = float(aes["min_axis_score"])
+            min_axis_score = maf if (maf == maf and abs(maf) != float("inf")) else None
 
         fatal_aes = bool(aes.get("fatal_aesthetic_flaw", False))
         if fatal_aes or (min_axis_score is not None and min_axis_score < 4.0):
@@ -870,7 +902,8 @@ def _tool_export_or_send_cricut(args: Dict[str, Any]) -> Dict[str, Any]:
     app = _wrap_server_app_helpers()
     action = str(args.get("action") or "export_local").strip().lower()
     pid = str(args.get("project_id") or "").strip() or None
-    port = int(args.get("port", cricut_bridge.DEFAULT_CDP_PORT))
+    raw_port = args.get("port")
+    port = int(raw_port) if raw_port is not None else int(cricut_bridge.DEFAULT_CDP_PORT)
     force = bool(args.get("force", False))
     confirmed = bool(args.get("confirmed_by_user", False))
 
@@ -1016,6 +1049,8 @@ def _tool_app_read_artifact(args: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError(f"Text artifact {fpath.name} exceeds safe 1 MiB MCP App payload budget.")
         return _ok_result(f"Read {fpath.name}", {"filename": fpath.name, "mime_type": mime, "text": txt})
     if mode == "json":
+        if len(raw_bytes) > _SAFE_CALL_TOOL_BUDGET_BYTES:
+            raise ValueError(f"JSON artifact {fpath.name} exceeds safe 1 MiB MCP App payload budget; use mode='base64'.")
         obj = json.loads(raw_bytes.decode("utf-8"))
         return _ok_result(f"Read {fpath.name}", obj if isinstance(obj, dict) else {"data": obj})
 
@@ -1494,7 +1529,7 @@ def handle_jsonrpc_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
-                    "error": {"code": -32601, "message": f"Unknown tool: {tname!r}"},
+                    "result": _err_result(f"Unknown tool: {tname!r}", {"error": f"Unknown tool: {tname!r}"}),
                 }
             try:
                 # Redirect stdout -> stderr around every tool call so stray prints never break JSON-RPC framing

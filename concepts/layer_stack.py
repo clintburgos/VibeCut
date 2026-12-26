@@ -55,6 +55,7 @@ from vendor.py.layered_text_welder_v2 import (
     _load_font_safe,
     _min_inter_cc_gap_mm,
     _render_clean_text_mask,
+    _split_double_quote_ticks,
     _thicken_hairline_glyph_strokes,
     _upsize_punctuation_dots,
     build_stencil_plaque_layer,
@@ -171,12 +172,16 @@ def _ensure_welded_banner_cuttable(
         return masks, pen_draw_paths
     top_m = masks[-1]
     eff_glyph_neck = max(1.06, float(min_neck_mm)) if min_neck_mm is not None else 1.12
-    if validate_cuttable_glyph_mask(top_m, float(ppm), min_neck_mm=eff_glyph_neck):
+    if validate_cuttable_glyph_mask(
+        top_m, float(ppm), min_neck_mm=eff_glyph_neck, min_max_w_mm=1.80, min_area_mm2=10.0, min_comp_area_mm2=1.05
+    ):
         return masks, pen_draw_paths
     clip_m = masks[-2] if len(masks) >= 2 else None
     reinf = reinforce_glyph_pinches(top_m, float(ppm), min_neck_mm=eff_glyph_neck, clip_mask=clip_m)
     min_post_glyph_neck = max(1.02, float(GLITTER_MIN_PEEL_NECK_MM) if (min_neck_mm is not None and float(min_neck_mm) >= float(GLITTER_MIN_PEEL_NECK_MM) - 1e-6) else 1.02)
-    if not validate_cuttable_glyph_mask(reinf, float(ppm), min_neck_mm=min_post_glyph_neck):
+    if not validate_cuttable_glyph_mask(
+        reinf, float(ppm), min_neck_mm=min_post_glyph_neck, min_max_w_mm=1.80, min_area_mm2=10.0, min_comp_area_mm2=1.05
+    ):
         raise ValueError(
             "Custom text contains delicate diacritics or strokes too thin to cut cleanly at this size; "
             "try a larger size or simpler characters."
@@ -1224,7 +1229,7 @@ def _split_greeting_lines(clean_text: str) -> List[List[str]]:
         )
         two_line = [" ".join(words[:best_i]), " ".join(words[best_i:])]
         three_line: Optional[List[str]] = None
-        if len(words) >= 3 and max(len(ln) for ln in two_line) >= 13:
+        if len(words) >= 3 and max(len(ln) for ln in two_line) >= 11:
             bi, bj = min(
                 ((i, j) for i in range(1, len(words) - 1) for j in range(i + 1, len(words))),
                 key=lambda ij: (
@@ -1286,6 +1291,7 @@ def _render_tracked_cuttable_lines(
     prompt: str = "",
     mode: str = "",
     frame_shape: str = "",
+    max_w_px: Optional[int] = None,
 ) -> Optional[np.ndarray]:
     """Render tracked cut-out letters in the curated 6-family font catalog with stencil-safe webs."""
     ppm_f = max(float(ppm), 1e-6)
@@ -1311,7 +1317,7 @@ def _render_tracked_cuttable_lines(
         line_imgs: List[np.ndarray] = []
         for txt in lines:
             is_all_caps = txt == txt.upper()
-            if (not stencil_mode) and eff_font == "script_bold" and not is_all_caps:
+            if (not stencil_mode) and eff_font == "script_bold" and (not is_all_caps) and ('"' not in txt):
                 # Render cursive script body cleanly while keeping trailing '!' / '?' dot crisply separated
                 body = txt.rstrip("!?")
                 tail = txt[len(body):]
@@ -1345,9 +1351,16 @@ def _render_tracked_cuttable_lines(
                 line_imgs.append(arr_s[int(ys_s.min()):int(ys_s.max()) + 1, int(xs_s.min()):int(xs_s.max()) + 1])
                 continue
             lbb = dt.textbbox((0, 0), txt, font=font)
+            if max_w_px is not None:
+                n_non_sp = sum(1 for ch_t in txt if ch_t != " ") + txt.count('"')
+                n_sp = txt.count(" ")
+                min_est_w = (lbb[2] - lbb[0]) + max(0, n_non_sp - 1) * max(0, track_px - 2) + n_sp * max(0, space_px - 4)
+                if min_est_w > int(max_w_px) + 24:
+                    return None
             lh = max(12, lbb[3] - lbb[1] + 12)
             y_off = 6 - lbb[1]
             cimgs: List[Optional[np.ndarray]] = []
+            tick_stroke_mm = (1.38 if is_glitter else 1.14) if not stencil_mode else (0.85 if is_glitter else 0.70)
             for ch in txt:
                 if ch == " ":
                     cimgs.append(None)
@@ -1357,6 +1370,9 @@ def _render_tracked_cuttable_lines(
                 im = Image.new("L", (cw, lh), 0)
                 ImageDraw.Draw(im).text((4 - cb[0], y_off), ch, fill=255, font=font)
                 arr = np.array(im) > 127
+                if ch == '"':
+                    cimgs.extend(_split_double_quote_ticks(arr, ppm_f, min_stroke_mm=tick_stroke_mm))
+                    continue
                 if ch in ("!", "?"):
                     arr = _ensure_punctuation_dot_separation(
                         arr,
@@ -1368,7 +1384,7 @@ def _render_tracked_cuttable_lines(
                     arr = _thicken_hairline_glyph_strokes(
                         arr,
                         ppm_f,
-                        min_stroke_mm=(1.14 if not stencil_mode else (0.85 if is_glitter else 0.55)),
+                        min_stroke_mm=((1.38 if is_glitter else 1.14) if not stencil_mode else (0.85 if is_glitter else 0.55)),
                     )
                 _, xs_c = np.where(arr)
                 if len(xs_c) > 0:
@@ -1394,6 +1410,8 @@ def _render_tracked_cuttable_lines(
             line_imgs.append(rc[int(ys_r.min()):int(ys_r.max()) + 1, int(xs_r.min()):int(xs_r.max()) + 1])
 
         max_w = max(a.shape[1] for a in line_imgs)
+        if max_w_px is not None and max_w > int(max_w_px):
+            return None
         gap_px = max(4, int(round(float(gap_mm) * ppm_f)))
         tot_h = sum(a.shape[0] for a in line_imgs) + gap_px * max(0, len(line_imgs) - 1)
         out = np.zeros((tot_h + 2 * can_pad, max_w + 2 * can_pad), dtype=bool)
@@ -1402,7 +1420,11 @@ def _render_tracked_cuttable_lines(
             x = can_pad + (max_w - a.shape[1]) // 2
             out[y:y + a.shape[0], x:x + a.shape[1]] = a
             y += a.shape[0] + gap_px
-        return _fill_subkerf_aa_holes(out, ppm_f, max_speck_mm2=0.25)
+        return _fill_subkerf_aa_holes(
+            out,
+            ppm_f,
+            max_speck_mm2=(0.62 if eff_font == "script_bold" else 0.25),
+        )
 
     can = _compose_lines(float(track_mm))
     if can is None:
@@ -1437,17 +1459,27 @@ def _render_tracked_cuttable_lines(
                     can = bold_w
                     bold_done = True
             if not bold_done:
-                n_g, cc_g = cv2.connectedComponents(can.astype(np.uint8), connectivity=8)
+                H_can, W_can = can.shape[:2]
+                n_g, cc_g, st_g, _ = cv2.connectedComponentsWithStats(can.astype(np.uint8), connectivity=8)
                 safe_gap_mm = dot_gap_mm + (0.60 / ppm_f)
+                r_win_b = max(4, int(math.ceil(safe_gap_mm * ppm_f)) + 3)
                 for lbl in range(1, n_g):
-                    comp = cc_g == lbl
-                    other = can & (~comp)
-                    dil_c = cv2.dilate(comp.astype(np.uint8), k_bold) > 0
-                    if other.any():
-                        d_other_mm = distance_transform_edt(~other) / ppm_f
-                        if float(d_other_mm[dil_c].min()) < safe_gap_mm:
+                    bx0 = int(st_g[lbl, cv2.CC_STAT_LEFT])
+                    by0 = int(st_g[lbl, cv2.CC_STAT_TOP])
+                    bw_c = int(st_g[lbl, cv2.CC_STAT_WIDTH])
+                    bh_c = int(st_g[lbl, cv2.CC_STAT_HEIGHT])
+                    wy0, wy1 = max(0, by0 - r_win_b), min(H_can, by0 + bh_c + r_win_b)
+                    wx0, wx1 = max(0, bx0 - r_win_b), min(W_can, bx0 + bw_c + r_win_b)
+                    comp_sub = cc_g[wy0:wy1, wx0:wx1] == lbl
+                    other_sub = can[wy0:wy1, wx0:wx1] & (~comp_sub)
+                    dil_sub = cv2.dilate(comp_sub.astype(np.uint8), k_bold) > 0
+                    if other_sub.any():
+                        inv_oth = np.ascontiguousarray(~other_sub, dtype=np.uint8)
+                        d_other_mm = cv2.distanceTransform(inv_oth, cv2.DIST_L2, cv2.DIST_MASK_PRECISE) / ppm_f
+                        if float(d_other_mm[dil_sub].min()) < safe_gap_mm:
                             continue
-                    cand_b = other | dil_c
+                    cand_b = can.copy()
+                    cand_b[wy0:wy1, wx0:wx1] = other_sub | dil_sub
                     if (
                         int(cv2.connectedComponents(cand_b.astype(np.uint8), connectivity=8)[0] - 1) == n0
                         and _count_real_interior_holes(cand_b, ppm_f, min_hole_mm2=1.0) == h0
@@ -1456,7 +1488,11 @@ def _render_tracked_cuttable_lines(
 
     # Enforce crisp punctuation dot apertures and minimum inter-aperture paper webs
     can = _upsize_punctuation_dots(
-        can, ppm_f, target_diam_mm=dot_diam_mm, min_gap_mm=dot_gap_mm, min_non_dot_area_mm2=(3.55 if stencil_mode else 0.0)
+        can,
+        ppm_f,
+        target_diam_mm=dot_diam_mm,
+        min_gap_mm=dot_gap_mm,
+        min_non_dot_area_mm2=(3.55 if stencil_mode else (2.25 if is_glitter else 0.0)),
     )
     if stencil_mode:
         can = _enforce_min_aperture_gaps(can, ppm_f, min_gap_mm=dot_gap_mm)
@@ -1483,10 +1519,19 @@ def _render_tracked_cuttable_lines(
         ):
             can = reinf
     can = _upsize_punctuation_dots(
-        can, ppm_f, target_diam_mm=dot_diam_mm, min_gap_mm=dot_gap_mm, min_non_dot_area_mm2=(3.55 if stencil_mode else 0.0)
+        can,
+        ppm_f,
+        target_diam_mm=dot_diam_mm,
+        min_gap_mm=dot_gap_mm,
+        min_non_dot_area_mm2=(3.55 if stencil_mode else (2.25 if is_glitter else 0.0)),
     )
     if stencil_mode:
         can = _enforce_min_aperture_gaps(can, ppm_f, min_gap_mm=dot_gap_mm)
+    can = _fill_subkerf_aa_holes(
+        can,
+        ppm_f,
+        max_speck_mm2=(0.62 if eff_font == "script_bold" else 0.30),
+    )
     ys_f, xs_f = np.where(can)
     if len(ys_f) == 0:
         return None
@@ -1656,17 +1701,19 @@ def _ring_to_safe_cubic_d_pt(
                         chamfered.append(q1)
                         chamfered.append(q2)
                         continue
-                # Asymmetric or near-apex V-crotch: pull back along longer leg directly to short-leg end
-                if l1 >= 0.50 and l2 < 0.85 and (i + 1) < m_c:
+                # Asymmetric or near-apex V-crotch: pull back along longer leg directly to short-leg end (including ring seam i==0 / i==m_c-1)
+                if l1 >= 0.50 and l2 < 0.85:
+                    next_anchor = chamfered[0] if ((i + 1) == m_c and chamfered) else p_nx
                     s1 = min(0.85, max(0.38, l2 * 1.25), 0.78 * l1)
                     q1 = (p_cu[0] + s1 * (v1[0] / l1), p_cu[1] + s1 * (v1[1] / l1))
-                    if math.hypot(p_nx[0] - q1[0], p_nx[1] - q1[1]) >= 0.30 and (l1 - s1) >= 0.28:
+                    if math.hypot(next_anchor[0] - q1[0], next_anchor[1] - q1[1]) >= 0.30 and (l1 - s1) >= 0.28:
                         chamfered.append(q1)
                         continue
-                if l2 >= 0.50 and l1 < 0.85 and chamfered:
+                if l2 >= 0.50 and l1 < 0.85:
+                    prev_anchor = chamfered[-1] if chamfered else p_pr
                     s2 = min(0.85, max(0.38, l1 * 1.25), 0.78 * l2)
                     q2 = (p_cu[0] + s2 * (v2[0] / l2), p_cu[1] + s2 * (v2[1] / l2))
-                    if math.hypot(q2[0] - chamfered[-1][0], q2[1] - chamfered[-1][1]) >= 0.30 and (l2 - s2) >= 0.28:
+                    if math.hypot(q2[0] - prev_anchor[0], q2[1] - prev_anchor[1]) >= 0.30 and (l2 - s2) >= 0.28:
                         chamfered.append(q2)
                         continue
                 # Fallback for tight <38 deg acute V-needle on short legs: drop needle tip p_cu when chord >= 0.30 mm
@@ -2042,15 +2089,39 @@ def _vectorize_cut_letters_16ppm(
     expected_holes = _count_real_interior_holes(m, ppm_f, min_hole_mm2=min_h_mm2)
 
     eff_ppm = 16.0
-    hi_w = max(8, int(round(float(w_mm) * eff_ppm)))
-    hi_h = max(8, int(round(float(h_mm) * eff_ppm)))
+    H_src, W_src = m.shape[:2]
+    ys_nz, xs_nz = np.nonzero(m)
+    roi_pad_px = max(4, int(math.ceil(2.5 * ppm_f)))
+    ry0 = max(0, int(ys_nz.min()) - roi_pad_px)
+    ry1 = min(H_src, int(ys_nz.max()) + 1 + roi_pad_px)
+    rx0 = max(0, int(xs_nz.min()) - roi_pad_px)
+    rx1 = min(W_src, int(xs_nz.max()) + 1 + roi_pad_px)
+    m_work = m[ry0:ry1, rx0:rx1]
+    mm_per_px_x = float(w_mm) / float(max(1, W_src))
+    mm_per_px_y = float(h_mm) / float(max(1, H_src))
+    x_off_mm = float(rx0) * mm_per_px_x
+    y_off_mm = float(ry0) * mm_per_px_y
+    work_w_mm = float(rx1 - rx0) * mm_per_px_x
+    work_h_mm = float(ry1 - ry0) * mm_per_px_y
+    hi_w = max(8, int(round(work_w_mm * eff_ppm)))
+    hi_h = max(8, int(round(work_h_mm * eff_ppm)))
 
     best_d = ""
     best_rings_mm: List[Dict[str, Any]] = []
     best_score = (-1, -1)
     for interp, sigma_mm in ((cv2.INTER_CUBIC, 0.10), (cv2.INTER_LINEAR, 0.07), (cv2.INTER_NEAREST, 0.05)):
-        m_hi = cv2.resize(m.astype(np.float32), (hi_w, hi_h), interpolation=interp) >= 0.5
-        rings = _sdf_subpixel_rings_mm(m_hi, target_ppm=eff_ppm, smooth_sigma_mm=sigma_mm)
+        m_hi = cv2.resize(m_work.astype(np.float32), (hi_w, hi_h), interpolation=interp) >= 0.5
+        raw_rings = _sdf_subpixel_rings_mm(m_hi, target_ppm=eff_ppm, smooth_sigma_mm=sigma_mm)
+        if x_off_mm != 0.0 or y_off_mm != 0.0:
+            rings = [
+                (
+                    [(x + x_off_mm, y + y_off_mm) for x, y in r_ext],
+                    [[(x + x_off_mm, y + y_off_mm) for x, y in r_h] for r_h in r_holes],
+                )
+                for r_ext, r_holes in raw_rings
+            ]
+        else:
+            rings = raw_rings
         hole_ds: List[str] = []
         outer_ds: List[str] = []
         cand_rings_mm: List[Dict[str, Any]] = []
@@ -2066,7 +2137,7 @@ def _vectorize_cut_letters_16ppm(
             ext_polys = [ep for ep in ext_polys if not ep.is_empty and ep.area >= 1.15]
             if not ext_polys:
                 continue
-            ext_polys = [_apply_local_acute_crotch_relief(ep, max_angle_deg=34.0, relief_mm=0.16) for ep in ext_polys]
+            ext_polys = [_apply_local_acute_crotch_relief(ep, max_angle_deg=38.0, relief_mm=0.16) for ep in ext_polys]
             primary_ext = max(ext_polys, key=lambda g: g.area)
             raw_h_polys: List[Polygon] = []
             for hr in holes:
@@ -2333,7 +2404,7 @@ def _vectorize_cut_letters_16ppm(
                 rel_hp = (
                     cur_hp
                     if (needs_loop_relief or (is_loose_vec and cur_hp.area < 4.5))
-                    else _apply_local_acute_crotch_relief(cur_hp, max_angle_deg=34.0, relief_mm=0.16)
+                    else _apply_local_acute_crotch_relief(cur_hp, max_angle_deg=38.0, relief_mm=0.16)
                 )
                 if (
                     not rel_hp.is_empty
@@ -2580,10 +2651,13 @@ def _weld_shadowbox_banner(
     max_cap_mm = 17.5 if len(clean_text) <= 6 else 14.0
     max_fpx = max(24, min(88 if len(clean_text) <= 6 else 72, int(round(max_cap_mm * ppm_f))))
     min_fpx = max(18, int(round((8.8 if has_lower_punct else 6.4) * ppm_f)))
-    font_steps = list(range(max_fpx, min_fpx - 1, -2))
+    step_fpx = -4 if len(clean_text) >= 18 else -2
+    font_steps = list(range(max_fpx, min_fpx - 1, step_fpx))
 
     # Tuple: (rank_key, plq_loc, top_loc, n_apertures_or_holes, n_outer_cc, y0, x0, pad_loc)
     best_choice: Optional[Tuple[Tuple[int, int, float, int, float, float], np.ndarray, np.ndarray, int, int, int, int, int]] = None
+    crop_cache_sb: Dict[Tuple[Tuple[str, ...], int, float, float], Optional[np.ndarray]] = {}
+    st_cache_sb: Dict[Tuple[Tuple[str, ...], int, float, float], Optional[Dict[str, Any]]] = {}
 
     has_secondary_loop = any(ch in "&$" for ch in clean_text)
     if use_applique:
@@ -2606,6 +2680,7 @@ def _weld_shadowbox_banner(
                 (1.06, 3.05, 1.05, 0.70, False),
                 (1.02, 3.05, 1.50, 0.90, False),
                 (1.02, 3.05, 0.90, 0.65, False),
+                (1.06, 3.05, 0.65, 0.52, True),
             )
             if has_secondary_loop
             else (
@@ -2613,6 +2688,7 @@ def _weld_shadowbox_banner(
                 (1.06, 3.05, 1.50, 0.90, False),
                 (1.02, 3.05, 1.50, 0.90, False),
                 (1.06, 3.05, 1.30, 0.80, True),
+                (1.06, 3.05, 0.65, 0.52, True),
             )
         )
     for min_web_check, min_ap_mm2, min_c_area, min_c_diam, allow_dust in web_passes:
@@ -2636,19 +2712,25 @@ def _weld_shadowbox_banner(
             for fpx in font_steps:
                 if (not is_glitter_text) and min_web_check < 1.05 and fpx < int(round(9.4 * ppm_f)):
                     continue
-                crop = _render_tracked_cuttable_lines(
-                    lines,
-                    fpx,
-                    ppm_f,
-                    track_mm=cur_track_mm,
-                    gap_mm=cur_gap_mm,
-                    stencil_mode=(not use_applique),
-                    font_style=eff_font,
-                    paper_finish=top_finish,
-                    prompt=prompt,
-                    mode="shadowbox_framed",
-                    frame_shape=frame_shape or "",
-                )
+                sb_key = (tuple(lines), int(fpx), round(cur_track_mm, 3), round(cur_gap_mm, 3))
+                if sb_key in crop_cache_sb:
+                    crop = crop_cache_sb[sb_key]
+                else:
+                    crop = _render_tracked_cuttable_lines(
+                        lines,
+                        fpx,
+                        ppm_f,
+                        track_mm=cur_track_mm,
+                        gap_mm=cur_gap_mm,
+                        stencil_mode=(not use_applique),
+                        font_style=eff_font,
+                        paper_finish=top_finish,
+                        prompt=prompt,
+                        mode="shadowbox_framed",
+                        frame_shape=frame_shape or "",
+                        max_w_px=max(16, W - 2 * (halo_px + 4) - 4),
+                    )
+                    crop_cache_sb[sb_key] = crop
                 if crop is None:
                     continue
                 if has_counter_glyphs:
@@ -2696,70 +2778,7 @@ def _weld_shadowbox_banner(
                 if plq_area_px <= 0:
                     continue
 
-                if use_applique:
-                    eff_app_neck = max(float(GLITTER_MIN_PEEL_NECK_MM), 1.35) if is_glitter_text else 1.12
-                    let_clean = _fill_subkerf_aa_holes(let_loc, ppm_f, max_speck_mm2=0.45)
-                    # Prune tiny stray sub-1.05 mm^2 specks before cuttable validation
-                    n_lc, cc_lc, st_lc, _ = cv2.connectedComponentsWithStats(let_clean.astype(np.uint8), connectivity=8)
-                    for l_i in range(1, n_lc):
-                        if (float(st_lc[l_i, cv2.CC_STAT_AREA]) / (ppm_f * ppm_f)) < 1.05:
-                            let_clean[cc_lc == l_i] = False
-                    if not let_clean.any():
-                        continue
-                    if not validate_cuttable_glyph_mask(
-                        let_clean,
-                        ppm_f,
-                        min_neck_mm=eff_app_neck,
-                        min_max_w_mm=1.65,
-                        min_area_mm2=8.0,
-                        min_comp_area_mm2=1.05,
-                    ):
-                        reinf_loc = reinforce_glyph_pinches(let_clean, ppm_f, min_neck_mm=eff_app_neck, clip_mask=plq_loc)
-                        reinf_loc = _fill_subkerf_aa_holes(reinf_loc, ppm_f, max_speck_mm2=0.45)
-                        if not validate_cuttable_glyph_mask(
-                            reinf_loc,
-                            ppm_f,
-                            min_neck_mm=max(1.02, eff_app_neck - 0.06),
-                            min_max_w_mm=1.65,
-                            min_area_mm2=8.0,
-                            min_comp_area_mm2=1.05,
-                        ):
-                            continue
-                        let_clean = reinf_loc
-                    plq_bg_loc = plq_loc
-                    top_fg_loc = let_clean
-                    n_outer_loc = int(cv2.connectedComponents(top_fg_loc.astype(np.uint8), connectivity=8)[0] - 1)
-                    n_ap_loc = _count_real_interior_holes(top_fg_loc, ppm_f, min_hole_mm2=0.90)
-                else:
-                    try:
-                        st_loc = build_stencil_plaque_layer(
-                            plq_loc,
-                            let_loc,
-                            ppm_f,
-                            bridge_w_mm=eff_bridge_mm,
-                            min_border_mm=min_border_mm,
-                            min_web_mm=eff_web_mm,
-                            paper_finish=top_finish,
-                            font_style=eff_font,
-                        )
-                    except AssertionError:
-                        continue
-                    plq_bg_loc = st_loc["plaque_bg_mask"]
-                    top_fg_loc = st_loc["stencil_fg_mask"]
-                    n_ap_loc = int(st_loc["expected_text_apertures"])
-                    n_outer_loc = 1
-                    if not validate_stencil_plaque_mask(
-                        top_fg_loc,
-                        ppm_f,
-                        min_web_mm=min_web_check,
-                        min_aperture_mm2=min_ap_mm2,
-                        min_sliver_mm=0.80,
-                        min_expected_apertures=n_ap_loc,
-                        allow_raster_dust=bool(allow_dust),
-                    ):
-                        continue
-                plq_area_px = int(plq_bg_loc.sum())
-
+                # Pre-screen horizontal/vertical fit and aperture clearance BEFORE heavy stencil bridging
                 x0 = (W - tw) // 2
                 px0 = x0 - cur_pad
                 if px0 < 0 or px0 + pw > W:
@@ -2776,6 +2795,83 @@ def _weld_shadowbox_banner(
                 y_cands = list(range(y_min_start, y_max_start + 1, step_y))
                 if y_max_start not in y_cands:
                     y_cands.append(y_max_start)
+                if not any(
+                    0 <= (y_c - cur_pad)
+                    and (y_c - cur_pad + ph) <= H
+                    and float(edt_ap_mm[(y_c - cur_pad):(y_c - cur_pad + ph), px0:px0 + pw][plq_loc].min()) >= 2.2
+                    for y_c in y_cands
+                ):
+                    continue
+
+                if use_applique:
+                    eff_app_neck = max(float(GLITTER_MIN_PEEL_NECK_MM), 1.35) if is_glitter_text else max(1.06, float(min_web_check))
+                    let_clean = _fill_subkerf_aa_holes(let_loc, ppm_f, max_speck_mm2=0.45)
+                    # Prune tiny stray sub-1.05 mm^2 specks before cuttable validation
+                    n_lc, cc_lc, st_lc, _ = cv2.connectedComponentsWithStats(let_clean.astype(np.uint8), connectivity=8)
+                    for l_i in range(1, n_lc):
+                        if (float(st_lc[l_i, cv2.CC_STAT_AREA]) / (ppm_f * ppm_f)) < 1.05:
+                            let_clean[cc_lc == l_i] = False
+                    if not let_clean.any():
+                        continue
+                    if not validate_cuttable_glyph_mask(
+                        let_clean,
+                        ppm_f,
+                        min_neck_mm=eff_app_neck,
+                        min_max_w_mm=1.65,
+                        min_area_mm2=8.0,
+                        min_comp_area_mm2=1.05,
+                    ):
+                        reinf_loc = reinforce_glyph_pinches(let_clean, ppm_f, min_neck_mm=max(1.12, eff_app_neck), clip_mask=plq_loc)
+                        reinf_loc = _fill_subkerf_aa_holes(reinf_loc, ppm_f, max_speck_mm2=0.45)
+                        if not validate_cuttable_glyph_mask(
+                            reinf_loc,
+                            ppm_f,
+                            min_neck_mm=max(1.02, eff_app_neck - 0.06),
+                            min_max_w_mm=1.65,
+                            min_area_mm2=8.0,
+                            min_comp_area_mm2=1.05,
+                        ):
+                            continue
+                        let_clean = reinf_loc
+                    plq_bg_loc = plq_loc
+                    top_fg_loc = let_clean
+                    n_outer_loc = int(cv2.connectedComponents(top_fg_loc.astype(np.uint8), connectivity=8)[0] - 1)
+                    n_ap_loc = _count_real_interior_holes(top_fg_loc, ppm_f, min_hole_mm2=0.90)
+                else:
+                    if sb_key in st_cache_sb:
+                        st_loc = st_cache_sb[sb_key]
+                    else:
+                        try:
+                            st_loc = build_stencil_plaque_layer(
+                                plq_loc,
+                                let_loc,
+                                ppm_f,
+                                bridge_w_mm=eff_bridge_mm,
+                                min_border_mm=min_border_mm,
+                                min_web_mm=eff_web_mm,
+                                paper_finish=top_finish,
+                                font_style=eff_font,
+                            )
+                        except AssertionError:
+                            st_loc = None
+                        st_cache_sb[sb_key] = st_loc
+                    if st_loc is None:
+                        continue
+                    plq_bg_loc = st_loc["plaque_bg_mask"]
+                    top_fg_loc = st_loc["stencil_fg_mask"]
+                    n_ap_loc = int(st_loc["expected_text_apertures"])
+                    n_outer_loc = 1
+                    if not validate_stencil_plaque_mask(
+                        top_fg_loc,
+                        ppm_f,
+                        min_web_mm=min_web_check,
+                        min_aperture_mm2=min_ap_mm2,
+                        min_sliver_mm=0.80,
+                        min_expected_apertures=n_ap_loc,
+                        allow_raster_dust=bool(allow_dust),
+                    ):
+                        continue
+                plq_area_px = int(plq_bg_loc.sum())
 
                 for y0 in y_cands:
                     py0 = y0 - cur_pad
@@ -2819,6 +2915,16 @@ def _weld_shadowbox_banner(
                             int(x0),
                             int(cur_pad),
                         )
+                # Font sizes fpx are descending; once we achieve flat-coplanar top clearance with zero art overlap,
+                # smaller fpx values cannot improve (is_flat_coplanar, clr_tier, ov_bucket, fpx).
+                max_clr_tier = 1 if use_compact_budget else 2
+                if (
+                    best_choice is not None
+                    and best_choice[0][0] >= 1
+                    and best_choice[0][1] >= max_clr_tier
+                    and best_choice[0][2] >= -0.05
+                ):
+                    break
             if best_choice is not None and best_choice[0][0] >= 1 and best_choice[0][1] >= 1:
                 break
         if best_choice is not None:
@@ -2991,6 +3097,7 @@ def weld_banner(
         custom_text,
         include_preview=False,
         enable_pen_accents=bool(enable_pen_accents),
+        stencil_mode=(not use_applique),
     )
     shift_dx_px, shift_dy_px = _measure_mask_shift(masks, res["masks"], start_idx=2)
     out_m = [m.copy() for m in res["masks"]]
@@ -3013,7 +3120,8 @@ def weld_banner(
             res["ppm"] = ppm_clamped
             res["target_w_mm"] = round(float(W_b) / ppm_clamped, 2)
             res["target_h_mm"] = round(float(H_b) / ppm_clamped, 2)
-        out_m, out_p = _ensure_welded_banner_cuttable(out_m, out_p, ppm_b, force_check=True)
+        if not (pinned >= 2 and len(out_m) >= 2):
+            out_m, out_p = _ensure_welded_banner_cuttable(out_m, out_p, ppm_b, force_check=True)
 
     # Upgrade die-cut banner tail [L_plaque_bg, L_plaque_fg] using curated font_style & lettering_mode:
     # - stencil_cutout (default): 1-piece-per-sheet inverted stencil window with delicate 1.06-1.12 mm hair-bridges
@@ -3065,15 +3173,30 @@ def weld_banner(
         chosen_st_res: Optional[Dict[str, Any]] = None
         chosen_font_style: str = eff_font
         if plq_mask_cur.any():
+            def _fast_edt_dc(m_b: np.ndarray) -> np.ndarray:
+                pad_u8 = np.pad((m_b > 0).astype(np.uint8), 1, mode="constant", constant_values=0)
+                return cv2.distanceTransform(pad_u8, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)[1:-1, 1:-1]
+
+            def _fast_fill_dc(m_b: np.ndarray) -> np.ndarray:
+                hm, wm = m_b.shape
+                pad_u8 = np.zeros((hm + 2, wm + 2), dtype=np.uint8)
+                pad_u8[1:-1, 1:-1] = (m_b > 0).astype(np.uint8)
+                inv = (1 - pad_u8) * 255
+                cv2.floodFill(inv, None, (0, 0), 128)
+                return (pad_u8[1:-1, 1:-1] > 0) | (inv[1:-1, 1:-1] == 255)
+
             H_p, W_p = plq_mask_cur.shape[:2]
             ys_plq_all = np.where(plq_mask_cur)[0]
             plq_y0_edge = int(ys_plq_all.min()) if len(ys_plq_all) else 0
+            clean_txt_b = " ".join((custom_text or "").strip().split())
+            eff_max_h_mm = float(max_h_mm) if max_h_mm is not None else (JOY_XTRA_MAX_H_MM - 3.5)
+            max_extra_mm = 22.0 if len(clean_txt_b) > 12 else 14.0
             extra_bot_px = (
-                max(0, min(int(round(12.0 * ppm_b)), int(math.floor(float(max_h_mm) * ppm_b)) - H_p))
-                if (max_h_mm is not None and ppm_b > 0.0)
+                max(0, min(int(round(max_extra_mm * ppm_b)), int(math.floor(eff_max_h_mm * ppm_b)) - H_p))
+                if ppm_b > 0.0
                 else 0
             )
-            edt_plq_mm = distance_transform_edt(plq_mask_cur) / ppm_b
+            edt_plq_mm = _fast_edt_dc(plq_mask_cur) / ppm_b
             safe_zone = edt_plq_mm >= max(1.85, eff_border_mm - 0.35)
             ys_sz, xs_sz = np.where(safe_zone)
             if len(ys_sz) == 0:
@@ -3085,41 +3208,74 @@ def weld_banner(
                 avail_h_px = max(12, sz_y1 - sz_y0 + 1)
                 cy_plq = 0.5 * float(sz_y0 + sz_y1)
                 cx_plq = 0.5 * float(sz_x0 + sz_x1)
-                clean_txt_b = " ".join((custom_text or "").strip().split())
-                line_cands_b = [clean_txt_b.splitlines()] if "\n" in (custom_text or "") else [[clean_txt_b]]
-                if " " in clean_txt_b and len(clean_txt_b) > 10:
-                    line_cands_b.extend(_split_greeting_lines(clean_txt_b))
+                if "\n" in (custom_text or ""):
+                    raw_lc = [[ln.strip() for ln in (custom_text or "").splitlines() if ln.strip()]]
+                elif " " in clean_txt_b and len(clean_txt_b) > 6:
+                    raw_lc = _split_greeting_lines(clean_txt_b)
+                else:
+                    raw_lc = [[clean_txt_b]]
+                line_cands_b: List[List[str]] = []
+                seen_lc: set[Tuple[str, ...]] = set()
+                for lc_item in raw_lc:
+                    t_lc = tuple(lc_item)
+                    if t_lc and t_lc not in seen_lc:
+                        seen_lc.add(t_lc)
+                        line_cands_b.append(lc_item)
                 max_bf = max(22, min(72, int(round(13.5 * ppm_b))))
                 std_min_bf = max(16, int(round(6.8 * ppm_b)))
                 compact_min_bf = max(14, int(round(5.6 * ppm_b)))
                 has_counters_b = any(ch in "ABDOPQRabdegopq04689@#%&$" for ch in clean_txt_b)
                 is_auto_font = str(font_style or "auto").strip().lower() in ("", "auto")
                 font_cands_b = [eff_font] + (["clean_sans"] if (is_auto_font and eff_font != "clean_sans") else [])
-                for allow_expand_b, req_border_b, cur_min_bf, min_line_h_mm in (
+                crop_cache_dc: Dict[Tuple[Tuple[str, ...], int, str], Optional[np.ndarray]] = {}
+                st_cache_dc: Dict[Tuple[Any, ...], Optional[Tuple[np.ndarray, Optional[Dict[str, Any]], np.ndarray, Optional[np.ndarray], Optional[np.ndarray], int]]] = {}
+                r_exp = max(2, int(math.ceil((eff_border_mm + 0.35) * ppm_b)))
+                halo_ext_px = max(2, int(math.ceil(2.1 * ppm_b)))
+                canvas_safe_w_mm = max(
+                    avail_w_mm,
+                    float(max(24, W_p - 2 * (r_exp + halo_ext_px + 3))) / ppm_b,
+                )
+                exp_avail_w_mm = min(canvas_safe_w_mm, max(avail_w_mm + 2.6, min(118.0, avail_w_mm + 36.0)))
+                max_dc_w_px = max(24, int(math.ceil((exp_avail_w_mm + 0.5) * ppm_b)))
+                bf_schedule = [b for b in range(max_bf, compact_min_bf - 1, -3 if max_bf > 42 else -2)]
+                if compact_min_bf not in bf_schedule:
+                    bf_schedule.append(compact_min_bf)
+
+                for pass_idx_b, (allow_expand_b, req_border_b, cur_min_bf, min_line_h_mm) in enumerate((
                     (False, eff_border_mm, std_min_bf, 6.2),
                     (True, eff_border_mm, std_min_bf, 6.2),
                     (False, min(eff_border_mm, 1.68), compact_min_bf, 0.0),
-                    (True, eff_border_mm, compact_min_bf, 0.0),
-                ):
+                    (True, min(eff_border_mm, 1.85), compact_min_bf, 0.0),
+                )):
+                    is_last_fallback_b = pass_idx_b == 3
+                    cur_max_w_mm = exp_avail_w_mm if allow_expand_b else (avail_w_mm + 0.35)
                     for f_cand in font_cands_b:
                         for req_c_area, req_c_diam in ((1.45, 0.90), (0.0, 0.0)):
                             if not has_counters_b and req_c_area > 0.0:
                                 continue
                             for cand_lines in line_cands_b:
-                                for bf_px in range(max_bf, cur_min_bf - 1, -2):
-                                    c_arr = _render_tracked_cuttable_lines(
-                                        cand_lines,
-                                        bf_px,
-                                        ppm_b,
-                                        track_mm=(1.32 if not is_glitter_text else 1.54) * scale_h,
-                                        gap_mm=1.80,
-                                        stencil_mode=(not use_applique),
-                                        font_style=f_cand,
-                                        paper_finish=top_finish,
-                                        prompt=prompt,
-                                        mode=mode,
-                                        frame_shape=frame_shape or "",
-                                    )
+                                for bf_px in bf_schedule:
+                                    if bf_px < cur_min_bf:
+                                        continue
+                                    dc_key = (tuple(cand_lines), int(bf_px), str(f_cand))
+                                    if dc_key in crop_cache_dc:
+                                        c_arr = crop_cache_dc[dc_key]
+                                    else:
+                                        c_arr = _render_tracked_cuttable_lines(
+                                            cand_lines,
+                                            bf_px,
+                                            ppm_b,
+                                            track_mm=(1.32 if not is_glitter_text else 1.54) * scale_h,
+                                            gap_mm=1.80,
+                                            stencil_mode=(not use_applique),
+                                            font_style=f_cand,
+                                            paper_finish=top_finish,
+                                            prompt=prompt,
+                                            mode=mode,
+                                            frame_shape=frame_shape or "",
+                                            max_w_px=max_dc_w_px,
+                                        )
+                                        crop_cache_dc[dc_key] = c_arr
                                     if c_arr is None:
                                         continue
                                     ch, cw = c_arr.shape[:2]
@@ -3130,82 +3286,149 @@ def weld_banner(
                                         if n_rh_b < 1 or min_ra_b < req_c_area or min_rd_b < req_c_diam:
                                             continue
                                     pad_lim_mm = 2.5 if allow_expand_b else 0.35
-                                    bot_extra_h = extra_bot_px if (allow_expand_b and len(cand_lines) >= 2) else 0
-                                    if (cw / ppm_b) > avail_w_mm + pad_lim_mm or ch > avail_h_px + max(2 if not allow_expand_b else 4, int(round(pad_lim_mm * ppm_b))) + bot_extra_h:
+                                    bot_extra_h = extra_bot_px if allow_expand_b else 0
+                                    if (cw / ppm_b) > cur_max_w_mm or ch > avail_h_px + max(2 if not allow_expand_b else 4, int(round(pad_lim_mm * ppm_b))) + bot_extra_h:
                                         continue
-                                    r_exp = max(2, int(math.ceil((eff_border_mm + 0.35) * ppm_b)))
-                                    halo_ext_px = max(2, int(math.ceil(2.1 * ppm_b)))
-                                    if allow_expand_b and ch > avail_h_px and extra_bot_px > 0 and has_m1_sup:
-                                        # Anchor top of expanded plaque at or below existing plaque top edge so upper art is never occluded
-                                        y_st = max(2, plq_y0_edge + r_exp)
-                                    else:
-                                        y_st = max(2, min(H_p - ch - 2, int(round(cy_plq - 0.5 * ch))))
-                                    x_st = max(2, min(W_p - cw - 2, int(round(cx_plq - 0.5 * cw))))
-                                    need_bot = max(0, (y_st + ch + r_exp + halo_ext_px + 2) - H_p)
-                                    if need_bot > 0:
-                                        if not (allow_expand_b and need_bot <= extra_bot_px and has_m1_sup):
+
+                                    eval_key = (dc_key, bool(allow_expand_b), round(float(req_border_b), 2), bool(is_last_fallback_b))
+                                    if eval_key in st_cache_dc:
+                                        cached_pack = st_cache_dc[eval_key]
+                                        if cached_pack is None:
                                             continue
-                                    H_cur = H_p + need_bot
-                                    cand_full = np.zeros((H_cur, W_p), dtype=bool)
-                                    cand_full[y_st:y_st + ch, x_st:x_st + cw] = c_arr
-                                    if need_bot > 0:
-                                        plq_cur_p = np.pad(plq_mask_cur, ((0, need_bot), (0, 0)), mode="constant", constant_values=False)
-                                        m0_p = np.pad(out_m[0] > 0, ((0, need_bot), (0, 0)), mode="constant", constant_values=False)
-                                        m1_p = np.pad(out_m[1] > 0, ((0, need_bot), (0, 0)), mode="constant", constant_values=False)
-                                        k_exp = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_exp + 1, 2 * r_exp + 1))
-                                        exp_plq_check = plq_cur_p | (cv2.dilate(cand_full.astype(np.uint8), k_exp) > 0)
-                                        exp_plq_check[:2, :] = False; exp_plq_check[-2:, :] = False
-                                        exp_plq_check[:, :2] = False; exp_plq_check[:, -2:] = False
-                                        exp_plq_clean = _keep_largest_cc(binary_fill_holes(exp_plq_check))
-                                        clip_p = m0_p | _smooth_dilate(exp_plq_clean, 2.0 * ppm_b)
-                                        clip_p[-1:, :] = False
-                                        m1_ext = _keep_largest_cc(binary_fill_holes(m1_p | exp_plq_clean))
-                                        m0_ext = _keep_largest_cc(binary_fill_holes(clip_p | m1_ext))
+                                        cand_full, chosen_st_res, exp_plq_clean, m0_ext, m1_ext, need_bot = cached_pack
                                     else:
-                                        exp_plq_check = plq_mask_cur
-                                        if not exp_plq_check[cand_full].all() or float(edt_plq_mm[cand_full].min()) < req_border_b:
-                                            if not allow_expand_b:
-                                                continue
+                                        if allow_expand_b and ch > avail_h_px and extra_bot_px > 0:
+                                            # Anchor top of expanded plaque at or below existing plaque top edge so upper art is never occluded
+                                            y_st = max(2, plq_y0_edge + r_exp)
+                                        else:
+                                            y_st = max(2, min(H_p - ch - 2, int(round(cy_plq - 0.5 * ch))))
+                                        x_st = max(2, min(W_p - cw - 2, int(round((0.5 * W_p if (allow_expand_b and (cw / ppm_b) > avail_w_mm + 0.5) else cx_plq) - 0.5 * cw))))
+                                        need_bot = max(0, (y_st + ch + r_exp + halo_ext_px + 2) - H_p)
+                                        if need_bot > 0 and not (allow_expand_b and need_bot <= extra_bot_px):
+                                            st_cache_dc[eval_key] = None
+                                            continue
+                                        H_cur = H_p + need_bot
+                                        cand_full = np.zeros((H_cur, W_p), dtype=bool)
+                                        cand_full[y_st:y_st + ch, x_st:x_st + cw] = c_arr
+                                        if need_bot > 0:
+                                            plq_cur_p = np.pad(plq_mask_cur, ((0, need_bot), (0, 0)), mode="constant", constant_values=False)
+                                            m0_p = np.pad(out_m[0] > 0, ((0, need_bot), (0, 0)), mode="constant", constant_values=False)
+                                            m1_p = np.pad(out_m[1] > 0, ((0, need_bot), (0, 0)), mode="constant", constant_values=False)
                                             k_exp = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_exp + 1, 2 * r_exp + 1))
-                                            exp_plq_check = (plq_mask_cur | (cv2.dilate(cand_full.astype(np.uint8), k_exp) > 0)) & plq_sup
-                                            if not exp_plq_check[cand_full].all():
+                                            exp_plq_check = plq_cur_p | (cv2.dilate(cand_full.astype(np.uint8), k_exp) > 0)
+                                            exp_plq_check[:2, :] = False; exp_plq_check[-2:, :] = False
+                                            exp_plq_check[:, :2] = False; exp_plq_check[:, -2:] = False
+                                            exp_plq_clean = _keep_largest_cc(_fast_fill_dc(exp_plq_check))
+                                            clip_p = m0_p | _smooth_dilate(exp_plq_clean, 2.0 * ppm_b)
+                                            clip_p[-1:, :] = False
+                                            m1_ext = _keep_largest_cc(_fast_fill_dc(m1_p | exp_plq_clean)) if has_m1_sup else m1_p
+                                            m0_ext = _keep_largest_cc(_fast_fill_dc(clip_p | (m1_ext if has_m1_sup else exp_plq_clean)))
+                                        else:
+                                            exp_plq_check = plq_mask_cur
+                                            m0_ext = None
+                                            m1_ext = None
+                                            clip_p = plq_sup
+                                            if not exp_plq_check[cand_full].all() or float(edt_plq_mm[cand_full].min()) < req_border_b:
+                                                if not allow_expand_b:
+                                                    st_cache_dc[eval_key] = None
+                                                    continue
+                                                k_exp = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_exp + 1, 2 * r_exp + 1))
+                                                exp_plq_check = plq_mask_cur | (cv2.dilate(cand_full.astype(np.uint8), k_exp) > 0)
+                                                exp_plq_check[:2, :] = False; exp_plq_check[-2:, :] = False
+                                                exp_plq_check[:, :2] = False; exp_plq_check[:, -2:] = False
+                                                if not exp_plq_check[cand_full].all():
+                                                    st_cache_dc[eval_key] = None
+                                                    continue
+                                                if float((_fast_edt_dc(exp_plq_check) / ppm_b)[cand_full].min()) < req_border_b - 0.10:
+                                                    st_cache_dc[eval_key] = None
+                                                    continue
+                                                exp_plq_clean = _keep_largest_cc(_fast_fill_dc(exp_plq_check))
+                                                if bool((exp_plq_clean & ~plq_sup).any()):
+                                                    clip_p = (out_m[0] > 0) | _smooth_dilate(exp_plq_clean, 1.8 * ppm_b)
+                                                    clip_p[:1, :] = False; clip_p[-1:, :] = False
+                                                    clip_p[:, :1] = False; clip_p[:, -1:] = False
+                                                    m0_ext = _keep_largest_cc(_fast_fill_dc(clip_p))
+                                                    if has_m1_sup:
+                                                        m1_ext = _keep_largest_cc(_fast_fill_dc((out_m[1] > 0) | exp_plq_clean))
+                                            else:
+                                                exp_plq_clean = _keep_largest_cc(_fast_fill_dc(exp_plq_check))
+                                        st_cand_ok: Optional[Dict[str, Any]] = None
+                                        if use_applique:
+                                            eff_app_cand_neck = (
+                                                max(float(GLITTER_MIN_PEEL_NECK_MM), 1.35) * scale_h
+                                                if is_glitter_text
+                                                else round(1.16 * scale_h, 2)
+                                            )
+                                            cand_app_chk = _fill_subkerf_aa_holes(cand_full & exp_plq_clean, ppm_b, max_speck_mm2=0.30)
+                                            if not validate_cuttable_glyph_mask(
+                                                cand_app_chk,
+                                                ppm_b,
+                                                min_neck_mm=eff_app_cand_neck,
+                                                min_max_w_mm=1.80,
+                                                min_area_mm2=10.0,
+                                                min_comp_area_mm2=1.05,
+                                            ):
+                                                reinf_app_chk = reinforce_glyph_pinches(
+                                                    cand_app_chk, ppm_b, min_neck_mm=eff_app_cand_neck, clip_mask=exp_plq_clean
+                                                )
+                                                min_app_post = float(GLITTER_MIN_PEEL_NECK_MM) if is_glitter_text else 1.02
+                                                if not validate_cuttable_glyph_mask(
+                                                    reinf_app_chk,
+                                                    ppm_b,
+                                                    min_neck_mm=min_app_post,
+                                                    min_max_w_mm=1.80,
+                                                    min_area_mm2=10.0,
+                                                    min_comp_area_mm2=1.05,
+                                                ):
+                                                    st_cache_dc[eval_key] = None
+                                                    continue
+                                                cand_full = reinf_app_chk
+                                        else:
+                                            st_cand = build_stencil_plaque_layer(
+                                                exp_plq_clean,
+                                                cand_full,
+                                                ppm_b,
+                                                bridge_w_mm=eff_bridge_mm,
+                                                min_border_mm=req_border_b,
+                                                min_web_mm=eff_web_mm,
+                                                clip_mask=clip_p,
+                                                paper_finish=top_finish,
+                                                font_style=f_cand,
+                                            )
+                                            if not validate_stencil_plaque_mask(
+                                                st_cand["stencil_fg_mask"],
+                                                ppm_b,
+                                                min_web_mm=(
+                                                    (max(1.38, float(GLITTER_MIN_PEEL_NECK_MM)) if is_last_fallback_b else max(1.45, float(GLITTER_MIN_PEEL_NECK_MM)))
+                                                    if is_glitter_text
+                                                    else 1.06
+                                                ),
+                                                min_aperture_mm2=2.85 if (is_last_fallback_b and is_glitter_text) else 3.05,
+                                                min_sliver_mm=0.76 if (is_last_fallback_b and is_glitter_text) else 0.80,
+                                                min_expected_apertures=int(st_cand["expected_text_apertures"]),
+                                                allow_raster_dust=bool(is_last_fallback_b and is_glitter_text),
+                                            ):
+                                                st_cache_dc[eval_key] = None
                                                 continue
-                                            if float((distance_transform_edt(exp_plq_check) / ppm_b)[cand_full].min()) < eff_border_mm - 0.10:
-                                                continue
-                                        exp_plq_clean = _keep_largest_cc(binary_fill_holes(exp_plq_check))
-                                        clip_p = plq_sup
-                                        m0_ext = None
-                                        m1_ext = None
-                                    if not use_applique:
-                                        st_cand = build_stencil_plaque_layer(
-                                            exp_plq_clean,
-                                            cand_full,
-                                            ppm_b,
-                                            bridge_w_mm=eff_bridge_mm,
-                                            min_border_mm=req_border_b,
-                                            min_web_mm=eff_web_mm,
-                                            clip_mask=clip_p,
-                                            paper_finish=top_finish,
-                                            font_style=f_cand,
-                                        )
-                                        if not validate_stencil_plaque_mask(
-                                            st_cand["stencil_fg_mask"],
-                                            ppm_b,
-                                            min_web_mm=max(1.45, float(GLITTER_MIN_PEEL_NECK_MM)) if is_glitter_text else 1.06,
-                                            min_aperture_mm2=3.05,
-                                            min_sliver_mm=0.80,
-                                            min_expected_apertures=int(st_cand["expected_text_apertures"]),
-                                        ):
-                                            continue
-                                        chosen_st_res = st_cand
+                                            st_cand_ok = st_cand
+                                        st_cache_dc[eval_key] = (cand_full, st_cand_ok, exp_plq_clean, m0_ext, m1_ext, need_bot)
+                                        chosen_st_res = st_cand_ok
+
                                     if need_bot > 0:
                                         out_m = [
                                             np.pad(m_i, ((0, need_bot), (0, 0)), mode="constant", constant_values=False)
                                             for m_i in out_m
                                         ]
-                                        out_m[0] = m0_ext
-                                        out_m[1] = m1_ext
+                                        if m0_ext is not None:
+                                            out_m[0] = m0_ext
+                                        if m1_ext is not None:
+                                            out_m[1] = m1_ext
                                         res["target_h_mm"] = round(float(H_cur) / ppm_b, 2)
+                                    else:
+                                        if m0_ext is not None:
+                                            out_m[0] = m0_ext
+                                        if m1_ext is not None:
+                                            out_m[1] = m1_ext
                                     chosen_letters_mask = cand_full
                                     chosen_font_style = f_cand
                                     out_m[plq_idx_raw] = exp_plq_clean
@@ -3247,17 +3470,33 @@ def weld_banner(
                 out_p.extend(extract_placement_guide_polylines(app_letters, ppm_b, host_layer_idx=plq_idx_raw))
         else:
             min_peel_neck_mm_out = float(eff_web_mm)
-            st_res = chosen_st_res if chosen_st_res is not None else build_stencil_plaque_layer(
-                out_m[plq_idx_raw],
-                raw_letters_m,
-                ppm_b,
-                bridge_w_mm=eff_bridge_mm,
-                min_border_mm=eff_border_mm,
-                min_web_mm=eff_web_mm,
-                clip_mask=out_m[0],
-                paper_finish=top_finish,
-                font_style=eff_font,
-            )
+            if chosen_st_res is not None:
+                st_res = chosen_st_res
+            else:
+                st_res = build_stencil_plaque_layer(
+                    out_m[plq_idx_raw],
+                    raw_letters_m,
+                    ppm_b,
+                    bridge_w_mm=eff_bridge_mm,
+                    min_border_mm=eff_border_mm,
+                    min_web_mm=eff_web_mm,
+                    clip_mask=out_m[0],
+                    paper_finish=top_finish,
+                    font_style=eff_font,
+                )
+                if not validate_stencil_plaque_mask(
+                    st_res["stencil_fg_mask"],
+                    ppm_b,
+                    min_web_mm=max(1.38, float(GLITTER_MIN_PEEL_NECK_MM)) if is_glitter_text else 1.04,
+                    min_aperture_mm2=2.85,
+                    min_sliver_mm=0.76,
+                    min_expected_apertures=int(st_res["expected_text_apertures"]),
+                    allow_raster_dust=True,
+                ):
+                    raise ValueError(
+                        "Custom banner text is too long or fine to cut cleanly as a single-piece stencil plaque "
+                        "at this craft size and finish. Shorten the text or choose a larger size preset."
+                    )
             out_m[plq_idx_raw] = st_res["plaque_bg_mask"]
             out_m[txt_idx_raw] = st_res["stencil_fg_mask"]
             expected_apertures = int(st_res["expected_text_apertures"])
@@ -3270,6 +3509,13 @@ def weld_banner(
                 for p in out_p
                 if not (int(p.get("host_layer_idx", -1)) == plq_idx_raw and str(p.get("color", "")).upper() == guide_hex)
             ]
+        out_m, out_p = _ensure_welded_banner_cuttable(
+            out_m, out_p, ppm_b, force_check=True, min_neck_mm=min_peel_neck_mm_out
+        )
+        if not use_applique:
+            expected_apertures = int(
+                cv2.connectedComponents((binary_fill_holes(out_m[txt_idx_raw]) & (~out_m[txt_idx_raw])).astype(np.uint8), connectivity=8)[0] - 1
+            )
 
     # Drop any small (< 140 mm^2) interior scrap layer that ends up >=75% buried behind the welded banner plaque
     if pinned >= 2 and len(out_m) > pinned + 2:

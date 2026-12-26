@@ -777,11 +777,15 @@ def _verify_punctuation_dot_pairs(
                 if not (float(min_gap_mm) <= gap <= float(max_gap_mm)):
                     continue
 
-                # Polarity "below" (!, ?): taller stem on top, solid dot below
+                # Polarity "below" (!, ?): taller/wider stem or hook on top, solid dot below
                 if (
                     ml["area"] >= float(min_dot_area_mm2)
                     and ml["ins_diam"] >= float(min_dot_diam_mm)
-                    and (mu["bh"] >= ml["bh"] * 1.25 or mu["area"] >= ml["area"] * 1.35)
+                    and (
+                        mu["bh"] >= ml["bh"] * 1.12
+                        or mu["area"] >= ml["area"] * 1.18
+                        or mu["bw"] >= ml["bw"] * 1.22
+                    )
                 ):
                     candidates_by_rel["below"].append((dx + 0.1 * gap, up_i, lo_i, gap))
 
@@ -790,7 +794,7 @@ def _verify_punctuation_dot_pairs(
                     mu["area"] >= float(min_dot_area_mm2)
                     and mu["ins_diam"] >= float(min_dot_diam_mm)
                     and ml["bh"] >= 0.48 * line_max_h
-                    and (ml["bh"] >= mu["bh"] * 1.45 or ml["area"] >= mu["area"] * 1.50)
+                    and (ml["bh"] >= mu["bh"] * 1.25 or ml["area"] >= mu["area"] * 1.30)
                 ):
                     candidates_by_rel["above"].append((dx + 0.1 * gap, up_i, lo_i, gap))
 

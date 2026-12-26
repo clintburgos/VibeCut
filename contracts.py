@@ -1155,6 +1155,36 @@ class OrchestrationTrace:
         )
 
 
+def _coerce_spec_float(value: Any, field_name: str, default: float) -> float:
+    """Coerce an optional JSON scalar to a finite float or raise ValueError (never TypeError)."""
+    if value is None:
+        raise ValueError(f"{field_name} must be a finite number, got None.")
+    if isinstance(value, bool):
+        raise ValueError(f"{field_name} must be a finite number, got bool.")
+    try:
+        out = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{field_name} must be a finite number, got {value!r}.") from exc
+    if not math.isfinite(out):
+        raise ValueError(f"{field_name} must be a finite number, got {value!r}.")
+    return out
+
+
+def _coerce_spec_int(value: Any, field_name: str, default: int) -> int:
+    """Coerce an optional JSON scalar to an integer or raise ValueError (never TypeError/OverflowError)."""
+    if value is None:
+        raise ValueError(f"{field_name} must be an integer, got None.")
+    if isinstance(value, bool):
+        raise ValueError(f"{field_name} must be an integer, got bool.")
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise ValueError(f"{field_name} must be an integer, got {value!r}.")
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{field_name} must be an integer, got {value!r}.") from exc
+
+
 @dataclass
 class CraftSpec:
     """User craft specification data contract (w_mm/h_mm are requested bounding box dimensions in mm).
@@ -1200,16 +1230,22 @@ class CraftSpec:
         """Safely construct a CraftSpec from persisted manifest/state JSON (backward-compatible with legacy projects)."""
         if not isinstance(data, dict):
             raise ValueError("CraftSpec payload must be a dict.")
+        raw_text = data.get("custom_text")
+        if raw_text is not None and not isinstance(raw_text, str):
+            raise ValueError("custom_text must be a string or null.")
+        raw_prompt = data.get("prompt", "")
+        if raw_prompt is not None and not isinstance(raw_prompt, str):
+            raise ValueError("prompt must be a string.")
         return cls(
-            prompt=str(data.get("prompt", "")),
+            prompt=str(raw_prompt or ""),
             mode=str(data.get("mode", "shadowbox_framed")),
-            w_mm=float(data.get("w_mm", 127.0)),
-            h_mm=float(data.get("h_mm", 177.8)),
+            w_mm=_coerce_spec_float(data["w_mm"], "w_mm", 127.0) if "w_mm" in data else 127.0,
+            h_mm=_coerce_spec_float(data["h_mm"], "h_mm", 177.8) if "h_mm" in data else 177.8,
             frame_shape=data.get("frame_shape", "arch"),
             filigree_style=str(data.get("filigree_style") or "none"),
             pack_theme=str(data.get("pack_theme") or "Custom_72_Swatch"),
-            max_layers=int(data.get("max_layers", 10)),
-            custom_text=data.get("custom_text"),
+            max_layers=_coerce_spec_int(data["max_layers"], "max_layers", 10) if "max_layers" in data else 10,
+            custom_text=raw_text,
             converter_id=str(data.get("converter_id") or "v8_peel_hardened"),
             adaptation_latitude=str(data.get("adaptation_latitude") or "balanced").strip().lower(),
             allow_multipiece_applique=bool(data.get("allow_multipiece_applique", False)),
@@ -1218,13 +1254,21 @@ class CraftSpec:
             custom_palette=normalize_custom_palette(data.get("custom_palette")),
             layer_color_overrides=normalize_layer_color_overrides(data.get("layer_color_overrides")),
             adaptation_notes=str(data.get("adaptation_notes") or ""),
-            swarm_personas=int(data.get("swarm_personas", 3)),
+            swarm_personas=_coerce_spec_int(data["swarm_personas"], "swarm_personas", 3) if "swarm_personas" in data else 3,
             medium_autonomy=bool(data.get("medium_autonomy", True)),
-            max_orchestration_rounds=int(data.get("max_orchestration_rounds", 4)),
+            max_orchestration_rounds=(
+                _coerce_spec_int(data["max_orchestration_rounds"], "max_orchestration_rounds", 4)
+                if "max_orchestration_rounds" in data
+                else 4
+            ),
             palette_locked=bool(data.get("palette_locked", False)),
             palette_finishes=normalize_palette_finishes(data.get("palette_finishes")),
             style_profile=str(data.get("style_profile") or "classic").strip().lower() or "classic",
-            zone_foam_mm=float(data["zone_foam_mm"]) if data.get("zone_foam_mm") is not None else DEFAULT_ZONE_FOAM_MM,
+            zone_foam_mm=(
+                _coerce_spec_float(data["zone_foam_mm"], "zone_foam_mm", DEFAULT_ZONE_FOAM_MM)
+                if data.get("zone_foam_mm") is not None
+                else DEFAULT_ZONE_FOAM_MM
+            ),
             font_style=str(data.get("font_style") or "auto").strip().lower() or "auto",
             lettering_mode=str(data.get("lettering_mode") or "stencil_cutout").strip().lower() or "stencil_cutout",
         )
@@ -1291,6 +1335,8 @@ def validate_and_normalize_spec(spec: CraftSpec) -> CraftSpec:
     norm_layer_overrides = normalize_layer_color_overrides(spec.layer_color_overrides)
     if not isinstance(spec.palette_locked, bool):
         raise ValueError("palette_locked must be a boolean.")
+    if spec.palette_locked and not norm_custom_palette:
+        raise ValueError("palette_locked=True requires custom_palette with at least 2 distinct '#RRGGBB' colors.")
     norm_palette_finishes = normalize_palette_finishes(spec.palette_finishes)
     if spec.adaptation_notes is not None and not isinstance(spec.adaptation_notes, str):
         raise ValueError("adaptation_notes must be a string.")

@@ -268,15 +268,45 @@ def _subpath_has_kinematic_hazard(
         return False
 
     if len(cum_s) > 4 and total_s >= 4.0 * VM_BLADE_OFFSET_MM:
-        for p_i, prim in enumerate(prims):
-            if prim[0] != "CUBIC":
-                continue
-            s_i = v_idxs[p_i]
-            e_i = v_idxs[p_i + 1] if (p_i + 1) < len(v_idxs) else len(xs) - 1
-            for j in range(s_i + 1, e_i):
-                c_deg = _chord_deg(float(cum_s[j]), float(xs[j]), float(ys[j]))
-                if c_deg is not None and c_deg < acute_ceil_deg:
-                    return True
+        cub_j_parts = [
+            np.arange(v_idxs[p_i] + 1, v_idxs[p_i + 1] if (p_i + 1) < len(v_idxs) else len(xs) - 1, dtype=np.intp)
+            for p_i, prim in enumerate(prims)
+            if prim[0] == "CUBIC" and (v_idxs[p_i + 1] if (p_i + 1) < len(v_idxs) else len(xs) - 1) > v_idxs[p_i] + 1
+        ]
+        if cub_j_parts:
+            j_all = np.concatenate(cub_j_parts)
+            s_c_arr = cum_s[j_all]
+            sq_b = s_c_arr - VM_BLADE_OFFSET_MM
+            sq_f = s_c_arr + VM_BLADE_OFFSET_MM
+            if eff_closed:
+                sq_b = np.mod(sq_b, total_s)
+                sq_f = np.mod(sq_f, total_s)
+                in_b = np.ones(len(j_all), dtype=bool)
+            else:
+                in_b = (sq_b >= 0.0) & (sq_b <= total_s) & (sq_f >= 0.0) & (sq_f <= total_s)
+            if np.any(in_b):
+                j_v = j_all[in_b]
+                sq_bv = sq_b[in_b]
+                sq_fv = sq_f[in_b]
+                max_i = len(cum_s) - 2
+                ib = np.clip(np.searchsorted(cum_s, sq_bv, side="right") - 1, 0, max_i)
+                if_ = np.clip(np.searchsorted(cum_s, sq_fv, side="right") - 1, 0, max_i)
+                seg_b = cum_s[ib + 1] - cum_s[ib]
+                seg_f = cum_s[if_ + 1] - cum_s[if_]
+                tb = np.where(seg_b <= 1e-12, 0.0, (sq_bv - cum_s[ib]) / np.maximum(seg_b, 1e-12))
+                tf = np.where(seg_f <= 1e-12, 0.0, (sq_fv - cum_s[if_]) / np.maximum(seg_f, 1e-12))
+                pbx = xs[ib] + tb * (xs[ib + 1] - xs[ib]) - xs[j_v]
+                pby = ys[ib] + tb * (ys[ib + 1] - ys[ib]) - ys[j_v]
+                pfx = xs[if_] + tf * (xs[if_ + 1] - xs[if_]) - xs[j_v]
+                pfy = ys[if_] + tf * (ys[if_ + 1] - ys[if_]) - ys[j_v]
+                mb = np.hypot(pbx, pby)
+                mf = np.hypot(pfx, pfy)
+                valid_m = (mb >= 1e-6) & (mf >= 1e-6)
+                if np.any(valid_m):
+                    cos_thr = math.cos(math.radians(acute_ceil_deg))
+                    dots = (pbx[valid_m] * pfx[valid_m] + pby[valid_m] * pfy[valid_m]) / (mb[valid_m] * mf[valid_m])
+                    if bool(np.any(dots > cos_thr)):
+                        return True
 
     cur_sweep = 0.0
     first_sweep = 0.0
@@ -398,14 +428,19 @@ def _format_subpath_ops_pt(sub_ops: List[Tuple[str, Tuple[float, ...]]]) -> str:
     return " ".join(parts)
 
 
-def _count_svg_kinematic_hazards(svg_path: Path) -> Tuple[int, List[Tuple[int, int, str, Tuple[float, ...], List[List[Tuple[str, Tuple[float, ...]]]]]]]:
-    """Scan all Cut subpaths for lever-chord acute corners (<28.8 deg) and tight cubic drag loops."""
+def _count_svg_kinematic_hazards(
+    svg_path: Path,
+    text_layer_set: Optional[set[int]] = None,
+) -> Tuple[int, List[Tuple[int, int, str, Tuple[float, ...], List[List[Tuple[str, Tuple[float, ...]]]]]]]:
+    """Scan all Cut subpaths for lever-chord acute corners (<28.8 deg, or <34.2 deg on text layers) and tight cubic drag loops."""
     txt = svg_path.read_text(encoding="utf-8")
     n_bad = 0
+    t_set = text_layer_set or set()
     path_edits: List[Tuple[int, int, str, Tuple[float, ...], List[List[Tuple[str, Tuple[float, ...]]]]]] = []
-    for (d_start, d_end), d_str, cur_mat in _iter_cut_paths(txt):
+    for l_idx, ((d_start, d_end), d_str, cur_mat) in enumerate(_iter_cut_paths(txt)):
         subs = _split_abs_ops_into_subpaths(d_str)
-        bad_flags = [_subpath_has_kinematic_hazard(sub, mat=cur_mat) for sub in subs]
+        ceil_deg = 34.2 if (l_idx in t_set) else (VM_SWIVEL_ACUTE_FAIL_DEG + 0.8)
+        bad_flags = [_subpath_has_kinematic_hazard(sub, mat=cur_mat, acute_ceil_deg=ceil_deg) for sub in subs]
         cnt = sum(1 for fl in bad_flags if fl)
         if cnt > 0:
             n_bad += cnt
@@ -430,9 +465,11 @@ def _audit_and_repair_svg_kinematic_hazards(
     svg_path: Path,
     target_w_mm: float,
     target_h_mm: float,
+    text_layer_set: Optional[set[int]] = None,
+    preserve_list: Optional[List[int]] = None,
 ) -> Tuple[int, bool]:
     """Surgically linearize + drag-blade-harden only subpaths with lever-chord acute or tight cubic-loop hazards."""
-    n_bad, path_edits = _count_svg_kinematic_hazards(svg_path)
+    n_bad, path_edits = _count_svg_kinematic_hazards(svg_path, text_layer_set=text_layer_set)
     if n_bad == 0:
         return 0, False
     txt = svg_path.read_text(encoding="utf-8")
@@ -444,17 +481,19 @@ def _audit_and_repair_svg_kinematic_hazards(
         last = d_end
     chunks.append(txt[last:])
     svg_path.write_text("".join(chunks), encoding="utf-8")
+    eff_acute_rep = 34.5 if text_layer_set else 32.5
     harden_svg_for_drag_blade(
         str(svg_path),
         str(svg_path),
         micro_mm=0.30,
-        acute_deg=32.5,
+        acute_deg=eff_acute_rep,
         rdp_eps_mm=0.0,
         audit_report=False,
         allow_cubic_upgrade=False,
+        preserve_layer_indices=preserve_list,
     )
     fit_svg_geometry_to_exact_viewbox(str(svg_path), target_w_mm, target_h_mm)
-    rem_bad, _ = _count_svg_kinematic_hazards(svg_path)
+    rem_bad, _ = _count_svg_kinematic_hazards(svg_path, text_layer_set=text_layer_set)
     return rem_bad, True
 
 
@@ -608,6 +647,7 @@ def compile_svg(
         preserved_set = {i for i, rings in enumerate(vector_rings_mm) if rings}
     else:
         preserved_set = set()
+    text_set = {int(i) for i in text_layer_indices} if text_layer_indices else set()
     preserve_list = sorted(preserved_set) if preserved_set else None
 
     stack_stub: Dict[str, Any] = {
@@ -678,7 +718,11 @@ def compile_svg(
                 fit_svg_geometry_to_exact_viewbox(str(hard_svg_path), target_w_mm, target_h_mm)
                 post_audit = audit_svg_blade_hazards(str(hard_svg_path))
             kinematic_hazards, kin_repaired = _audit_and_repair_svg_kinematic_hazards(
-                Path(hard_svg_path), target_w_mm, target_h_mm
+                Path(hard_svg_path),
+                target_w_mm,
+                target_h_mm,
+                text_layer_set=text_set,
+                preserve_list=preserve_list,
             )
             if kin_repaired:
                 post_audit = audit_svg_blade_hazards(str(hard_svg_path))

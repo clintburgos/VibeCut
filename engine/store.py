@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import fcntl
 import json
+import math
 import os
 import re
 import shutil
@@ -171,13 +172,14 @@ def remove_project_lock(project_id: str, projects_dir: Path) -> None:
 
 
 def json_safe(obj: Any) -> Any:
-    """Convert NumPy scalars/arrays recursively into JSON-serializable Python types."""
+    """Convert NumPy scalars/arrays recursively into RFC-8259 JSON-safe Python types (sanitizing NaN/Inf)."""
     if isinstance(obj, np.ndarray):
-        return obj.tolist()
+        return json_safe(obj.tolist())
     if isinstance(obj, np.integer):
         return int(obj)
-    if isinstance(obj, np.floating):
-        return float(obj)
+    if isinstance(obj, (float, np.floating)):
+        val = float(obj)
+        return val if math.isfinite(val) else None
     if isinstance(obj, np.bool_):
         return bool(obj)
     if isinstance(obj, dict):
