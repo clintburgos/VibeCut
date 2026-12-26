@@ -338,6 +338,21 @@ DEFAULT_ADHESIVE_SHEET_THICKNESS_MM: float = 0.05
 DEFAULT_ZONE_FOAM_MM: float = 0.80
 VALID_STYLE_PROFILES: Tuple[str, ...] = ("classic", "contour_relief")
 VALID_SUB_STACK_BONDINGS: Tuple[str, ...] = ("FLAT_GLUE", "ADHESIVE_SHEET", "FOAM_SPACER")
+AMODAL_BG_SETBACK_MM: float = 0.45
+VALID_SUPPORT_MODES: Tuple[str, ...] = (
+    "amodal_base",
+    "occluded_subpart",
+    "overlay_detail",
+    "enclosing_frame",
+)
+VALID_TRUE_APERTURE_KINDS: Tuple[str, ...] = (
+    "window",
+    "archway",
+    "frame_opening",
+    "inter_object_gap",
+    "facial_cutout",
+    "spoked_void",
+)
 SUB_STACK_TO_CANONICAL_BONDING: Dict[str, str] = {
     "FLAT_GLUE": "FLAT_GLUE",
     "ADHESIVE_SHEET": "FLAT_GLUE",
@@ -700,9 +715,137 @@ def map_sub_stack_to_canonical_bonding(sub_stack_bonding: Optional[str], fallbac
     return str(fallback or "FLAT_GLUE").strip().upper()
 
 
+def _coerce_optional_nonneg_int(val: Any) -> Optional[int]:
+    """Coerce an optional scalar to a non-negative integer (rejecting booleans/NaN), else None."""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, float) and (not math.isfinite(val) or not val.is_integer()):
+        return None
+    try:
+        iv = int(val)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return iv if iv >= 0 else None
+
+
+def _normalize_optional_bbox_1000(raw_bbox: Any) -> Optional[List[int]]:
+    """Normalize an optional 0..1000 [y0, x0, y1, x1] bounding box without raising."""
+    if not isinstance(raw_bbox, (list, tuple)) or len(raw_bbox) != 4:
+        return None
+    vals: List[int] = []
+    for v in raw_bbox:
+        if isinstance(v, bool):
+            return None
+        try:
+            fv = float(v)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(fv):
+            return None
+        vals.append(max(0, min(1000, int(round(fv)))))
+    y0, y1 = min(vals[0], vals[2]), max(vals[0], vals[2])
+    x0, x1 = min(vals[1], vals[3]), max(vals[1], vals[3])
+    return [y0, x0, y1, x1]
+
+
+def normalize_object_assemblies(raw: Any) -> List[Dict[str, Any]]:
+    """Validate and normalize object-native assembly graphs (pure stdlib, idempotent)."""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: List[Dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict) or not item:
+            continue
+        raw_id = str(item.get("assembly_id") or "").strip()
+        raw_name = str(item.get("name") or "").strip()
+        base_z = _coerce_optional_nonneg_int(item.get("base_z_idx"))
+        bbox = _normalize_optional_bbox_1000(item.get("bbox_1000"))
+
+        raw_parts = item.get("parts")
+        norm_parts: List[Dict[str, Any]] = []
+        if isinstance(raw_parts, (list, tuple)):
+            for pt in raw_parts:
+                if not isinstance(pt, dict):
+                    continue
+                z_idx = _coerce_optional_nonneg_int(pt.get("z_idx"))
+                if z_idx is None:
+                    continue
+                raw_sm = pt.get("support_mode")
+                sm_str = str(raw_sm).strip().lower() if isinstance(raw_sm, str) else ""
+                if sm_str in VALID_SUPPORT_MODES:
+                    support_mode = sm_str
+                elif base_z is not None and z_idx == base_z:
+                    support_mode = "amodal_base"
+                else:
+                    support_mode = "overlay_detail"
+                part_role = str(pt.get("part_role") or "").strip() or f"part_{z_idx}"
+                part_out: Dict[str, Any] = {
+                    "z_idx": z_idx,
+                    "part_role": part_role,
+                    "support_mode": support_mode,
+                }
+                parent_z = _coerce_optional_nonneg_int(pt.get("parent_z_idx"))
+                if parent_z is not None:
+                    part_out["parent_z_idx"] = parent_z
+                sup_layer = _coerce_optional_nonneg_int(pt.get("support_layer_idx"))
+                if sup_layer is not None:
+                    part_out["support_layer_idx"] = sup_layer
+                l_idx = _coerce_optional_nonneg_int(pt.get("layer_idx"))
+                if l_idx is not None:
+                    part_out["layer_idx"] = l_idx
+                pt_bbox = _normalize_optional_bbox_1000(pt.get("bbox_1000"))
+                if pt_bbox is not None:
+                    part_out["bbox_1000"] = pt_bbox
+                norm_parts.append(part_out)
+
+        if base_z is None and norm_parts:
+            amodal_bases = [p["z_idx"] for p in norm_parts if p["support_mode"] == "amodal_base"]
+            base_z = amodal_bases[0] if amodal_bases else min(p["z_idx"] for p in norm_parts)
+
+        raw_aps = item.get("true_apertures")
+        norm_aps: List[Dict[str, Any]] = []
+        if isinstance(raw_aps, (list, tuple)):
+            for ap in raw_aps:
+                if not isinstance(ap, dict):
+                    continue
+                kind = str(ap.get("kind") or "").strip().lower()
+                if kind not in VALID_TRUE_APERTURE_KINDS:
+                    continue
+                ap_out: Dict[str, Any] = {"kind": kind}
+                rev_z = _coerce_optional_nonneg_int(ap.get("reveals_z_idx"))
+                if rev_z is not None:
+                    ap_out["reveals_z_idx"] = rev_z
+                ap_bbox = _normalize_optional_bbox_1000(ap.get("bbox_1000"))
+                if ap_bbox is not None:
+                    ap_out["bbox_1000"] = ap_bbox
+                for txt_k in ("label", "role"):
+                    txt_v = str(ap.get(txt_k) or "").strip()
+                    if txt_v:
+                        ap_out[txt_k] = txt_v
+                norm_aps.append(ap_out)
+
+        if not (norm_parts or norm_aps or raw_id or raw_name):
+            continue
+        asm_id = raw_id or f"assembly_{len(out) + 1}"
+        asm_name = raw_name or asm_id
+        asm_out: Dict[str, Any] = {
+            "assembly_id": asm_id,
+            "name": asm_name,
+        }
+        if bbox is not None:
+            asm_out["bbox_1000"] = bbox
+        if base_z is not None:
+            asm_out["base_z_idx"] = base_z
+        asm_out["parts"] = norm_parts
+        if norm_aps or isinstance(raw_aps, (list, tuple)):
+            asm_out["true_apertures"] = norm_aps
+        out.append(asm_out)
+    return out
+
+
 @dataclass
 class LayerStackMetadata:
-    """Optional contour-relief, tonal-ramp, and sub-stack physical metadata attached per layer or z-plane."""
+    """Optional contour-relief, tonal-ramp, sub-stack, and object-native amodal metadata attached per layer or z-plane."""
 
     ramp_group: Optional[str] = None
     texture_op: Optional[str] = None
@@ -710,6 +853,12 @@ class LayerStackMetadata:
     sub_stack_bonding: Optional[str] = None
     layer_thickness_mm: Optional[float] = None
     paper_finish: Optional[str] = None
+    amodal_completed: Optional[bool] = None
+    support_mode: Optional[str] = None
+    parent_z_idx: Optional[int] = None
+    support_layer_idx: Optional[int] = None
+    assembly_ids: Optional[List[str]] = None
+    part_role: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {k: v for k, v in asdict(self).items() if v is not None}
@@ -731,6 +880,21 @@ class LayerStackMetadata:
                 norm_fin = None
         raw_th = data.get("layer_thickness_mm")
         th_val = float(raw_th) if raw_th is not None else None
+        raw_ac = data.get("amodal_completed")
+        ac_val: Optional[bool] = bool(raw_ac) if raw_ac is not None else None
+        raw_sm = data.get("support_mode")
+        sm_val = str(raw_sm).strip().lower() if isinstance(raw_sm, str) and raw_sm.strip() else None
+        if sm_val is not None and sm_val not in VALID_SUPPORT_MODES:
+            sm_val = None
+        parent_z = _coerce_optional_nonneg_int(data.get("parent_z_idx"))
+        sup_l = _coerce_optional_nonneg_int(data.get("support_layer_idx"))
+        raw_aids = data.get("assembly_ids")
+        aids_val: Optional[List[str]] = None
+        if isinstance(raw_aids, (list, tuple)):
+            cleaned_aids = [str(x).strip() for x in raw_aids if x is not None and str(x).strip()]
+            aids_val = cleaned_aids if cleaned_aids else None
+        raw_pr = data.get("part_role")
+        pr_val = str(raw_pr).strip() if isinstance(raw_pr, str) and raw_pr.strip() else None
         return cls(
             ramp_group=str(data["ramp_group"]).strip() if data.get("ramp_group") else None,
             texture_op=str(data["texture_op"]).strip() if data.get("texture_op") else None,
@@ -738,6 +902,12 @@ class LayerStackMetadata:
             sub_stack_bonding=norm_sub,
             layer_thickness_mm=th_val,
             paper_finish=norm_fin,
+            amodal_completed=ac_val,
+            support_mode=sm_val,
+            parent_z_idx=parent_z,
+            support_layer_idx=sup_l,
+            assembly_ids=aids_val,
+            part_role=pr_val,
         )
 
 # Single canonical cardstock pack definitions (used by recolor, MatFrame, AssemblyGuide, and validation)
@@ -1301,6 +1471,7 @@ class AdaptationPlan:
     used_gemini: bool = False
     iterative_notes: str = ""
     raw_plan: Dict[str, Any] = field(default_factory=dict)
+    object_assemblies: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -1333,6 +1504,10 @@ class AdaptationPlan:
         pen_accents = data.get("pen_accents")
         if not isinstance(pen_accents, list):
             pen_accents = raw.get("pen_accents") if isinstance(raw.get("pen_accents"), list) else []
+        raw_oa = data.get("object_assemblies")
+        if not isinstance(raw_oa, list):
+            raw_oa = raw.get("object_assemblies") if isinstance(raw.get("object_assemblies"), list) else []
+        norm_oa = normalize_object_assemblies(raw_oa)
         engine_used = str(raw.get("engine_used", ""))
         used_gemini = bool(
             data["used_gemini"]
@@ -1358,6 +1533,7 @@ class AdaptationPlan:
             used_gemini=used_gemini,
             iterative_notes=str(data.get("iterative_notes") or ""),
             raw_plan=dict(raw),
+            object_assemblies=norm_oa,
         )
 
 

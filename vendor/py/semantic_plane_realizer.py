@@ -18,8 +18,15 @@ import numpy as np
 from scipy.ndimage import binary_fill_holes, distance_transform_edt
 from scipy.spatial import cKDTree
 
+from contracts import JOY_XTRA_FINE_PEN_WIDTH_PT, PLACEMENT_GUIDE_HEX, snap_to_joy_xtra_pen_hex
 from .cardstock_r13_core import _zhang_suen_thinning, rgb_to_true_lab
 from .layered_text_welder_v2 import extract_placement_guide_polylines
+from .object_native_amodal import (
+    apply_object_native_amodal,
+    is_object_native_mode_enabled,
+    remap_layer_metadata_and_assemblies,
+    resolve_support_layer_indices,
+)
 from .semantic_layer_peeler import (
     extract_luminous_z0_openings,
     peel_semantic_depth_map,
@@ -417,6 +424,7 @@ def _filter_centered_foam_hero_sheet(
     front_centered_mask: Optional[np.ndarray] = None,
     glow_protect_mask: Optional[np.ndarray] = None,
     contrast_protect_mask: Optional[np.ndarray] = None,
+    true_aperture_mask: Optional[np.ndarray] = None,
     is_explicit_centered: bool = False,
     pad_px: int = 0,
     hero_boxes: Optional[Sequence[Tuple[int, int, int, int]]] = None,
@@ -424,6 +432,19 @@ def _filter_centered_foam_hero_sheet(
     """Build 1 cohesive bridge-free centered hero piece, extending solidly behind overlapping upper sheets without corner struts."""
     work = mask_bool.copy()
     occ_b = (occ_above > 0) if (occ_above is not None and np.any(occ_above)) else None
+    t_ap = (
+        (true_aperture_mask > 0)
+        if (true_aperture_mask is not None and true_aperture_mask.shape == work.shape and np.any(true_aperture_mask))
+        else None
+    )
+    eff_glow_prot = glow_protect_mask
+    if t_ap is not None:
+        eff_glow_prot = (
+            (glow_protect_mask | t_ap)
+            if (glow_protect_mask is not None and glow_protect_mask.shape == work.shape)
+            else t_ap
+        )
+        work &= ~t_ap
 
     # 1. Extend solidly behind any front crossing sheet (e.g. brown mast/gaff crossing white sails, or snow roof
     #    crossing a wooden cabin) so the behind sheet never develops a ragged diagonal slot along the crossing seam.
@@ -431,8 +452,8 @@ def _filter_centered_foam_hero_sheet(
         r_cross = max(2, int(round(3.5 * float(ppm))))
         k_cross = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_cross + 1, 2 * r_cross + 1))
         crossed_behind = (cv2.morphologyEx(work.astype(np.uint8), cv2.MORPH_CLOSE, k_cross) > 0) & occ_b
-        if glow_protect_mask is not None and glow_protect_mask.shape == work.shape:
-            crossed_behind &= ~glow_protect_mask
+        if eff_glow_prot is not None and eff_glow_prot.shape == work.shape:
+            crossed_behind &= ~eff_glow_prot
         if crossed_behind.any():
             work |= crossed_behind
 
@@ -452,7 +473,11 @@ def _filter_centered_foam_hero_sheet(
     edge_mar = max(2, int(round(2.0 * float(ppm))))
     main_touches_edge = _touches_any_edge(main_raw, pad_px=pad_px, margin_px=0)
     body = _close_micro_pinholes(
-        main_raw, ppm, glow_protect_mask=glow_protect_mask, contrast_protect_mask=contrast_protect_mask
+        main_raw,
+        ppm,
+        glow_protect_mask=eff_glow_prot,
+        contrast_protect_mask=contrast_protect_mask,
+        true_aperture_mask=t_ap,
     )
 
     # Strictly keep ONLY the hero component (plus 100%-occluded hidden corridors strictly behind occ_b, e.g. chimneys
@@ -490,8 +515,8 @@ def _filter_centered_foam_hero_sheet(
             if _max_inscribed_width_mm(comp, ppm) >= 2.0:
                 hid_br = _route_hidden_corridor_bridge(body, comp, occ_b, hidden_bridge_px)
                 if hid_br is not None:
-                    if glow_protect_mask is not None and glow_protect_mask.shape == body.shape:
-                        if (hid_br & glow_protect_mask).any():
+                    if eff_glow_prot is not None and eff_glow_prot.shape == body.shape:
+                        if (hid_br & eff_glow_prot).any():
                             continue
                     if main_touches_edge or not _touches_any_edge(hid_br, pad_px=pad_px, margin_px=0):
                         body = body | comp | hid_br
@@ -506,8 +531,8 @@ def _filter_centered_foam_hero_sheet(
             r_in = max(2, int(round(0.6 * float(ppm))))
             k_in = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_in + 1, 2 * r_in + 1))
             fm_inset = cv2.erode(fm.astype(np.uint8), k_in, borderType=cv2.BORDER_CONSTANT, borderValue=0) > 0
-            if glow_protect_mask is not None and glow_protect_mask.shape == body.shape:
-                fm_inset &= ~glow_protect_mask
+            if eff_glow_prot is not None and eff_glow_prot.shape == body.shape:
+                fm_inset &= ~eff_glow_prot
             if not main_touches_edge:
                 fm_inset[0, :] = fm_inset[-1, :] = fm_inset[:, 0] = fm_inset[:, -1] = False
             if fm_inset.any():
@@ -535,8 +560,8 @@ def _filter_centered_foam_hero_sheet(
         # Seal narrow (<= 2.5 mm) semi-enclosed bay notches carved strictly along the overlapping front layer!
         cl_slit = cv2.morphologyEx(body.astype(np.uint8), cv2.MORPH_CLOSE, k_sl) > 0
         bay_fill = cl_slit & (~body) & near_occ
-        if glow_protect_mask is not None and glow_protect_mask.shape == body.shape:
-            bay_fill &= ~glow_protect_mask
+        if eff_glow_prot is not None and eff_glow_prot.shape == body.shape:
+            bay_fill &= ~eff_glow_prot
         if contrast_protect_mask is not None and contrast_protect_mask.shape == body.shape:
             bay_fill &= ~contrast_protect_mask
         if main_touches_edge is False:
@@ -547,13 +572,16 @@ def _filter_centered_foam_hero_sheet(
     body = _close_micro_pinholes(
         body,
         ppm,
-        glow_protect_mask=glow_protect_mask,
+        glow_protect_mask=eff_glow_prot,
         contrast_protect_mask=contrast_protect_mask,
         non_glow_pinhole_mm2=(7.0 if is_explicit_centered else _MIN_NON_GLOW_PINHOLE_MM2),
         non_glow_slit_width_mm=(1.8 if is_explicit_centered else _MAX_NON_GLOW_SLIT_WIDTH_MM),
         extra_slit_mask=occ_b,
         extra_slit_width_mm=_MAX_HERO_OVERLAP_SLIT_MM,
+        true_aperture_mask=t_ap,
     )
+    if t_ap is not None:
+        body &= ~t_ap
     return body
 
 
@@ -586,6 +614,7 @@ def _close_micro_pinholes(
     non_glow_slit_width_mm: float = _MAX_NON_GLOW_SLIT_WIDTH_MM,
     extra_slit_mask: Optional[np.ndarray] = None,
     extra_slit_width_mm: float = _MAX_HERO_OVERLAP_SLIT_MM,
+    true_aperture_mask: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Fill sub-cuttable pinholes and non-glow hairline slits without touching backed-through z=0 glowing windows."""
     holes = binary_fill_holes(mask_bool) & (~mask_bool)
@@ -595,6 +624,7 @@ def _close_micro_pinholes(
     p2 = max(float(ppm) * float(ppm), 1e-6)
     max_px = max(2, int(round(max_pinhole_mm2 * p2)))
     has_glow = glow_protect_mask is not None and glow_protect_mask.shape == mask_bool.shape and bool(np.any(glow_protect_mask))
+    has_tap = true_aperture_mask is not None and true_aperture_mask.shape == mask_bool.shape and bool(np.any(true_aperture_mask))
     has_contrast = contrast_protect_mask is not None and contrast_protect_mask.shape == mask_bool.shape
     near_extra = None
     if extra_slit_mask is not None and extra_slit_mask.shape == mask_bool.shape and np.any(extra_slit_mask):
@@ -603,10 +633,12 @@ def _close_micro_pinholes(
     n_h, lbls, stats, _ = cv2.connectedComponentsWithStats(holes.astype(np.uint8), connectivity=8)
     for hid in range(1, n_h):
         area_px = int(stats[hid, cv2.CC_STAT_AREA])
-        if area_px <= max_px:
-            out[lbls == hid] = True
-            continue
         hm = lbls == hid
+        if has_tap and float((hm & true_aperture_mask).sum()) >= 0.30 * float(max(area_px, 1)):
+            continue
+        if area_px <= max_px:
+            out[hm] = True
+            continue
         area_mm2 = float(area_px) / p2
         if has_contrast and area_mm2 >= 1.8:
             c_frac = float((hm & contrast_protect_mask).sum()) / float(max(area_px, 1))
@@ -1408,9 +1440,14 @@ def _resolve_structural_sheet(
     is_centered_hero: Optional[Sequence[bool]] = None,
     reassign_orphans: bool = False,
     is_landform_role: bool = False,
+    true_aperture_mask: Optional[np.ndarray] = None,
+    amodal_protected: bool = False,
 ) -> Tuple[int, int, int, Optional[np.ndarray]]:
     """Enforce strictly 1 connected component on structural sheet k; return (bridges, promoted, dropped, detached_applique_mask)."""
     mk = masks[k]
+    eff_glow_prot = glow_protect_mask
+    if true_aperture_mask is not None and true_aperture_mask.shape == mk.shape and true_aperture_mask.any():
+        eff_glow_prot = true_aperture_mask if eff_glow_prot is None else (eff_glow_prot | true_aperture_mask)
     non_glow_pin_lim = (
         42.0
         if (is_framed and is_landform_role)
@@ -1420,7 +1457,7 @@ def _resolve_structural_sheet(
     if n_cc <= 1:
         return 0, 0, 0, None
     if n_cc == 2:
-        if k > 0 and (not is_framed) and float(stats[1, cv2.CC_STAT_AREA]) / max(ppm * ppm, 1e-6) < _MIN_NOISE_AREA_MM2:
+        if k > 0 and (not is_framed) and (not amodal_protected) and float(stats[1, cv2.CC_STAT_AREA]) / max(ppm * ppm, 1e-6) < _MIN_NOISE_AREA_MM2:
             masks[k] = np.zeros_like(mk, dtype=bool)
             return 0, 0, 1, None
         h_mk2, w_mk2 = mk.shape[:2]
@@ -1432,9 +1469,10 @@ def _resolve_structural_sheet(
         masks[k] = _close_micro_pinholes(
             mk,
             ppm,
-            glow_protect_mask=glow_protect_mask,
+            glow_protect_mask=eff_glow_prot,
             contrast_protect_mask=hb_prot2,
             non_glow_pinhole_mm2=non_glow_pin_lim,
+            true_aperture_mask=true_aperture_mask,
         )
         return 0, 0, 0, None
 
@@ -1696,7 +1734,7 @@ def _resolve_structural_sheet(
         else:
             to_bridge.append(isl)
 
-    avoid_hero_bridge = glow_protect_mask
+    avoid_hero_bridge = eff_glow_prot
     if k >= 2 and z_struct_full is not None and z_struct_full.shape == mk.shape and hero_mask_k.any():
         # Penalize bridging across contrasting lower hero layers (e.g. ivory V-nose/bumper under teal van body)
         contrast_low = np.zeros_like(mk, dtype=bool)
@@ -1714,9 +1752,10 @@ def _resolve_structural_sheet(
     body = _close_micro_pinholes(
         body,
         ppm,
-        glow_protect_mask=glow_protect_mask,
+        glow_protect_mask=eff_glow_prot,
         contrast_protect_mask=avoid_hero_bridge,
         non_glow_pinhole_mm2=non_glow_pin_lim,
+        true_aperture_mask=true_aperture_mask,
     )
 
     n_chk, chk_lbls, chk_stats, _ = cv2.connectedComponentsWithStats(body.astype(np.uint8), connectivity=8)
@@ -2038,12 +2077,19 @@ def _filter_applique_sheet(
     own_lab: Optional[np.ndarray] = None,
     hero_labs_by_z: Optional[Dict[int, np.ndarray]] = None,
     valid_in_full: Optional[np.ndarray] = None,
+    occ_above_mask: Optional[np.ndarray] = None,
+    is_amodal_assembly: bool = False,
+    true_aperture_mask: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, List[Dict[str, Any]]]:
     """Filter opt-in multi-piece applique layer to sturdy pieces, keeping hero accents crisp with fair per-hero quotas."""
     ppm_f = max(float(ppm), 1e-6)
     base_cap = max(1, int(max_pieces))
     h, w = mask_bool.shape[:2]
     canvas_px = float(max(1, h * w))
+    eff_glow_prot = glow_protect_mask
+    if true_aperture_mask is not None and true_aperture_mask.shape == (h, w) and true_aperture_mask.any():
+        eff_glow_prot = true_aperture_mask if eff_glow_prot is None else (eff_glow_prot | true_aperture_mask)
+    occ_m = occ_above_mask if (occ_above_mask is not None and occ_above_mask.shape == (h, w)) else None
 
     # Build declared hero bbox union for gentler Stage 1 hero opening (0.38 mm vs 0.60 mm outside heroes)
     all_decl_boxes: List[Tuple[int, int, int, int]] = []
@@ -2065,7 +2111,7 @@ def _filter_applique_sheet(
     kept = _extract_applique_pieces(
         mask_bool,
         ppm_f,
-        glow_protect_mask=glow_protect_mask,
+        glow_protect_mask=eff_glow_prot,
         is_framed=is_framed,
         frame_shape=frame_shape,
         min_area_mm2=(2.3 if hero_open_zone.any() else (3.8 if is_framed else _MIN_APPLIQUE_AREA_MM2)),
@@ -2163,7 +2209,7 @@ def _filter_applique_sheet(
             opened_kept = _extract_applique_pieces(
                 opened,
                 ppm_f,
-                glow_protect_mask=glow_protect_mask,
+                glow_protect_mask=eff_glow_prot,
                 is_framed=is_framed,
                 frame_shape=frame_shape,
                 min_area_mm2=(5.0 if (hero_open_zone.any() or is_framed) else _MIN_APPLIQUE_AREA_MM2),
@@ -2266,6 +2312,7 @@ def _filter_applique_sheet(
                 or is_sym_m
             )
             area_px = max(1, int(comp.sum()))
+            occ_cov = (float((comp & occ_m).sum()) / float(area_px)) if occ_m is not None else 0.0
             min_ov = max(12, int(round(0.08 * float(area_px))))
             in_own = bool(has_own_hero and int((comp & own_hero_mask).sum()) >= min_ov)
             in_other = bool(has_other_hero and int((comp & other_hero_mask).sum()) >= min_ov)
@@ -2279,10 +2326,16 @@ def _filter_applique_sheet(
             # Check whether a piece (>= 6 mm^2) inside ANOTHER hero's bbox is a genuine color-verified hero contrast
             # accent (e.g. cardinal golden beak, bauble caps, bows, ruby throat: mean_dE <= 20 & >= 10 dE closer to own swatch).
             if in_other:
+                if is_amodal_assembly and occ_cov >= 0.35 and area_mm2 >= 6.0 and max_w_mm >= 1.22:
+                    ranked_primary.append((2, area_mm2, comp, meta))
+                    continue
                 if area_mm2 < 3.8:
                     continue
                 if can_color_verify:
-                    pix_m = (comp & valid_in_full) if (valid_in_full is not None and valid_in_full.shape == (h, w)) else comp
+                    # Evaluate color mismatch ONLY on visible pixels (~occ_above) so amodal occluded assembly
+                    # pixels covered by upper parts are exempt from bleed-shard pruning!
+                    vis_m = (comp & (~occ_m)) if occ_m is not None else comp
+                    pix_m = (vis_m & valid_in_full) if (valid_in_full is not None and valid_in_full.shape == (h, w)) else vis_m
                     if int(pix_m.sum()) >= 10:
                         pix_lab = lab_full[pix_m]
                         mean_de_own = float(np.linalg.norm(pix_lab - own_lab[None, :], axis=1).mean())
@@ -2319,13 +2372,19 @@ def _filter_applique_sheet(
                                         meta["max_width_mm"] = round(_max_inscribed_width_mm(comp, ppm_f), 2)
                                 ranked_primary.append((2 if (area_mm2 >= 22.0 or is_spoked_sf) else 1, area_mm2, comp, meta))
                                 continue
+                    elif is_amodal_assembly and occ_cov >= 0.20 and area_mm2 >= 6.0 and max_w_mm >= 1.22:
+                        ranked_primary.append((2, area_mm2, comp, meta))
+                        continue
                 # Otherwise prune color-mismatched bleed shards (< 45 mm^2) intruding inside ANOTHER hero's bbox.
-                if (not in_lower) and area_mm2 < cross_hero_stray_lim:
+                if (not in_lower) and (not (is_amodal_assembly and occ_cov >= 0.20)) and area_mm2 < cross_hero_stray_lim:
                     continue
 
             if in_lower:
                 if area_mm2 >= hero_floor:
                     ranked_primary.append((2 if (area_mm2 >= 22.0 or is_spoked_sf) else 1, area_mm2, comp, meta))
+                continue
+            if is_amodal_assembly and occ_cov >= 0.35 and area_mm2 >= 6.0 and max_w_mm >= 1.22:
+                ranked_primary.append((2, area_mm2, comp, meta))
                 continue
             # On framed shadowboxes with declared focal heroes or border-anchored framing masses (e.g. flank pines),
             # suppress small/irregular floating Rorschach shadow blotches outside hero boxes that don't anchor to the border.
@@ -2420,7 +2479,7 @@ def _filter_applique_sheet(
         fin_open_kept = _extract_applique_pieces(
             opened_fin,
             ppm_f,
-            glow_protect_mask=glow_protect_mask,
+            glow_protect_mask=eff_glow_prot,
             is_framed=is_framed,
             frame_shape=frame_shape,
             min_area_mm2=(5.0 if (hero_open_zone.any() or is_framed) else _MIN_APPLIQUE_AREA_MM2),
@@ -2443,6 +2502,8 @@ def _filter_applique_sheet(
                 out |= comp
                 meta["piece_idx"] = idx
                 pieces.append(meta)
+    if true_aperture_mask is not None and true_aperture_mask.shape == (h, w) and true_aperture_mask.any():
+        out &= ~true_aperture_mask
     return out, pieces
 
 
@@ -2927,6 +2988,7 @@ def realize_semantic_layers(
     allow_multipiece_applique: bool = False,
     enable_pen_accents: bool = False,
     peeler_result: Optional[Dict[str, Any]] = None,
+    style_profile: str = "classic",
 ) -> Dict[str, Any]:
     """Realize a flat adapted RGB artwork and AdaptationPlan into cuttable physical cardstock layers."""
     rgb_u8 = _to_uint8_rgb(adapted_rgb)
@@ -3536,6 +3598,87 @@ def realize_semantic_layers(
         z1_role_l = str(z_planes[1].get("role") or "").lower()
         if z0_is_glow or any(tok in z1_role_l for tok in ("sky", "night", "backdrop", "background", "water", "ocean", "pond", "horizon")):
             bg_struct_ids.add(1)
+    eff_style_profile = str(plan.get("style_profile") or style_profile or "classic").strip().lower()
+    object_native_enabled = is_object_native_mode_enabled(
+        style_profile=eff_style_profile,
+        diecut_cumulative_aperture_stack=diecut_cumulative_mode,
+        mode=mode,
+    )
+    amodal_res: Dict[str, Any] = {
+        "enabled": False,
+        "object_assemblies": [],
+        "true_aperture_mask": np.zeros((in_h_px, in_w_px), dtype=bool),
+        "reveals_z_map": np.full((in_h_px, in_w_px), -1, dtype=np.int32),
+        "true_aperture_bboxes_px": [],
+        "completed_masks": {},
+        "layer_metadata": [{"z_idx": int(zp.get("z_idx", i))} for i, zp in enumerate(z_planes)],
+        "support_layer_indices": {},
+    }
+    if object_native_enabled:
+        focal_heroes_plan = (
+            plan.get("focal_heroes")
+            or (peeler_used.get("peeler_meta") or {}).get("hero_summaries")
+        )
+        amodal_res = apply_object_native_amodal(
+            z_map,
+            z_planes,
+            object_assemblies=plan.get("object_assemblies"),
+            focal_heroes=focal_heroes_plan,
+            adapted_rgb=interior_rgb,
+            glow_z0_in=glow_z0_in,
+            luminous_win_open=luminous_win_in,
+            bg_set=bg_struct_ids,
+            fg_mask=fg_mask,
+            is_framed=is_framed,
+            ppm=ppm_eff,
+            style_profile=eff_style_profile,
+            diecut_cumulative_aperture_stack=diecut_cumulative_mode,
+            mode=mode,
+        )
+    amodal_completed_masks: Dict[int, np.ndarray] = amodal_res.get("completed_masks") or {}
+    amodal_meta_by_plane: List[Dict[str, Any]] = list(
+        amodal_res.get("layer_metadata")
+        or [{"z_idx": int(zp.get("z_idx", i))} for i, zp in enumerate(z_planes)]
+    )
+    while len(amodal_meta_by_plane) < n_planes:
+        idx_pad = len(amodal_meta_by_plane)
+        amodal_meta_by_plane.append({"z_idx": int(z_planes[idx_pad].get("z_idx", idx_pad))})
+    t_ap_in = (
+        amodal_res["true_aperture_mask"]
+        if (isinstance(amodal_res.get("true_aperture_mask"), np.ndarray) and amodal_res["true_aperture_mask"].shape == (in_h_px, in_w_px))
+        else np.zeros((in_h_px, in_w_px), dtype=bool)
+    )
+    reveals_z_map_in = (
+        amodal_res["reveals_z_map"]
+        if (isinstance(amodal_res.get("reveals_z_map"), np.ndarray) and amodal_res["reveals_z_map"].shape == (in_h_px, in_w_px))
+        else np.full((in_h_px, in_w_px), -1, dtype=np.int32)
+    )
+    t_ap_full = np.zeros((full_h, full_w), dtype=bool)
+    t_ap_full[pad_px:pad_px + in_h_px, pad_px:pad_px + in_w_px] = t_ap_in
+    reveals_z_map_full = np.full((full_h, full_w), -1, dtype=np.int32)
+    reveals_z_map_full[pad_px:pad_px + in_h_px, pad_px:pad_px + in_w_px] = reveals_z_map_in
+
+    def _ap_mask_for_k_in(k_val: int) -> np.ndarray:
+        if not t_ap_in.any():
+            return t_ap_in
+        return t_ap_in & (reveals_z_map_in >= 0) & (reveals_z_map_in < int(k_val))
+
+    def _ap_mask_for_k_full(k_val: int) -> np.ndarray:
+        if not t_ap_full.any():
+            return t_ap_full
+        return t_ap_full & (reveals_z_map_full >= 0) & (reveals_z_map_full < int(k_val))
+
+    def _is_amodal_protected_k(k_val: int) -> bool:
+        if not amodal_res.get("enabled") or not (0 <= k_val < len(amodal_meta_by_plane)):
+            return False
+        mk_meta = amodal_meta_by_plane[k_val]
+        return bool(mk_meta.get("amodal_completed")) or str(mk_meta.get("support_mode") or "") in ("amodal_base", "occluded_subpart")
+
+    def _is_any_assembly_part_k(k_val: int) -> bool:
+        if not amodal_res.get("enabled") or not (0 <= k_val < len(amodal_meta_by_plane)):
+            return False
+        return bool(amodal_meta_by_plane[k_val].get("assembly_ids"))
+
     floating_ids = [k for k in range(1, n_planes) if is_applique[k] or is_centered_hero[k]]
     # Prevent hero-wormhole floating wings on framed structural landform/terrace layers: when a frame-anchored
     # structural plane k_s >= 5 already has >= 60% of its pixels anchored to the frame border (outside floating_ids),
@@ -3780,6 +3923,17 @@ def realize_semantic_layers(
                         if landing_pad.any():
                             z_struct = np.where(landing_pad, np.maximum(z_struct, dom_host), z_struct)
 
+    if amodal_res.get("enabled") and amodal_completed_masks:
+        for m_am in range(1, n_planes):
+            if not _is_amodal_protected_k(m_am):
+                continue
+            am_m_in = amodal_completed_masks.get(m_am)
+            if isinstance(am_m_in, np.ndarray) and am_m_in.shape == (in_h_px, in_w_px) and am_m_in.any():
+                ap_m_in = _ap_mask_for_k_in(m_am)
+                restore_am = (am_m_in > 0) & fg_mask & (~ap_m_in) & (z_struct < m_am)
+                if restore_am.any():
+                    z_struct = np.where(restore_am, m_am, z_struct)
+
     border_ring = np.zeros((full_h, full_w), dtype=bool)
     if is_framed and pad_px > 0:
         border_ring[:pad_px, :] = border_ring[-pad_px:, :] = True
@@ -3816,16 +3970,38 @@ def realize_semantic_layers(
             all_hero_boxes_full.append(ch_box)
 
     raw_mp_meta: Dict[int, List[Dict[str, Any]]] = {}
+    z_map_full_am = np.full((full_h, full_w), -1, dtype=np.int32)
+    z_map_full_am[pad_px:pad_px + in_h_px, pad_px:pad_px + in_w_px] = np.where(fg_mask, z_map, -1)
+
+    def _build_occ_above_k_full(cur_k: int) -> np.ndarray:
+        occ_ab = np.zeros((full_h, full_w), dtype=bool)
+        for up in range(cur_k + 1, n_planes):
+            if masks[up].any():
+                occ_ab |= masks[up]
+            else:
+                am_up = amodal_completed_masks.get(up)
+                if isinstance(am_up, np.ndarray) and am_up.shape == (in_h_px, in_w_px) and am_up.any():
+                    occ_ab[pad_px:pad_px + in_h_px, pad_px:pad_px + in_w_px] |= (am_up > 0) & fg_mask
+                else:
+                    occ_ab |= (z_map_full_am == up)
+        return occ_ab
+
     # First build all structural and applique sheets so top-down centered heroes see exact upper sheet geometry.
     for k in range(1, n_planes):
         if is_centered_hero[k]:
             continue
         plane_zi = int(z_planes[k].get("z_idx", k))
         back_k = backing_in_by_z.get(plane_zi)
+        t_ap_k_in = _ap_mask_for_k_in(k)
+        t_ap_k_full = _ap_mask_for_k_full(k)
+        is_am_prot_k = _is_amodal_protected_k(k)
+        am_k_in = amodal_completed_masks.get(k) if (is_am_prot_k and isinstance(amodal_completed_masks.get(k), np.ndarray)) else None
         canvas = np.zeros((full_h, full_w), dtype=bool)
         if is_applique[k]:
             if k in dual_centered_hero_in:
                 dual_m_in, dual_pcs_in = dual_centered_hero_in[k]
+                if t_ap_k_in.any():
+                    dual_m_in = dual_m_in & (~t_ap_k_in)
                 canvas[pad_px:pad_px + in_h_px, pad_px:pad_px + in_w_px] = dual_m_in
                 full_pcs: List[Dict[str, Any]] = []
                 for pc in dual_pcs_in:
@@ -3840,14 +4016,19 @@ def realize_semantic_layers(
                 masks[k] = canvas
                 raw_mp_meta[k] = full_pcs
             else:
-                in_app_k = (z_map == k) & fg_mask
+                if am_k_in is not None and am_k_in.shape == (in_h_px, in_w_px) and am_k_in.any():
+                    in_app_k = (am_k_in > 0) & fg_mask
+                else:
+                    in_app_k = (z_map == k) & fg_mask
                 if back_k is not None:
                     in_app_k = (in_app_k | back_k) & fg_mask
+                if t_ap_k_in.any():
+                    in_app_k = in_app_k & (~t_ap_k_in)
                 # Solid backed nested appliques: fill enclosed interior holes covered >= 85% by strictly HIGHER layers
                 # (z_map > k, e.g. gold medallion on red bauble or white starburst on gold medallion) while preserving
                 # every true open cutout loop/aperture (bow loops, cap eyelets) where lower layers (z_map < k) show through!
                 if in_app_k.any() and k + 1 < n_planes:
-                    holes_ak = binary_fill_holes(in_app_k) & (~in_app_k) & fg_mask
+                    holes_ak = binary_fill_holes(in_app_k) & (~in_app_k) & fg_mask & (~t_ap_k_in)
                     if holes_ak.any():
                         max_nest_px = int(round(0.35 * float(in_h_px * in_w_px)))
                         nh_ak, hlbl_ak, hst_ak, _ = cv2.connectedComponentsWithStats(holes_ak.astype(np.uint8), connectivity=8)
@@ -3859,6 +4040,8 @@ def realize_semantic_layers(
                             if float((z_map[h_m] > k).sum()) >= 0.85 * float(ha_px):
                                 in_app_k = in_app_k | h_m
                 canvas[pad_px:pad_px + in_h_px, pad_px:pad_px + in_w_px] = in_app_k
+                is_asm_part_k = _is_any_assembly_part_k(k)
+                occ_above_app_k = _build_occ_above_k_full(k) if is_asm_part_k else None
                 filtered, pieces = _filter_applique_sheet(
                     canvas,
                     ppm_eff,
@@ -3873,18 +4056,27 @@ def realize_semantic_layers(
                     own_lab=pal_lab[k],
                     hero_labs_by_z=hero_labs_by_z,
                     valid_in_full=valid_in_full,
+                    occ_above_mask=occ_above_app_k,
+                    is_amodal_assembly=is_asm_part_k,
+                    true_aperture_mask=(t_ap_k_full if t_ap_k_full.any() else None),
                 )
                 masks[k] = filtered
                 raw_mp_meta[k] = pieces
         else:
             in_struct_k = (z_struct >= k) & fg_mask
+            if am_k_in is not None and am_k_in.shape == (in_h_px, in_w_px) and am_k_in.any():
+                in_struct_k = in_struct_k | ((am_k_in > 0) & fg_mask)
             if back_k is not None:
                 in_struct_k = (in_struct_k | back_k) & fg_mask
+            if t_ap_k_in.any():
+                in_struct_k = in_struct_k & (~t_ap_k_in)
             # On frameless non-cumulative die-cuts (e.g. camper ornament), prevent intermediate hero sheet k >= 2
             # (like palm tree) from extending under distant unrelated upper hero islands (like white wave foam on deep
             # navy wave) when those upper islands don't touch sheet k's own pixels and sit inside another hero bbox!
             if (not is_framed) and (not diecut_cumulative_mode) and k >= 2 and all_hero_boxes_in:
                 own_k_in = (z_struct == k) & fg_mask
+                if am_k_in is not None and am_k_in.shape == (in_h_px, in_w_px) and am_k_in.any():
+                    own_k_in = own_k_in | ((am_k_in > 0) & fg_mask)
                 if own_k_in.any():
                     own_hbs_in = list(hero_boxes_in_by_z.get(plane_zi) or ())
                     other_hbs_in = [hb for hb in all_hero_boxes_in if hb not in own_hbs_in]
@@ -3910,6 +4102,8 @@ def realize_semantic_layers(
                                         in_struct_k = cand_rm
             if is_framed and k >= 2:
                 in_struct_k = _weld_near_bezel_framing_seams(in_struct_k, ppm_eff)
+                if t_ap_k_in.any():
+                    in_struct_k = in_struct_k & (~t_ap_k_in)
             canvas[pad_px:pad_px + in_h_px, pad_px:pad_px + in_w_px] = in_struct_k
             if is_framed:
                 canvas |= border_ring
@@ -3922,9 +4116,18 @@ def realize_semantic_layers(
             continue
         plane_zi = int(z_planes[k].get("z_idx", k))
         back_k = backing_in_by_z.get(plane_zi)
-        in_ch_k = (z_map == k) & fg_mask
+        t_ap_k_in = _ap_mask_for_k_in(k)
+        t_ap_k_full = _ap_mask_for_k_full(k)
+        is_am_prot_k = _is_amodal_protected_k(k)
+        am_k_in = amodal_completed_masks.get(k) if (is_am_prot_k and isinstance(amodal_completed_masks.get(k), np.ndarray)) else None
+        if am_k_in is not None and am_k_in.shape == (in_h_px, in_w_px) and am_k_in.any():
+            in_ch_k = (am_k_in > 0) & fg_mask
+        else:
+            in_ch_k = (z_map == k) & fg_mask
         if back_k is not None:
             in_ch_k = (in_ch_k | back_k) & fg_mask
+        if t_ap_k_in.any():
+            in_ch_k = in_ch_k & (~t_ap_k_in)
         canvas = np.zeros((full_h, full_w), dtype=bool)
         canvas[pad_px:pad_px + in_h_px, pad_px:pad_px + in_w_px] = in_ch_k
         occ_above_k = np.zeros((full_h, full_w), dtype=bool)
@@ -3959,6 +4162,7 @@ def realize_semantic_layers(
             is_explicit_centered=is_explicit_centered_plane[k],
             pad_px=pad_px,
             hero_boxes=hero_boxes_by_z.get(plane_zi),
+            true_aperture_mask=(t_ap_k_full if t_ap_k_full.any() else None),
         )
 
     # Resolve structural sheets TOP-DOWN so occ_above reflects finalized upper sheets and any dropped non-hero
@@ -3986,6 +4190,8 @@ def realize_semantic_layers(
                 if ov_px >= max(25, int(round(0.15 * float(b_area)))) or (float(ov_px) / p2_eff) >= 100.0:
                     boxes_k.append(hb)
             other_boxes_k = [hb for hb in all_hero_boxes_full if hb not in boxes_k]
+            t_ap_struct_k = _ap_mask_for_k_full(k)
+            is_am_prot_s = _is_amodal_protected_k(k)
             b, pr, dr, det_mask = _resolve_structural_sheet(
                 k,
                 masks,
@@ -4005,11 +4211,15 @@ def realize_semantic_layers(
                 is_centered_hero=is_centered_hero,
                 reassign_orphans=(not diecut_cumulative_mode),
                 is_landform_role=bool(_LANDFORM_OR_BG_ROLE_RE.search(str(z_planes[k].get("role") or ""))),
+                true_aperture_mask=(t_ap_struct_k if t_ap_struct_k.any() else None),
+                amodal_protected=is_am_prot_s,
             )
             bridges_added += b
             islands_promoted += pr
             islands_dropped += dr
             if det_mask is not None and allow_multipiece_applique:
+                is_asm_det_k = _is_any_assembly_part_k(k)
+                occ_above_det_k = _build_occ_above_k_full(k) if is_asm_det_k else None
                 det_filt, det_pieces = _filter_applique_sheet(
                     det_mask,
                     ppm_eff,
@@ -4025,6 +4235,9 @@ def realize_semantic_layers(
                     own_lab=pal_lab[k],
                     hero_labs_by_z=hero_labs_by_z,
                     valid_in_full=valid_in_full,
+                    occ_above_mask=occ_above_det_k,
+                    is_amodal_assembly=is_asm_det_k,
+                    true_aperture_mask=(t_ap_struct_k if t_ap_struct_k.any() else None),
                 )
                 if det_pieces and sum(float(p.get("area_mm2", 0.0)) for p in det_pieces) >= 28.0:
                     det_area_mm2 = sum(float(p.get("area_mm2", 0.0)) for p in det_pieces)
@@ -4260,12 +4473,18 @@ def realize_semantic_layers(
     }
     keep_idx = [0] + [
         k for k in range(1, n_planes)
-        if vis_mm2[k] >= (
-            (large_canvas_single_scrap_floor if (len(raw_mp_meta.get(k) or ()) <= 1 and k not in hero_plane_set) else 28.0)
-            if is_applique[k]
-            else _MIN_VISIBLE_SHEET_MM2
+        if (
+            _is_amodal_protected_k(k)
+            and bool(masks[k][pad_px:pad_px + in_h_px, pad_px:pad_px + in_w_px].any())
         )
-        and ((not is_applique[k]) or (bool(raw_mp_meta.get(k)) and sum(float(p.get("area_mm2", 0.0)) for p in raw_mp_meta[k]) >= 28.0))
+        or (
+            vis_mm2[k] >= (
+                (large_canvas_single_scrap_floor if (len(raw_mp_meta.get(k) or ()) <= 1 and k not in hero_plane_set) else 28.0)
+                if is_applique[k]
+                else _MIN_VISIBLE_SHEET_MM2
+            )
+            and ((not is_applique[k]) or (bool(raw_mp_meta.get(k)) and sum(float(p.get("area_mm2", 0.0)) for p in raw_mp_meta[k]) >= 28.0))
+        )
     ]
     keep_set = set(keep_idx)
 
@@ -4297,6 +4516,9 @@ def realize_semantic_layers(
             if float((cand_merged & sup_below).sum()) < 0.98 * float(cand_merged.sum()):
                 continue
             plane_zi_c = int(z_planes[old_k].get("z_idx", old_k))
+            t_ap_cons_k = _ap_mask_for_k_full(old_k)
+            is_asm_cons_k = _is_any_assembly_part_k(old_k)
+            occ_above_cons_k = _build_occ_above_k_full(old_k) if is_asm_cons_k else None
             merged_m, merged_pcs = _filter_applique_sheet(
                 cand_merged,
                 ppm_eff,
@@ -4312,6 +4534,9 @@ def realize_semantic_layers(
                 own_lab=pal_lab[old_k],
                 hero_labs_by_z=hero_labs_by_z,
                 valid_in_full=valid_in_full,
+                occ_above_mask=occ_above_cons_k,
+                is_amodal_assembly=is_asm_cons_k,
+                true_aperture_mask=(t_ap_cons_k if t_ap_cons_k.any() else None),
             )
             if merged_pcs and sum(float(p.get("area_mm2", 0.0)) for p in merged_pcs) >= 28.0:
                 masks[old_k] = merged_m
@@ -4330,14 +4555,27 @@ def realize_semantic_layers(
     out_applique: List[bool] = []
     out_centered: List[bool] = []
     out_planes: List[Dict[str, Any]] = []
+    out_layer_metadata: List[Dict[str, Any]] = []
     multipiece_layers: List[Dict[str, Any]] = []
     old_to_new: Dict[int, int] = {}
+    plane_old_to_new: Dict[int, int] = {}
+
+    def _build_plane_meta(src_old_k: int, new_li: int, det_role_override: Optional[str] = None) -> Dict[str, Any]:
+        base_m = dict(amodal_meta_by_plane[src_old_k]) if 0 <= src_old_k < len(amodal_meta_by_plane) else {}
+        zp_m = z_planes[src_old_k]
+        base_m["layer_idx"] = int(new_li)
+        base_m["z_idx"] = int(zp_m.get("z_idx", src_old_k))
+        base_m["role"] = str(det_role_override or zp_m.get("role", f"layer_{new_li}"))
+        base_m["swatch_name"] = str(zp_m.get("swatch_name", colors[src_old_k]))
+        base_m["swatch_hex"] = colors[src_old_k]
+        return base_m
 
     for old_k in all_emit_idx:
         raw_z = z_planes[old_k].get("z_idx")
         if old_k in keep_set:
             new_i = len(out_masks)
             old_to_new[old_k] = new_i
+            plane_old_to_new[old_k] = new_i
             if isinstance(raw_z, int) and not isinstance(raw_z, bool):
                 old_to_new.setdefault(raw_z, new_i)
             out_masks.append(masks[old_k])
@@ -4345,6 +4583,7 @@ def realize_semantic_layers(
             out_applique.append(is_applique[old_k])
             out_centered.append(is_centered_hero[old_k])
             out_planes.append(z_planes[old_k])
+            out_layer_metadata.append(_build_plane_meta(old_k, new_i))
             if is_applique[old_k] and raw_mp_meta.get(old_k):
                 mp_entry: Dict[str, Any] = {
                     "layer_idx": new_i,
@@ -4371,6 +4610,7 @@ def realize_semantic_layers(
             det_i = len(out_masks)
             if old_k not in keep_set:
                 old_to_new[old_k] = det_i
+                plane_old_to_new[old_k] = det_i
                 if isinstance(raw_z, int) and not isinstance(raw_z, bool):
                     old_to_new.setdefault(raw_z, det_i)
             out_masks.append(det_mask)
@@ -4386,6 +4626,7 @@ def realize_semantic_layers(
                 **z_planes[old_k],
                 "role": det_role,
             })
+            out_layer_metadata.append(_build_plane_meta(old_k, det_i, det_role_override=det_role))
             multipiece_layers.append({
                 "layer_idx": det_i,
                 "z_idx": int(z_planes[old_k].get("z_idx", old_k)),
@@ -4398,12 +4639,18 @@ def realize_semantic_layers(
                 "contains_declared_hero": bool(det_has_hero),
             })
 
-    # Deduplicate any consecutive identical masks so duplicate_layers == 0 always holds.
+    def _meta_is_amodal_protected(meta_d: Dict[str, Any]) -> bool:
+        return bool(meta_d.get("amodal_completed")) or str(meta_d.get("support_mode") or "") in ("amodal_base", "occluded_subpart")
+
+    # Deduplicate any consecutive identical masks so duplicate_layers == 0 always holds
+    # (exempting active amodal_completed / amodal_base / occluded_subpart assembly layers).
     changed_dup = True
     while changed_dup and len(out_masks) > 1:
         changed_dup = False
         for i in range(1, len(out_masks)):
             if out_masks[i].shape == out_masks[i - 1].shape and not np.any((out_masks[i] > 0) ^ (out_masks[i - 1] > 0)):
+                if _meta_is_amodal_protected(out_layer_metadata[i]) or _meta_is_amodal_protected(out_layer_metadata[i - 1]):
+                    continue
                 drop_i = (i - 1) if (i - 1) > 0 else i
                 keep_pos = [idx for idx in range(len(out_masks)) if idx != drop_i]
                 pos_remap = {old_pos: new_pos for new_pos, old_pos in enumerate(keep_pos)}
@@ -4413,6 +4660,7 @@ def realize_semantic_layers(
                 out_applique = [out_applique[idx] for idx in keep_pos]
                 out_centered = [out_centered[idx] for idx in keep_pos]
                 out_planes = [out_planes[idx] for idx in keep_pos]
+                out_layer_metadata = [out_layer_metadata[idx] for idx in keep_pos]
                 new_mp: List[Dict[str, Any]] = []
                 for mp in multipiece_layers:
                     old_li = int(mp["layer_idx"])
@@ -4426,8 +4674,67 @@ def realize_semantic_layers(
                     ok: pos_remap.get(ov, fallback_pos)
                     for ok, ov in old_to_new.items()
                 }
+                plane_old_to_new = {
+                    ok: pos_remap.get(ov, fallback_pos)
+                    for ok, ov in plane_old_to_new.items()
+                }
                 changed_dup = True
                 break
+
+    remapped_meta: List[Dict[str, Any]]
+    remapped_assemblies: List[Dict[str, Any]] = []
+    remapped_support_indices: Dict[int, int] = {}
+    if amodal_res.get("enabled"):
+        r_meta, remapped_assemblies, remapped_support_indices = remap_layer_metadata_and_assemblies(
+            amodal_meta_by_plane,
+            amodal_res.get("object_assemblies") or [],
+            plane_old_to_new,
+            support_layer_indices=amodal_res.get("support_layer_indices"),
+        )
+        remapped_meta = []
+        for idx_o, cur_m in enumerate(out_layer_metadata):
+            merged_m = dict(cur_m)
+            merged_m["layer_idx"] = idx_o
+            if idx_o < len(r_meta) and isinstance(r_meta[idx_o], dict):
+                for mk in ("amodal_completed", "support_mode", "parent_z_idx", "support_layer_idx", "assembly_ids", "part_role"):
+                    if mk in r_meta[idx_o]:
+                        merged_m[mk] = r_meta[idx_o][mk]
+                    elif mk in merged_m and mk in ("support_layer_idx", "parent_z_idx"):
+                        merged_m.pop(mk, None)
+            remapped_meta.append(merged_m)
+        if not remapped_support_indices:
+            remapped_support_indices = resolve_support_layer_indices(
+                remapped_meta, object_assemblies=remapped_assemblies
+            )
+    else:
+        remapped_meta = []
+        for idx_o, cur_m in enumerate(out_layer_metadata):
+            mc = dict(cur_m)
+            mc["layer_idx"] = idx_o
+            remapped_meta.append(mc)
+
+    amodal_protected_indices = [
+        idx_o
+        for idx_o, m_d in enumerate(remapped_meta)
+        if _meta_is_amodal_protected(m_d)
+    ]
+    out_true_aperture_bboxes: List[Dict[str, Any]] = []
+    for rec in (amodal_res.get("true_aperture_bboxes_px") or []):
+        if not isinstance(rec, dict):
+            continue
+        bpx = rec.get("bbox_px")
+        if not isinstance(bpx, (list, tuple)) or len(bpx) != 4:
+            continue
+        y0_a, x0_a, y1_a, x1_a = [int(v) for v in bpx]
+        old_rz = int(rec.get("reveals_z_idx", 0))
+        new_rz = int(plane_old_to_new.get(old_rz, old_to_new.get(old_rz, 0)))
+        if new_rz >= len(out_masks):
+            new_rz = 0
+        rec_out = dict(rec)
+        rec_out["bbox_px"] = [x0_a + pad_px, y0_a + pad_px, x1_a + pad_px, y1_a + pad_px]
+        rec_out["coord_order"] = "xyxy"
+        rec_out["reveals_z_idx"] = new_rz
+        out_true_aperture_bboxes.append(rec_out)
 
     bondings = _assign_bondings(out_masks, out_applique, ppm_eff, is_framed, is_centered_hero=out_centered)
     pen_layers: List[Dict[str, Any]] = []
@@ -4510,6 +4817,69 @@ def realize_semantic_layers(
                             "optional_accent": True,
                             "label": f"applique_{li}_placement_guide",
                         })
+
+        # Also emit 0.40 mm Joy Pen occluded registration cues (inset >= 0.80 mm inside child landing footprint)
+        # onto amodal_base / occluded_subpart parents so hidden registration ticks stay covered once adhered.
+        if remapped_support_indices:
+            existing_reg_pairs = {
+                (int(pl.get("host_layer_idx", -1)), int(pl.get("applique_layer_idx", -1)))
+                for pl in pen_layers
+                if isinstance(pl, dict) and pl.get("is_placement_guide")
+            }
+            r_reg_safe = max(2, int(math.ceil(1.0 * ppm_eff)))
+            k_reg_safe = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_reg_safe + 1, 2 * r_reg_safe + 1))
+            r_reg_in = max(2, int(math.ceil(0.85 * ppm_eff)))
+            k_reg_in = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_reg_in + 1, 2 * r_reg_in + 1))
+            for child_i, parent_i in sorted(remapped_support_indices.items()):
+                if not (0 <= parent_i < child_i < len(out_masks)):
+                    continue
+                if (parent_i, child_i) in existing_reg_pairs:
+                    continue
+                p_meta = remapped_meta[parent_i] if parent_i < len(remapped_meta) else {}
+                if not _meta_is_amodal_protected(p_meta):
+                    continue
+                landing_m = (out_masks[child_i] > 0) & (out_masks[parent_i] > 0) & (~t_ap_full)
+                if not landing_m.any():
+                    continue
+                safe_p_host = cv2.erode(out_masks[parent_i].astype(np.uint8), k_reg_safe) > 0
+                inset_child = cv2.erode(landing_m.astype(np.uint8), k_reg_in) > 0
+                clipped_reg = inset_child & safe_p_host
+                if not clipped_reg.any():
+                    continue
+                reg_guides = extract_placement_guide_polylines(clipped_reg, ppm_eff, parent_i)
+                if not reg_guides:
+                    continue
+                mh, mw = out_masks[parent_i].shape[:2]
+                for rg in reg_guides:
+                    valid_reg_polys: List[List[Tuple[float, float]]] = []
+                    for poly in rg.get("polylines_px") or []:
+                        if len(poly) < 2:
+                            continue
+                        if not all(
+                            0 <= int(round(px)) < mw
+                            and 0 <= int(round(py)) < mh
+                            and bool(safe_p_host[int(round(py)), int(round(px))])
+                            and bool(inset_child[int(round(py)), int(round(px))])
+                            for px, py in poly
+                        ):
+                            continue
+                        pts_i32 = np.round(np.array(poly, dtype=np.float32)).astype(np.int32).reshape(-1, 1, 2)
+                        chk_rg = np.zeros((mh, mw), dtype=np.uint8)
+                        cv2.polylines(chk_rg, [pts_i32], False, 1, 1, cv2.LINE_8)
+                        if not ((chk_rg > 0) & ((~safe_p_host) | (~inset_child))).any():
+                            valid_reg_polys.append([(float(px), float(py)) for px, py in poly])
+                    if valid_reg_polys:
+                        pen_layers.append({
+                            "host_layer_idx": int(parent_i),
+                            "child_layer_idx": int(child_i),
+                            "is_amodal_registration_cue": True,
+                            "color": snap_to_joy_xtra_pen_hex(rg.get("color") or PLACEMENT_GUIDE_HEX)[1],
+                            "width_mm": 0.4,
+                            "stroke_width_pt": JOY_XTRA_FINE_PEN_WIDTH_PT,
+                            "polylines_px": valid_reg_polys,
+                            "optional_accent": True,
+                            "label": f"amodal_{parent_i}_to_{child_i}_registration_cue",
+                        })
     per_sheet_cc = [max(0, int(cv2.connectedComponents(mk.astype(np.uint8), connectivity=8)[0] - 1)) for mk in out_masks]
     adj_des = [float(np.linalg.norm(_hex_to_lab(out_colors[i - 1]) - _hex_to_lab(out_colors[i]))) for i in range(1, len(out_colors))]
 
@@ -4522,6 +4892,12 @@ def realize_semantic_layers(
         "pen_layers": pen_layers,
         "pen_draw_paths": pen_layers,
         "multipiece_layers": multipiece_layers,
+        "layer_metadata": remapped_meta,
+        "support_layer_indices": remapped_support_indices,
+        "amodal_protected_indices": amodal_protected_indices,
+        "true_aperture_bboxes_px": out_true_aperture_bboxes,
+        "true_aperture_mask": t_ap_full,
+        "object_assemblies": remapped_assemblies,
         "adaptation_metrics": {
             "layer_count": len(out_masks),
             "max_components_per_sheet": max(per_sheet_cc) if per_sheet_cc else 0,
@@ -4538,6 +4914,9 @@ def realize_semantic_layers(
             "min_adjacent_swatch_dE": round(min(adj_des) if adj_des else 0.0, 2),
             "plane_roles": [str(p.get("role", "")) for p in out_planes],
             "diecut_cumulative_aperture_stack": bool(diecut_cumulative_mode),
+            "object_native_enabled": bool(amodal_res.get("enabled")),
+            "amodal_protected_count": len(amodal_protected_indices),
+            "true_aperture_count": len(out_true_aperture_bboxes),
             "peeler_meta": dict(peeler_used.get("peeler_meta") or {}),
         },
         "target_w_mm": wf,

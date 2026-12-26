@@ -2137,9 +2137,53 @@ def render_blueprint_v2(
     out_png,
     ppm=5.0,
     multipiece_layers=None,
+    layer_metadata=None,
+    support_layer_indices=None,
 ):
     """Render printable Blueprint v2 with exact-ppm scaled strips/dots, mirrored orientation, and mount targets."""
     n = len(masks_b2f)
+    meta_list = list(layer_metadata or [])
+    child_to_parent: dict[int, int] = {}
+    for idx_m in range(n):
+        if idx_m < len(meta_list):
+            md = meta_list[idx_m]
+            sup_v = md.get("support_layer_idx") if isinstance(md, dict) else getattr(md, "support_layer_idx", None)
+            if sup_v is None:
+                sup_v = md.get("parent_z_idx") if isinstance(md, dict) else getattr(md, "parent_z_idx", None)
+            if sup_v is not None and not isinstance(sup_v, bool):
+                try:
+                    pi = int(sup_v)
+                    if 0 <= pi < idx_m:
+                        child_to_parent[idx_m] = pi
+                except (TypeError, ValueError):
+                    pass
+    if isinstance(support_layer_indices, dict):
+        for ch_k, p_v in support_layer_indices.items():
+            try:
+                ci, pi = int(ch_k), int(p_v)
+                if 0 <= pi < ci < n:
+                    child_to_parent[ci] = pi
+            except (TypeError, ValueError):
+                pass
+    elif isinstance(support_layer_indices, (list, tuple)):
+        for ci, p_v in enumerate(support_layer_indices):
+            if p_v is not None and not isinstance(p_v, bool):
+                try:
+                    pi = int(p_v)
+                    if 0 <= pi < ci < n:
+                        child_to_parent[ci] = pi
+                except (TypeError, ValueError):
+                    pass
+    parent_to_children: dict[int, list[int]] = {}
+    for ci, pi in sorted(child_to_parent.items()):
+        parent_to_children.setdefault(pi, []).append(ci)
+    amodal_parent_set: set[int] = set()
+    for idx_m in range(n):
+        md = meta_list[idx_m] if idx_m < len(meta_list) else {}
+        is_am = bool(md.get("amodal_completed") if isinstance(md, dict) else getattr(md, "amodal_completed", False))
+        sm = str((md.get("support_mode") if isinstance(md, dict) else getattr(md, "support_mode", "")) or "").strip().lower()
+        if is_am or sm in ("amodal_base", "occluded_subpart"):
+            amodal_parent_set.add(idx_m)
     mp_by_idx: dict[int, int] = {}
     for entry in (multipiece_layers or []):
         if isinstance(entry, dict) and entry.get("layer_idx") is not None:
@@ -2261,6 +2305,29 @@ def render_blueprint_v2(
             pad_items = [f"{cnt}x {lbl}" if cnt > 1 else lbl for lbl, cnt in pad_counts.items()]
             for ln in _wrap_strip_caption(measure_draw, pad_items, f_tile, max_text_w, prefix="Pads: "):
                 cap_lines.append((ln, (95, 70, 45)))
+        children_i = parent_to_children.get(i, [])
+        if children_i and (i in amodal_parent_set):
+            child_tags = ", ".join(f"L{ci:02d}" for ci in children_i)
+            sup_str = f"Supports {child_tags} [Amodal Base]"
+            for ln in _wrap_text_lines(measure_draw, sup_str, f_tile, max_text_w, indent="  "):
+                cap_lines.append((ln, (16, 95, 118)))
+        if i in child_to_parent:
+            p_i = child_to_parent[i]
+            md_i = meta_list[i] if i < len(meta_list) else {}
+            md_p = meta_list[p_i] if p_i < len(meta_list) else {}
+            sm_i = str((md_i.get("support_mode") if isinstance(md_i, dict) else getattr(md_i, "support_mode", "")) or "").strip().lower()
+            sm_p = str((md_p.get("support_mode") if isinstance(md_p, dict) else getattr(md_p, "support_mode", "")) or "").strip().lower()
+            role_raw = (
+                (md_i.get("part_role") if isinstance(md_i, dict) else getattr(md_i, "part_role", None))
+                or sw_i.get("swatch_name")
+                or f"part_{i}"
+            )
+            if sm_i == "enclosing_frame" or sm_p == "enclosing_frame":
+                align_str = f"Align onto L{p_i:02d}"
+            else:
+                align_str = f"Align onto L{p_i:02d} ({role_raw})"
+            for ln in _wrap_text_lines(measure_draw, align_str, f_tile, max_text_w, indent="  "):
+                cap_lines.append((ln, (125, 65, 20)))
         tile_captions.append(cap_lines)
 
     row_y0s: list[int] = []
@@ -2401,6 +2468,79 @@ def render_blueprint_v2(
             td.ellipse([bx - rd_dot - 0.8, by - rd_dot - 0.8, bx + rd_dot + 0.8, by + rd_dot + 0.8], fill=(20, 20, 25))
             td.ellipse([bx - rd_dot - 0.3, by - rd_dot - 0.3, bx + rd_dot + 0.3, by + rd_dot + 0.3], fill=(255, 255, 255))
             td.ellipse([bx - rd_dot + 0.4, by - rd_dot + 0.4, bx + rd_dot - 0.4, by + rd_dot - 0.4], fill=(235, 0, 195))
+
+        if i in amodal_parent_set and parent_to_children.get(i):
+            m_parent_back = m_back > 0
+            min_cc_px = max(4, int(round(4.0 * ppm_eff * ppm_eff)))
+            for ch_idx in parent_to_children[i]:
+                m_child_land = np.fliplr((masks_b2f[ch_idx] > 0) & (masks_b2f[i] > 0))
+                if not m_child_land.any():
+                    m_child_land = np.fliplr(masks_b2f[ch_idx] > 0) & m_parent_back
+                if not m_child_land.any():
+                    continue
+                land_tile = cv2.resize(m_child_land.astype(np.uint8), (tw, th), interpolation=cv2.INTER_NEAREST)
+                cnts_t, _ = cv2.findContours(land_tile, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                for cnt_t in cnts_t:
+                    if len(cnt_t) < 3:
+                        continue
+                    pts_t = [(int(pt[0][0]), int(pt[0][1])) for pt in cnt_t]
+                    pts_t.append(pts_t[0])
+                    td.line(pts_t, fill=(20, 20, 25), width=3)
+                    td.line(pts_t, fill=(255, 205, 50), width=1)
+                n_cc_c, cc_lbl_c, cc_st_c, cc_cent_c = cv2.connectedComponentsWithStats(
+                    m_child_land.astype(np.uint8), connectivity=8
+                )
+                sig_cids = [
+                    cid for cid in range(1, n_cc_c)
+                    if int(cc_st_c[cid, cv2.CC_STAT_AREA]) >= min_cc_px
+                ]
+                if not sig_cids and n_cc_c > 1:
+                    sig_cids = [max(range(1, n_cc_c), key=lambda cid: int(cc_st_c[cid, cv2.CC_STAT_AREA]))]
+                lbl_ch = f"+L{ch_idx:02d}"
+                lb_box = td.textbbox((0, 0), lbl_ch, font=f_tile)
+                tw_lbl = max(1, int(lb_box[2] - lb_box[0]))
+                th_lbl = max(1, int(lb_box[3] - lb_box[1]))
+                for cid in sig_cids:
+                    cx_f, cy_f = float(cc_cent_c[cid][0]), float(cc_cent_c[cid][1])
+                    ix_f = max(0, min(W_full - 1, int(round(cx_f))))
+                    iy_f = max(0, min(H_full - 1, int(round(cy_f))))
+                    if int(cc_lbl_c[iy_f, ix_f]) != cid:
+                        bx0_f = int(cc_st_c[cid, cv2.CC_STAT_LEFT])
+                        by0_f = int(cc_st_c[cid, cv2.CC_STAT_TOP])
+                        bw_f = int(cc_st_c[cid, cv2.CC_STAT_WIDTH])
+                        bh_f = int(cc_st_c[cid, cv2.CC_STAT_HEIGHT])
+                        sub_cc = (cc_lbl_c[by0_f:by0_f + bh_f, bx0_f:bx0_f + bw_f] == cid).astype(np.uint8)
+                        dt_cc = cv2.distanceTransform(sub_cc, cv2.DIST_L2, 5)
+                        py_pk, px_pk = np.unravel_index(int(np.argmax(dt_cc)), dt_cc.shape)
+                        cx_f = float(bx0_f + px_pk)
+                        cy_f = float(by0_f + py_pk)
+                    cx_t = max(6, min(tw - 7, int(round((cx_f + 0.5) * sx_tile))))
+                    cy_t = max(6, min(th - 7, int(round((cy_f + 0.5) * sy_tile))))
+                    bx0_t = int(round(float(cc_st_c[cid, cv2.CC_STAT_LEFT]) * sx_tile))
+                    by0_t = int(round(float(cc_st_c[cid, cv2.CC_STAT_TOP]) * sy_tile))
+                    bx1_t = int(round(float(cc_st_c[cid, cv2.CC_STAT_LEFT] + cc_st_c[cid, cv2.CC_STAT_WIDTH]) * sx_tile))
+                    by1_t = int(round(float(cc_st_c[cid, cv2.CC_STAT_TOP] + cc_st_c[cid, cv2.CC_STAT_HEIGHT]) * sy_tile))
+                    bw_t = bx1_t - bx0_t
+                    bh_t = by1_t - by0_t
+                    td.ellipse([cx_t - 5, cy_t - 5, cx_t + 5, cy_t + 5], outline=(20, 20, 25), width=3)
+                    td.ellipse([cx_t - 5, cy_t - 5, cx_t + 5, cy_t + 5], outline=(255, 205, 50), width=1)
+                    td.line([(cx_t - 7, cy_t), (cx_t + 7, cy_t)], fill=(255, 205, 50), width=1)
+                    td.line([(cx_t, cy_t - 7), (cx_t, cy_t + 7)], fill=(255, 205, 50), width=1)
+                    if bw_t >= tw_lbl + 18 and bh_t >= th_lbl + 18:
+                        if cy_t + 7 + th_lbl <= by1_t - 4:
+                            tx = max(2, min(tw - tw_lbl - 2, cx_t - tw_lbl // 2))
+                            ty = cy_t + 7
+                        else:
+                            tx = max(2, min(tw - tw_lbl - 2, cx_t + 7))
+                            ty = max(2, min(th - th_lbl - 2, cy_t - th_lbl // 2))
+                    else:
+                        tx = max(2, min(tw - tw_lbl - 2, cx_t - tw_lbl // 2))
+                        ty_below = by1_t + 3
+                        ty_above = by0_t - th_lbl - 3
+                        ty = ty_below if (ty_below + th_lbl <= th - 2 or ty_above < 2) else ty_above
+                        ty = max(2, min(th - th_lbl - 2, ty))
+                    td.text((tx + 1, ty + 1), lbl_ch, fill=(20, 20, 25), font=f_tile)
+                    td.text((tx, ty), lbl_ch, fill=(255, 220, 80), font=f_tile)
 
         if i in mp_by_idx:
             pill_txt = f"FLAT GLUE • {mp_by_idx[i]} PIECES (NO FOAM TAPE)"

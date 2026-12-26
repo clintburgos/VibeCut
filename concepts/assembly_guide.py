@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -92,6 +92,9 @@ def plan_foam(
     layer_thicknesses_mm: Optional[List[float]] = None,
     layer_metadata: Optional[List[Any]] = None,
     layer_meta: Optional[List[Any]] = None,
+    support_layer_indices: Optional[Dict[int, int]] = None,
+    amodal_protected_indices: Optional[Sequence[int]] = None,
+    true_aperture_bboxes_px: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[str], List[Dict[str, Any]], List[str], List[str]]:
     """Compute zero-bleed foam-tape placements, accurate pack/72-swatch names, and Cricut layer names."""
     eff_layer_meta = layer_metadata if layer_metadata is not None else layer_meta
@@ -251,6 +254,10 @@ def plan_foam(
             pl["z_mm"] = z_mm_list[i_p]
             if pl.get("stack_height_mm") is not None:
                 pl["stack_height_mm"] = round(max(float(pl["stack_height_mm"]), float(z_mm_list[i_p])), 2)
+        if support_layer_indices and i_p in support_layer_indices:
+            p_host = int(support_layer_indices[i_p])
+            if 0 <= p_host < i_p and pl.get("mount_host_layer") is None:
+                pl["mount_host_layer"] = p_host
         if i_p < len(swatches):
             if pl.get("sub_stack_bonding") is not None:
                 swatches[i_p]["sub_stack_bonding"] = pl["sub_stack_bonding"]
@@ -373,6 +380,11 @@ def render_previews(
     pin_centers_mm: Optional[List[Tuple[float, float]]] = None,
     multipiece_layers: Optional[List[Dict[str, Any]]] = None,
     palette_finishes: Optional[Dict[str, str]] = None,
+    layer_metadata: Optional[List[Any]] = None,
+    layer_meta: Optional[List[Any]] = None,
+    support_layer_indices: Optional[Dict[int, int]] = None,
+    amodal_protected_indices: Optional[Sequence[int]] = None,
+    true_aperture_bboxes_px: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Render 2.5D preview PNG, printable foam-tape blueprint PNG, 3D explorer HTML, and BOM metrics."""
     swatches_eff = _annotate_swatches_with_finishes(swatches, palette_finishes=palette_finishes)
@@ -433,6 +445,7 @@ def render_previews(
     cv2.imwrite(str(prev_png), cv2.cvtColor(r25_img, cv2.COLOR_RGB2BGR))
 
     bp_png = out_dir / "assembly_blueprint.png"
+    eff_bp_meta = layer_metadata if layer_metadata is not None else layer_meta
     render_blueprint_v2(
         project_id,
         masks,
@@ -444,6 +457,8 @@ def render_previews(
         str(bp_png),
         ppm=ppm,
         multipiece_layers=multipiece_layers,
+        layer_metadata=eff_bp_meta,
+        support_layer_indices=support_layer_indices,
     )
 
     html_path = out_dir / "3d_explorer.html"

@@ -40,6 +40,7 @@ from .hybrid_plane_csg import (
     typography_plaque,
 )
 from .layered_text_welder_v2 import extract_placement_guide_polylines
+from .object_native_amodal import remap_layer_metadata_and_assemblies, resolve_support_layer_indices
 from .r19_core import hershey_text_to_polylines
 from .semantic_adaptation_director import _extract_json_object, _validate_api_key
 from .semantic_plane_realizer import _hex_to_lab, realize_semantic_layers
@@ -506,6 +507,7 @@ def synthesize_hybrid_interior_planes(
         allow_multipiece_applique=eff_allow_mp,
         enable_pen_accents=eff_pen,
         peeler_result=peeler_result,
+        style_profile=str(plan.get("style_profile") or getattr(spec, "style_profile", "classic") or "classic"),
     )
     raw_masks = list(sem.get("masks") or [])
     raw_colors = list(sem.get("colors") or [])
@@ -532,8 +534,9 @@ def synthesize_hybrid_interior_planes(
     hero_boxes_hyb: List[Tuple[int, int, int, int]] = []
     hero_target_hexes: set[str] = set()
     hero_zone_full = np.zeros_like(raw_masks[0], dtype=bool) if raw_masks else np.zeros((1, 1), dtype=bool)
-    hero_protected_idxs: set[int] = set()
-    primary_hero_idxs: set[int] = set()
+    amodal_raw_prot = {int(i) for i in (sem.get("amodal_protected_indices") or ()) if 0 < int(i) < len(raw_masks)}
+    hero_protected_idxs: set[int] = set(amodal_raw_prot)
+    primary_hero_idxs: set[int] = set(amodal_raw_prot)
     if raw_masks:
         fh_m, fw_m = raw_masks[0].shape[:2]
         hero_boxes_hyb, hero_target_hexes = _extract_hybrid_hero_boxes_full(plan, sem, fh_m, fw_m, raw_pad_px)
@@ -691,7 +694,20 @@ def synthesize_hybrid_interior_planes(
         if old_idx_m < len(sem_sub_hyb) and sem_sub_hyb[old_idx_m] and not row_meta.get("sub_stack_bonding"):
             row_meta["sub_stack_bonding"] = str(sem_sub_hyb[old_idx_m])
         if isinstance(matched_zp, dict):
-            for mk in ("ramp_group", "texture_op", "depth_zone_id", "sub_stack_bonding", "layer_thickness_mm", "paper_finish"):
+            for mk in (
+                "ramp_group",
+                "texture_op",
+                "depth_zone_id",
+                "sub_stack_bonding",
+                "layer_thickness_mm",
+                "paper_finish",
+                "amodal_completed",
+                "support_mode",
+                "parent_z_idx",
+                "support_layer_idx",
+                "assembly_ids",
+                "part_role",
+            ):
                 if mk not in row_meta and matched_zp.get(mk) is not None:
                     row_meta[mk] = matched_zp[mk]
         if col_m in spec_finishes_hyb:
@@ -821,26 +837,37 @@ def synthesize_hybrid_interior_planes(
         r_keep_px = max(2, int(round(1.45 * float(ppm))))
         k_keep_el = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_keep_px + 1, 2 * r_keep_px + 1))
         rab_px = max(4, int(round(5.4 * float(ppm))))
+        rab_am_px = max(2, int(round(4.6 * float(ppm))))
         occ_geom_above: Optional[Any] = None
         occ_raw_above = np.zeros_like(raw_masks[0], dtype=bool)
+        occ_geom_above_all: Optional[Any] = None
+        occ_raw_above_all = np.zeros_like(raw_masks[0], dtype=bool)
         for ni_b in range(len(planes) - 1, 0, -1):
             g_cur = planes[ni_b].get("geom_mm")
             oi_b = new_to_old_pre.get(ni_b)
+            meta_b = out_layer_metadata[ni_b] if (ni_b < len(out_layer_metadata) and isinstance(out_layer_metadata[ni_b], dict)) else {}
+            is_amodal_plateau_b = (
+                bool(meta_b.get("amodal_completed"))
+                or str(meta_b.get("support_mode") or "") in ("amodal_base", "occluded_subpart")
+            )
+            eff_occ_geom = occ_geom_above_all if is_amodal_plateau_b else occ_geom_above
+            eff_occ_raw = occ_raw_above_all if is_amodal_plateau_b else occ_raw_above
             if (
                 ni_b not in mp_new_set_pre
-                and occ_geom_above is not None
-                and not getattr(occ_geom_above, "is_empty", True)
+                and eff_occ_geom is not None
+                and not getattr(eff_occ_geom, "is_empty", True)
                 and isinstance(g_cur, Polygon)
                 and not g_cur.is_empty
                 and oi_b is not None
                 and 0 <= oi_b < len(raw_masks)
             ):
-                tex_b = str((out_layer_metadata[ni_b] if ni_b < len(out_layer_metadata) else {}).get("texture_op") or "")
+                tex_b = str(meta_b.get("texture_op") or "")
                 if tex_b not in ("wave_lattice", "aurora_comb", "arch_mullions", "arch_pickets"):
-                    own_vis = (raw_masks[oi_b] > 0) & (~occ_raw_above)
+                    own_vis = (raw_masks[oi_b] > 0) & (~eff_occ_raw)
                     keep_m = (cv2.dilate(own_vis.astype(np.uint8), k_keep_el) > 0) if own_vis.any() else np.zeros_like(own_vis)
-                    keep_m[:rab_px, :] = keep_m[-rab_px:, :] = True
-                    keep_m[:, :rab_px] = keep_m[:, -rab_px:] = True
+                    eff_rab_px = rab_am_px if is_amodal_plateau_b else rab_px
+                    keep_m[:eff_rab_px, :] = keep_m[-eff_rab_px:, :] = True
+                    keep_m[:, :eff_rab_px] = keep_m[:, -eff_rab_px:] = True
                     back_only_m = (planes[ni_b]["mask"] > 0) & (~keep_m)
                     if back_only_m.any():
                         bh_m, bw_m = keep_m.shape[:2]
@@ -869,60 +896,98 @@ def synthesize_hybrid_interior_planes(
                         if kp_polys:
                             try:
                                 keep_union = unary_union(kp_polys).simplify(0.06, preserve_topology=True)
-                                rec_occ = occ_geom_above.buffer(-0.25, quad_segs=3)
-                                allowed_env = keep_union if rec_occ.is_empty else unary_union([keep_union, rec_occ])
-                                cand_g = g_cur.intersection(allowed_env).simplify(0.035, preserve_topology=True)
-                                if not cand_g.is_valid:
-                                    cand_g = cand_g.buffer(0)
-                                fin_b = str((out_layer_metadata[ni_b] if ni_b < len(out_layer_metadata) else {}).get("paper_finish") or "matte").lower()
-                                r_open_b = 0.70 if fin_b == "glitter" else 0.53
-                                er_g = cand_g.buffer(-r_open_b, quad_segs=3)
-                                er_parts = (
-                                    [er_g]
-                                    if isinstance(er_g, Polygon) and not er_g.is_empty
-                                    else [gp for gp in getattr(er_g, "geoms", ()) if isinstance(gp, Polygon) and float(gp.area) >= 1.0]
-                                )
-                                if er_parts:
-                                    c0_b = max(er_parts, key=lambda gp: float(gp.area))
-                                    # Anti-extensive opening trims narrow hidden pine/antler backing tips while preserving visible keep_union
-                                    opened_b = c0_b.buffer(r_open_b, quad_segs=3)
-                                    cand_clean = unary_union([opened_b, cand_g.intersection(keep_union)]).simplify(0.03, preserve_topology=True)
+                                if is_amodal_plateau_b:
+                                    # Recess occ_geom_above_all by -0.35 mm so amodal_base (L02) stays cleanly tucked
+                                    # behind upper foreground borders (L03 hill horizon, L04 coat/hat) with zero peeking sliver,
+                                    # while keep_union preserves all visible L02 pixels.
+                                    rec_occ_am = eff_occ_geom.buffer(-0.35, quad_segs=3)
+                                    allowed_env_am = keep_union if rec_occ_am.is_empty else unary_union([keep_union, rec_occ_am])
+                                    cand_clean = g_cur.intersection(allowed_env_am).simplify(0.035, preserve_topology=True)
                                     if not cand_clean.is_valid:
                                         cand_clean = cand_clean.buffer(0)
+                                    if not isinstance(cand_clean, Polygon) and hasattr(cand_clean, "geoms"):
+                                        cand_parts_am = [gp for gp in cand_clean.geoms if isinstance(gp, Polygon) and not gp.is_empty]
+                                        if cand_parts_am:
+                                            cand_clean = max(cand_parts_am, key=lambda gp: float(gp.area))
                                     if isinstance(cand_clean, Polygon) and not cand_clean.is_empty and float(g_cur.area - cand_clean.area) >= 0.15:
-                                        er_chk = cand_clean.buffer(-(0.69 if fin_b == "glitter" else 0.53), quad_segs=3)
-                                        chk_parts = (
-                                            [er_chk]
-                                            if isinstance(er_chk, Polygon) and not er_chk.is_empty
-                                            else [gp for gp in getattr(er_chk, "geoms", ()) if isinstance(gp, Polygon) and float(gp.area) >= 1.0]
+                                        cand_pl = build_plane_artifact(
+                                            planes[ni_b]["name"],
+                                            cand_clean,
+                                            planes[ni_b]["color"],
+                                            target_w_mm,
+                                            target_h_mm,
+                                            ppm=ppm,
+                                            bonding=planes[ni_b].get("bonding", "FLAT_GLUE"),
                                         )
-                                        if len(chk_parts) == 1:
-                                            cand_pl = build_plane_artifact(
-                                                planes[ni_b]["name"],
-                                                cand_clean,
-                                                planes[ni_b]["color"],
-                                                target_w_mm,
-                                                target_h_mm,
-                                                ppm=ppm,
-                                                bonding=planes[ni_b].get("bonding", "FLAT_GLUE"),
+                                        vis_lost = int((own_vis & (planes[ni_b]["mask"] > 0) & (~(cand_pl["mask"] > 0))).sum())
+                                        if vis_lost <= max(12, int(round(0.008 * float(max(1, int(own_vis.sum())))))):
+                                            planes[ni_b] = cand_pl
+                                            g_cur = planes[ni_b]["geom_mm"]
+                                else:
+                                    rec_occ = eff_occ_geom.buffer(-0.25, quad_segs=3)
+                                    allowed_env = keep_union if rec_occ.is_empty else unary_union([keep_union, rec_occ])
+                                    cand_g = g_cur.intersection(allowed_env).simplify(0.035, preserve_topology=True)
+                                    if not cand_g.is_valid:
+                                        cand_g = cand_g.buffer(0)
+                                    fin_b = str(meta_b.get("paper_finish") or "matte").lower()
+                                    r_open_b = 0.70 if fin_b == "glitter" else 0.53
+                                    er_g = cand_g.buffer(-r_open_b, quad_segs=3)
+                                    er_parts = (
+                                        [er_g]
+                                        if isinstance(er_g, Polygon) and not er_g.is_empty
+                                        else [gp for gp in getattr(er_g, "geoms", ()) if isinstance(gp, Polygon) and float(gp.area) >= 1.0]
+                                    )
+                                    if er_parts:
+                                        c0_b = max(er_parts, key=lambda gp: float(gp.area))
+                                        # Anti-extensive opening trims narrow hidden pine/antler backing tips while preserving visible keep_union
+                                        opened_b = c0_b.buffer(r_open_b, quad_segs=3)
+                                        cand_clean = unary_union([opened_b, cand_g.intersection(keep_union)]).simplify(0.03, preserve_topology=True)
+                                        if not cand_clean.is_valid:
+                                            cand_clean = cand_clean.buffer(0)
+                                        if isinstance(cand_clean, Polygon) and not cand_clean.is_empty and float(g_cur.area - cand_clean.area) >= 0.15:
+                                            er_chk = cand_clean.buffer(-(0.69 if fin_b == "glitter" else 0.53), quad_segs=3)
+                                            chk_parts = (
+                                                [er_chk]
+                                                if isinstance(er_chk, Polygon) and not er_chk.is_empty
+                                                else [gp for gp in getattr(er_chk, "geoms", ()) if isinstance(gp, Polygon) and float(gp.area) >= 1.0]
                                             )
-                                            vis_lost = int((own_vis & (planes[ni_b]["mask"] > 0) & (~(cand_pl["mask"] > 0))).sum())
-                                            if vis_lost <= max(12, int(round(0.008 * float(max(1, int(own_vis.sum())))))):
-                                                planes[ni_b] = cand_pl
-                                                g_cur = planes[ni_b]["geom_mm"]
+                                            if len(chk_parts) == 1:
+                                                cand_pl = build_plane_artifact(
+                                                    planes[ni_b]["name"],
+                                                    cand_clean,
+                                                    planes[ni_b]["color"],
+                                                    target_w_mm,
+                                                    target_h_mm,
+                                                    ppm=ppm,
+                                                    bonding=planes[ni_b].get("bonding", "FLAT_GLUE"),
+                                                )
+                                                vis_lost = int((own_vis & (planes[ni_b]["mask"] > 0) & (~(cand_pl["mask"] > 0))).sum())
+                                                if vis_lost <= max(12, int(round(0.008 * float(max(1, int(own_vis.sum())))))):
+                                                    planes[ni_b] = cand_pl
+                                                    g_cur = planes[ni_b]["geom_mm"]
                             except Exception:
                                 pass
-            if ni_b not in mp_new_set_pre:
-                if oi_b is not None and 0 <= oi_b < len(raw_masks):
+            if oi_b is not None and 0 <= oi_b < len(raw_masks):
+                occ_raw_above_all |= (raw_masks[oi_b] > 0)
+                if ni_b not in mp_new_set_pre:
                     occ_raw_above |= (raw_masks[oi_b] > 0)
-                if g_cur is not None and not getattr(g_cur, "is_empty", True):
-                    try:
-                        g_s = g_cur.simplify(0.05, preserve_topology=True)
+            if g_cur is not None and not getattr(g_cur, "is_empty", True):
+                try:
+                    g_s = g_cur.simplify(0.05, preserve_topology=True)
+                    occ_geom_above_all = g_s if occ_geom_above_all is None else unary_union([occ_geom_above_all, g_s])
+                    if ni_b not in mp_new_set_pre:
                         occ_geom_above = g_s if occ_geom_above is None else unary_union([occ_geom_above, g_s])
-                    except Exception:
-                        pass
+                except Exception:
+                    pass
+
+    def _meta_is_amodal_hyb(idx_m: int) -> bool:
+        if not (0 <= idx_m < len(out_layer_metadata)) or not isinstance(out_layer_metadata[idx_m], dict):
+            return False
+        md = out_layer_metadata[idx_m]
+        return bool(md.get("amodal_completed")) or str(md.get("support_mode") or "") in ("amodal_base", "occluded_subpart")
 
     # Deduplicate any consecutive identical masks produced by 16-ppm conditioning so duplicate_layers == 0 always holds
+    # (exempting active amodal_completed / amodal_base / occluded_subpart assembly layers).
     dedup_changed = True
     while dedup_changed and len(planes) > 2:
         dedup_changed = False
@@ -930,6 +995,8 @@ def synthesize_hybrid_interior_planes(
             m_prev = planes[di - 1]["mask"] > 0
             m_cur = planes[di]["mask"] > 0
             if m_prev.shape == m_cur.shape and not np.any(m_prev ^ m_cur):
+                if _meta_is_amodal_hyb(di) or _meta_is_amodal_hyb(di - 1):
+                    continue
                 drop_pos = (di - 1) if (di - 1) > 0 else di
                 planes.pop(drop_pos)
                 if 0 <= drop_pos < len(out_layer_metadata):
@@ -955,16 +1022,24 @@ def synthesize_hybrid_interior_planes(
         hi = p.get("host_layer_idx")
         if hi is None or int(hi) not in old_to_new_hyb:
             continue
-        # Drop orphaned applique placement guides whenever their target applique sheet was dropped or non-FLAT_GLUE!
+        # Drop orphaned applique placement guides whenever their target applique sheet was dropped or non-FLAT_GLUE;
+        # remap amodal occluded registration cues whenever both parent and child survive!
+        is_am_cue = bool(p.get("is_amodal_registration_cue"))
         app_src = p.get("applique_layer_idx")
         is_pg = bool(p.get("is_placement_guide"))
-        if app_src is None:
+        if (not is_am_cue) and app_src is None:
             m_lbl = re.match(r"^applique_(\d+)_placement_guide$", str(p.get("label") or ""))
             if m_lbl:
                 app_src = int(m_lbl.group(1))
                 is_pg = True
         pc = dict(p)
-        if is_pg:
+        if is_am_cue:
+            ch_old = p.get("child_layer_idx")
+            if ch_old is not None:
+                if int(ch_old) not in old_to_new_hyb:
+                    continue
+                pc["child_layer_idx"] = old_to_new_hyb[int(ch_old)]
+        elif is_pg:
             if app_src is None or int(app_src) not in old_to_new_hyb:
                 continue
             new_app_idx = old_to_new_hyb[int(app_src)]
@@ -982,6 +1057,39 @@ def synthesize_hybrid_interior_planes(
             mc["layer_idx"] = old_to_new_hyb[int(m_ent["layer_idx"])]
             remapped_mp_layers.append(mc)
     raw_mp_layers = remapped_mp_layers
+
+    raw_meta_seq = [raw_meta_by_old.get(i, {}) for i in range(len(raw_masks))]
+    hyb_assemblies_raw = list(sem.get("object_assemblies") or plan.get("object_assemblies") or [])
+    hyb_sup_raw = dict(sem.get("support_layer_indices") or {})
+    r_meta_hyb, remapped_assemblies_hyb, remapped_sup_hyb = remap_layer_metadata_and_assemblies(
+        raw_meta_seq,
+        hyb_assemblies_raw,
+        old_to_new_hyb,
+        support_layer_indices=hyb_sup_raw,
+    )
+    for ni_m in range(len(out_layer_metadata)):
+        if isinstance(out_layer_metadata[ni_m], dict) and ni_m < len(r_meta_hyb) and isinstance(r_meta_hyb[ni_m], dict):
+            for mk in ("amodal_completed", "support_mode", "parent_z_idx", "support_layer_idx", "assembly_ids", "part_role"):
+                if mk in r_meta_hyb[ni_m]:
+                    out_layer_metadata[ni_m][mk] = r_meta_hyb[ni_m][mk]
+                elif mk in ("support_layer_idx", "parent_z_idx"):
+                    out_layer_metadata[ni_m].pop(mk, None)
+    if not remapped_sup_hyb and eff_style_hyb == "object_native":
+        remapped_sup_hyb = resolve_support_layer_indices(
+            out_layer_metadata, object_assemblies=remapped_assemblies_hyb
+        )
+    remapped_true_ap_hyb: List[Dict[str, Any]] = []
+    for ap_rec in (sem.get("true_aperture_bboxes_px") or ()):
+        if not isinstance(ap_rec, dict):
+            continue
+        ap_c = dict(ap_rec)
+        old_rz = int(ap_c.get("reveals_z_idx", 0))
+        if old_rz in old_to_new_hyb:
+            ap_c["reveals_z_idx"] = int(old_to_new_hyb[old_rz])
+        else:
+            low_cands = [old_to_new_hyb[ok] for ok in old_to_new_hyb if ok <= old_rz]
+            ap_c["reveals_z_idx"] = max(low_cands) if low_cands else 0
+        remapped_true_ap_hyb.append(ap_c)
 
     # Analytical rabbet-cradled vector typography plaque for shadowbox_framed / photo_shadowbox
     # Placed last among interior planes so its hidden 5 mm rabbet supports upper frame bezels with 0 overhang
@@ -1209,6 +1317,10 @@ def synthesize_hybrid_interior_planes(
             for i in range(len(planes))
         ]
 
+    hyb_amodal_prot = [
+        idx_m for idx_m, md in enumerate(out_meta_trimmed)
+        if isinstance(md, dict) and (bool(md.get("amodal_completed")) or str(md.get("support_mode") or "") in ("amodal_base", "occluded_subpart"))
+    ]
     return {
         "planes": planes,
         "masks": out_masks,
@@ -1224,6 +1336,11 @@ def synthesize_hybrid_interior_planes(
         "vector_rings_mm": out_rings_mm,
         "style_profile": eff_style_hyb,
         "layer_metadata": out_meta_trimmed,
+        "support_layer_indices": remapped_sup_hyb,
+        "amodal_protected_indices": hyb_amodal_prot,
+        "true_aperture_bboxes_px": remapped_true_ap_hyb,
+        "true_aperture_mask": sem.get("true_aperture_mask"),
+        "object_assemblies": remapped_assemblies_hyb,
         "sub_stack_bondings": out_sub_stack_bondings,
         "text_boxes": list(sem.get("text_boxes") or []),
         "peeler_result": sem.get("peeler_result"),

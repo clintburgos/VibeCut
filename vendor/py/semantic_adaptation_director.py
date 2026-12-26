@@ -25,8 +25,11 @@ from contracts import (
     VALID_PAPER_FINISHES,
     VALID_STYLE_PROFILES,
     VALID_SUB_STACK_BONDINGS,
+    VALID_SUPPORT_MODES,
+    VALID_TRUE_APERTURE_KINDS,
     UpstreamProviderError,
     format_region_annotations_prompt,
+    normalize_object_assemblies,
 )
 from .cardstock_r13_core import rgb_to_true_lab
 from .cardstock_swatches_v2 import CARDSTOCK_72
@@ -316,11 +319,185 @@ def _classify_plane_depth_tier(plane: Dict[str, Any], *, is_diecut: bool) -> Opt
     return None
 
 
+def _extract_assembly_dag_edges(object_assemblies: Sequence[Dict[str, Any]]) -> List[Tuple[int, int]]:
+    """Extract ordered (parent_orig_z, child_orig_z) DAG edges from normalized object_assemblies."""
+    edges: List[Tuple[int, int]] = []
+    seen: set[Tuple[int, int]] = set()
+    for asm in object_assemblies or ():
+        if not isinstance(asm, dict):
+            continue
+        base_z = asm.get("base_z_idx")
+        for pt in asm.get("parts") or ():
+            if not isinstance(pt, dict) or pt.get("z_idx") is None:
+                continue
+            cz = int(pt["z_idx"])
+            pz = pt.get("parent_z_idx")
+            if pz is not None and int(pz) != cz:
+                edge = (int(pz), cz)
+                if edge not in seen:
+                    seen.add(edge)
+                    edges.append(edge)
+            if base_z is not None and int(base_z) != cz:
+                edge_b = (int(base_z), cz)
+                if edge_b not in seen:
+                    seen.add(edge_b)
+                    edges.append(edge_b)
+    return edges
+
+
+def _enforce_assembly_dag_order(
+    enforced: List[Dict[str, Any]],
+    object_assemblies: Sequence[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], bool, List[str]]:
+    """Enforce topological base_z_idx -> parent_z_idx -> child ordering on enforced[1:] while preserving z=0."""
+    if len(enforced) < 3 or not object_assemblies:
+        return enforced, False, []
+    edges = _extract_assembly_dag_edges(object_assemblies)
+    if not edges:
+        return enforced, False, []
+    orig_to_pos: Dict[int, int] = {}
+    for pos, p in enumerate(enforced):
+        if "_orig_z" in p:
+            orig_to_pos.setdefault(int(p["_orig_z"]), pos)
+    active_edges: List[Tuple[int, int]] = [
+        (orig_to_pos[u], orig_to_pos[v])
+        for u, v in edges
+        if u in orig_to_pos and v in orig_to_pos and orig_to_pos[u] >= 1 and orig_to_pos[v] >= 1 and orig_to_pos[u] != orig_to_pos[v]
+    ]
+    if not active_edges or all(u_pos < v_pos for u_pos, v_pos in active_edges):
+        return enforced, False, []
+
+    n = len(enforced)
+    adj: Dict[int, List[int]] = {i: [] for i in range(1, n)}
+    indeg: Dict[int, int] = {i: 0 for i in range(1, n)}
+    seen_pos_edges: set[Tuple[int, int]] = set()
+    for u_pos, v_pos in active_edges:
+        if (u_pos, v_pos) not in seen_pos_edges:
+            seen_pos_edges.add((u_pos, v_pos))
+            adj[u_pos].append(v_pos)
+            indeg[v_pos] += 1
+
+    ready = sorted(i for i in range(1, n) if indeg[i] == 0)
+    order: List[int] = []
+    while ready:
+        cur = ready.pop(0)
+        order.append(cur)
+        for nxt in adj[cur]:
+            indeg[nxt] -= 1
+            if indeg[nxt] == 0:
+                ready.append(nxt)
+        ready.sort()
+
+    if len(order) < (n - 1):
+        # Cycle fallback: append any remaining indices in original relative order
+        seen_ord = set(order)
+        for i in range(1, n):
+            if i not in seen_ord:
+                order.append(i)
+
+    if order == list(range(1, n)):
+        return enforced, False, []
+    reordered = [enforced[0]] + [enforced[i] for i in order]
+    return reordered, True, [
+        "Object-native assembly DAG order enforced (base_z_idx -> parent_z_idx -> child back-to-front)."
+    ]
+
+
+def _remap_object_assemblies(
+    raw_assemblies: Sequence[Dict[str, Any]],
+    orig_to_new_z: Dict[int, int],
+    n_planes: int,
+) -> List[Dict[str, Any]]:
+    """Remap assembly z_idx / base_z_idx / parent_z_idx / reveals_z_idx across reordering or trimming."""
+    if not raw_assemblies or n_planes <= 0:
+        return []
+    remapped: List[Dict[str, Any]] = []
+    for asm in raw_assemblies:
+        if not isinstance(asm, dict):
+            continue
+        raw_parts = asm.get("parts") if isinstance(asm.get("parts"), list) else []
+        old_parent_by_z: Dict[int, int] = {}
+        for pt in raw_parts:
+            if isinstance(pt, dict) and pt.get("z_idx") is not None and pt.get("parent_z_idx") is not None:
+                old_parent_by_z[int(pt["z_idx"])] = int(pt["parent_z_idx"])
+
+        new_parts: List[Dict[str, Any]] = []
+        seen_nz: set[int] = set()
+        for pt in raw_parts:
+            if not isinstance(pt, dict) or pt.get("z_idx") is None:
+                continue
+            oz = int(pt["z_idx"])
+            if oz not in orig_to_new_z:
+                continue
+            nz = int(orig_to_new_z[oz])
+            if not (0 <= nz < n_planes) or nz in seen_nz:
+                continue
+            seen_nz.add(nz)
+            pt_out: Dict[str, Any] = {
+                "z_idx": nz,
+                "part_role": str(pt.get("part_role") or f"part_{nz}").strip(),
+                "support_mode": str(pt.get("support_mode") or "overlay_detail").strip().lower(),
+            }
+            cur_p = pt.get("parent_z_idx")
+            visited_p: set[int] = {oz}
+            resolved_p: Optional[int] = None
+            while cur_p is not None and int(cur_p) not in visited_p:
+                cp_i = int(cur_p)
+                visited_p.add(cp_i)
+                if cp_i in orig_to_new_z:
+                    cand_np = int(orig_to_new_z[cp_i])
+                    if 0 <= cand_np < nz:
+                        resolved_p = cand_np
+                        break
+                cur_p = old_parent_by_z.get(cp_i)
+            if resolved_p is not None:
+                pt_out["parent_z_idx"] = resolved_p
+            if isinstance(pt.get("bbox_1000"), list):
+                pt_out["bbox_1000"] = list(pt["bbox_1000"])
+            new_parts.append(pt_out)
+
+        if not new_parts:
+            continue
+        new_parts.sort(key=lambda p: int(p["z_idx"]))
+        ob = asm.get("base_z_idx")
+        if ob is not None and int(ob) in orig_to_new_z and int(orig_to_new_z[int(ob)]) in seen_nz:
+            new_base = int(orig_to_new_z[int(ob)])
+        else:
+            amodal_cands = [int(p["z_idx"]) for p in new_parts if p["support_mode"] == "amodal_base"]
+            new_base = min(amodal_cands) if amodal_cands else min(int(p["z_idx"]) for p in new_parts)
+
+        new_aps: List[Dict[str, Any]] = []
+        for ap in asm.get("true_apertures") or ():
+            if not isinstance(ap, dict):
+                continue
+            ap_out = dict(ap)
+            if ap_out.get("reveals_z_idx") is not None:
+                orz = int(ap_out["reveals_z_idx"])
+                if orz in orig_to_new_z:
+                    ap_out["reveals_z_idx"] = int(orig_to_new_z[orz])
+                else:
+                    ap_out["reveals_z_idx"] = max(0, min(n_planes - 1, orz))
+            new_aps.append(ap_out)
+
+        asm_out: Dict[str, Any] = {
+            "assembly_id": asm.get("assembly_id"),
+            "name": asm.get("name"),
+            "base_z_idx": new_base,
+            "parts": new_parts,
+            "true_apertures": new_aps,
+        }
+        if isinstance(asm.get("bbox_1000"), list):
+            asm_out["bbox_1000"] = list(asm["bbox_1000"])
+        remapped.append(asm_out)
+    return normalize_object_assemblies(remapped)
+
+
 def _enforce_back_to_front_depth_order(
     enforced: List[Dict[str, Any]],
     *,
     is_diecut: bool,
     style_profile: str = "classic",
+    protected_dag_edges: Optional[Sequence[Tuple[int, int]]] = None,
 ) -> Tuple[List[Dict[str, Any]], bool, List[str]]:
     """Reorder inverted midground/far planes behind foreground hero planes while preserving adjacent Delta-E."""
     if len(enforced) < 3:
@@ -355,6 +532,11 @@ def _enforce_back_to_front_depth_order(
 
     if not moved_notes:
         return enforced, False, []
+    if protected_dag_edges:
+        cand_pos = {int(p["_orig_z"]): idx for idx, p in enumerate(cand) if "_orig_z" in p}
+        for u_oz, v_oz in protected_dag_edges:
+            if u_oz in cand_pos and v_oz in cand_pos and cand_pos[u_oz] > cand_pos[v_oz]:
+                return enforced, False, []
     is_cr = str(style_profile or "classic").strip().lower() == "contour_relief"
     ramp_req_de = float(RAMP_INTRA_MIN_DE) + 1.1
     for k in range(1, len(cand)):
@@ -1817,10 +1999,24 @@ def _validate_and_enforce_plan(
         enforced, is_diecut=is_diecut, default_anchor=default_anchor
     )
 
+    raw_object_assemblies = normalize_object_assemblies(raw_plan.get("object_assemblies"))
+    asm_orig_zs: set[int] = set()
+    for _asm in raw_object_assemblies:
+        if _asm.get("base_z_idx") is not None:
+            asm_orig_zs.add(int(_asm["base_z_idx"]))
+        for _pt in _asm.get("parts") or ():
+            if _pt.get("z_idx") is not None:
+                asm_orig_zs.add(int(_pt["z_idx"]))
+    enforced_orig_zs = {int(p["_orig_z"]) for p in enforced if "_orig_z" in p}
+    asm_covers_planes = len(asm_orig_zs & enforced_orig_zs) >= 2
+    asm_dag_edges = _extract_assembly_dag_edges(raw_object_assemblies) if raw_object_assemblies else []
+
     # On framed night-sky cardinal cards, keep Emerald/Sage foliage BEFORE Espresso branch -> Crimson cardinal ->
     # Pure White snow/eye -> Honey Gold baubles/beak so base pine foliage never sits at z=6 causing depth inversion.
+    # Bypass hardcoded character rank overrides whenever object_assemblies covers those planes.
     is_cardinal_card = bool(
-        (not is_diecut)
+        (not asm_covers_planes)
+        and (not is_diecut)
         and allow_multipiece_applique
         and len(enforced) >= 5
         and any("cardinal" in str(p.get("role") or "").lower() or "cardinal" in str(p.get("description") or "").lower() for p in enforced)
@@ -1857,8 +2053,10 @@ def _validate_and_enforce_plan(
 
     # On framed Nutcracker + tree cards, keep Emerald tree at z=1 (FOAM_TAPE cohesive tree) -> Coral Peach face/hands ->
     # Crimson coat/poinsettias/baubles -> Warm Ivory beard/pants/gifts -> Espresso hat/belt/boots/trunk -> Honey Gold trim.
+    # Bypass hardcoded character rank inversions whenever object_assemblies covers those planes.
     is_nutcracker_card = bool(
-        (not is_diecut)
+        (not asm_covers_planes)
+        and (not is_diecut)
         and allow_multipiece_applique
         and len(enforced) >= 5
         and any("nutcracker" in str(p.get("role") or "").lower() or "nutcracker" in str(p.get("description") or "").lower() for p in enforced)
@@ -1905,7 +2103,8 @@ def _validate_and_enforce_plan(
     # On framed hanging-bauble / ornament cards, ensure strict back-to-front ordering:
     # Deep Pine backdrop -> Crimson baubles/ribbons -> Honey Gold medallions/snowflakes -> Warm Ivory medallions -> Sage Leaf top foliage.
     if (
-        (not is_diecut)
+        (not asm_covers_planes)
+        and (not is_diecut)
         and (not is_cardinal_card)
         and (not is_nutcracker_card)
         and allow_multipiece_applique
@@ -1947,6 +2146,12 @@ def _validate_and_enforce_plan(
                 enforced.append(fol_plane)
                 glow_z0_guards.append("moved_bauble_canopy_foliage_to_foreground")
 
+    # Enforce explicit object_assemblies topological DAG order (base_z_idx -> parent_z_idx -> child) when present.
+    dag_reordered = False
+    if asm_covers_planes and asm_dag_edges:
+        enforced, dag_reordered, dag_guards = _enforce_assembly_dag_order(enforced, raw_object_assemblies)
+        glow_z0_guards.extend(dag_guards)
+
     # Re-index and enforce anchor_mode / topology contract strictly.
     for z, p in enumerate(enforced):
         p["z_idx"] = z
@@ -1975,9 +2180,12 @@ def _validate_and_enforce_plan(
         depth_order_guards: List[str] = []
     else:
         enforced, depth_reordered, depth_order_guards = _enforce_back_to_front_depth_order(
-            enforced, is_diecut=is_diecut, style_profile=eff_style
+            enforced,
+            is_diecut=is_diecut,
+            style_profile=eff_style,
+            protected_dag_edges=asm_dag_edges or None,
         )
-    if depth_reordered:
+    if depth_reordered or dag_reordered:
         for z, p in enumerate(enforced):
             p["z_idx"] = z
             if z == 0:
@@ -1988,7 +2196,8 @@ def _validate_and_enforce_plan(
     for z, p in enumerate(enforced):
         if "_orig_z" in p:
             orig_to_new_z.setdefault(int(p.pop("_orig_z")), z)
-    planes_reordered = depth_reordered or any(orig_z != new_z for orig_z, new_z in orig_to_new_z.items())
+    planes_reordered = depth_reordered or dag_reordered or any(orig_z != new_z for orig_z, new_z in orig_to_new_z.items())
+    enforced_assemblies = _remap_object_assemblies(raw_object_assemblies, orig_to_new_z, len(enforced))
 
     # Normalize optional planned focal_heroes (with bbox_1000) before multi-hero & centered-hero topology checks.
     enforced_heroes: List[Dict[str, Any]] = []
@@ -2335,6 +2544,7 @@ def _validate_and_enforce_plan(
         "focal_subjects": focal or ["primary hero silhouette"],
         "focal_heroes": enforced_heroes,
         "z_planes": enforced,
+        "object_assemblies": enforced_assemblies,
         "palette_locked": bool(palette_locked),
         "composition_moves": moves or [
             "Simplify fine surface textures into bold cuttable matte planes.",
@@ -2548,6 +2758,7 @@ def _fallback_plan(
         "story_essence": (prompt or "Layered cardstock diorama").strip()[:220],
         "focal_subjects": subjects,
         "z_planes": chosen_planes,
+        "object_assemblies": [],
         "composition_moves": [
             _LATITUDE_BRIEFS[adaptation_latitude],
             "Stage bright highlights on deeper backed-through sheets revealed through continuous front cutouts.",
@@ -2907,6 +3118,20 @@ def _build_director_prompt(
         "trunk + circular dark tires distinct from Warm Ivory van body without bridging trunk to van!), and keep z=0 luminous stars/windows directly "
         "behind cloud/wall planes (z=0 base_full -> z=1 starry clouds) so small cloud stars cut cleanly to z=0. "
         "Every visible light/dark hero detail MUST correspond to an actual planned swatch plane in z_planes!\n"
+        "- OBJECT-NATIVE CONSTRUCTIVE ASSEMBLIES (`object_assemblies`, WHEN MULTI-PART CHARACTERS, OBJECTS, OR APERTURES EXIST): "
+        "When the scene contains multi-part characters, garments, vehicles, buildings, or see-through openings, ALSO emit "
+        "`object_assemblies` describing how parts stack physically as WHOLE CONSTRUCTIVE SILHOUETTES rather than hollowed-out "
+        "rings or puzzle shards: (a) give each multi-part object `assembly_id`, `name`, `bbox_1000` (`[ymin, xmin, ymax, xmax]`), "
+        "`base_z_idx`, `parts` (`[{z_idx, part_role, support_mode, parent_z_idx?}]`), and optional `true_apertures`; "
+        f"(b) set `support_mode` strictly from {list(VALID_SUPPORT_MODES)} — use `'amodal_base'` for the full constructive base "
+        "silhouette (e.g., full body/torso/limbs behind a coat), `'occluded_subpart'` for sub-parts completed smoothly behind "
+        "direct child overlays (e.g., head/face behind hair/hat, hands behind gloves, wall behind roof eaves/door), "
+        "`'overlay_detail'` for top-surface garments/accents supported by `parent_z_idx`, and `'enclosing_frame'` for arches/wreaths/"
+        "frames enclosing a genuine opening; (c) order `z_planes` strictly back-to-front along `base_z_idx -> parent_z_idx -> child` "
+        "(e.g., `body -> head_and_hands -> coat -> hair_and_gloves`); (d) declare genuine lower-Z see-through openings in "
+        f"`true_apertures` (`kind` in {list(VALID_TRUE_APERTURE_KINDS)}, `reveals_z_idx`, `bbox_1000`) for windows, archways, "
+        "open mouths/eyes backed by a lower plane, and gaps between separate objects/legs/sails that MUST stay open (NEVER fill "
+        "true apertures; ONLY complete occluded object support underneath upper parts of the same assembly!).\n"
         f"{notes_block}"
         "Return ONLY valid JSON with keys:\n"
         '{\n'
@@ -2917,6 +3142,12 @@ def _build_director_prompt(
         '  "z_planes": [\n'
         '    {"z_idx": 0, "role": "glowing_sky_backing", "swatch_name": "...", "swatch_hex": "#RRGGBB", '
         '"anchor_mode": "base_full|backed_window|frame_anchored|centered_foam_hero|multipiece_applique", "allow_multipiece": false}\n'
+        '  ],\n'
+        '  "object_assemblies": [\n'
+        '    {"assembly_id": "main_object", "name": "Coated Person", "bbox_1000": [150, 280, 860, 720], "base_z_idx": 2, '
+        '"parts": [{"z_idx": 2, "part_role": "body_silhouette", "support_mode": "amodal_base"}, '
+        '{"z_idx": 3, "part_role": "coat", "support_mode": "overlay_detail", "parent_z_idx": 2}], '
+        '"true_apertures": [{"kind": "inter_object_gap", "reveals_z_idx": 1, "bbox_1000": [640, 460, 840, 540]}]}\n'
         '  ],\n'
         '  "composition_moves": ["move 1", "move 2"],\n'
         f'{pen_schema_line}'

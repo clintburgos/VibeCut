@@ -1231,7 +1231,9 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                               multipiece_layer_indices=None, hero_bboxes_px=None,
                               support_layer_indices=None, text_layer_idx=None,
                               layer_names=None, glitter_layer_indices=None,
-                              palette_finishes=None, style_profile="classic"):
+                              palette_finishes=None, style_profile="classic",
+                              amodal_protected_indices=None, true_aperture_bboxes_px=None,
+                              layer_metadata=None, layer_meta=None):
     """Prune ghost layers and surgically thicken only sub-threshold bridge necks inside base_sheet."""
     eff_style = str(style_profile or "classic").strip().lower()
     if eff_style not in VALID_STYLE_PROFILES:
@@ -1239,6 +1241,13 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
     n_orig = len(masks_b2f)
     H, W = masks_b2f[0].shape
     base_sheet = masks_b2f[0]
+    meta_src = layer_metadata if layer_metadata is not None else layer_meta
+    amodal_orig_set = {int(i) for i in (amodal_protected_indices or ()) if 0 <= int(i) < n_orig}
+    if isinstance(meta_src, (list, tuple)):
+        for _mi, _md in enumerate(meta_src):
+            if 0 <= _mi < n_orig and isinstance(_md, dict):
+                if bool(_md.get("amodal_completed")) or str(_md.get("support_mode") or "") in ("amodal_base", "occluded_subpart"):
+                    amodal_orig_set.add(_mi)
     mp_orig_set = {int(i) for i in (multipiece_layer_indices or ()) if 0 <= int(i) < n_orig}
     text_orig_set = set()
     if text_layer_idx is not None and 0 <= int(text_layer_idx) < n_orig:
@@ -1256,6 +1265,33 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
         x2, y2 = min(W, int(bx2) + 2), min(H, int(by2) + 2)
         if x2 > x1 and y2 > y1:
             protect_zone[y1:y2, x1:x2] = True
+
+    parsed_t_ap_orig = []
+    for _ap_rec in (true_aperture_bboxes_px or ()):
+        if isinstance(_ap_rec, dict):
+            _bpx = _ap_rec.get("bbox_px") if _ap_rec.get("bbox_px") is not None else _ap_rec.get("bbox")
+            _rz = int(_ap_rec.get("reveals_z_idx", 0))
+            _xyxy = str(_ap_rec.get("coord_order") or "").strip().lower() == "xyxy"
+        elif isinstance(_ap_rec, (list, tuple)) and len(_ap_rec) == 4:
+            _bpx = _ap_rec
+            _rz = 0
+            _xyxy = False
+        else:
+            continue
+        if not isinstance(_bpx, (list, tuple)) or len(_bpx) != 4:
+            continue
+        try:
+            _vals = [int(round(float(v))) for v in _bpx]
+        except (TypeError, ValueError):
+            continue
+        if _xyxy:
+            _ax1, _ay1, _ax2, _ay2 = _vals
+        else:
+            _ay1, _ax1, _ay2, _ax2 = _vals
+        _ax1, _ay1 = max(0, _ax1 - 1), max(0, _ay1 - 1)
+        _ax2, _ay2 = min(W, _ax2 + 1), min(H, _ay2 + 1)
+        if _ax2 > _ax1 and _ay2 > _ay1:
+            parsed_t_ap_orig.append((_rz, _ax1, _ay1, _ax2, _ay2))
 
     hero_boxes_norm = []
     hero_zone = np.zeros((H, W), dtype=bool)
@@ -1293,6 +1329,9 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
         mk = masks_b2f[k].astype(np.uint8)
         area_mm2 = float(mk.sum()) / (ppm * ppm)
         max_w_mm = 2.0 * float(cv2.distanceTransform(mk, cv2.DIST_L2, 5).max()) / ppm if mk.any() else 0.0
+        if k in amodal_orig_set and area_mm2 > 0.0:
+            kept_indices.append(k)
+            continue
         if k in text_orig_set:
             eff_min_area = 1.40
             eff_min_w = 1.20
@@ -1308,6 +1347,26 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
             kept_indices.append(k)
 
     old_to_new = {old_i: new_i for new_i, old_i in enumerate(kept_indices)}
+    amodal_new_set = {old_to_new[i] for i in amodal_orig_set if i in old_to_new}
+    parsed_t_ap_cur = [
+        (
+            old_to_new[rz] if rz in old_to_new else max([old_to_new[o] for o in old_to_new if o <= rz] or [0]),
+            ax1, ay1, ax2, ay2,
+        )
+        for rz, ax1, ay1, ax2, ay2 in parsed_t_ap_orig
+    ]
+
+    def _ap_zone_for_layer(layer_idx):
+        if not parsed_t_ap_cur:
+            return None
+        ap_z = None
+        for rz_c, ax1, ay1, ax2, ay2 in parsed_t_ap_cur:
+            if int(layer_idx) > int(rz_c):
+                if ap_z is None:
+                    ap_z = np.zeros((H, W), dtype=bool)
+                ap_z[ay1:ay2, ax1:ax2] = True
+        return ap_z
+
     mp_new_set = {old_to_new[i] for i in mp_orig_set if i in old_to_new}
     text_new_set = {old_to_new[i] for i in text_orig_set if i in old_to_new}
     glitter_orig_set = {int(i) for i in (glitter_layer_indices or ()) if 0 <= int(i) < n_orig}
@@ -2991,7 +3050,12 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
 
         # Disallow stamping a bright layer (L* >= 70) visibly across a dark unoccluded host region where
         # layer k had no nearby original visible pixels (prevents alien bright shards across dark eaves/sky).
-        vis_env_k = support_env & (~protect_zone)
+        ap_zone_k = _ap_zone_for_layer(k)
+        ap_open_k = (ap_zone_k & (~orig_masks[k])) if ap_zone_k is not None else None
+        if ap_open_k is not None and ap_open_k.any():
+            support_env = support_env & (~ap_open_k)
+        eff_prot_zone_k = (protect_zone | ap_open_k) if (ap_open_k is not None and ap_open_k.any()) else protect_zone
+        vis_env_k = support_env & (~eff_prot_zone_k)
         if layer_Ls[k] >= 70.0:
             under_L = np.full((H, W), layer_Ls[0], dtype=np.float32)
             for j in range(1, k):
@@ -3007,7 +3071,7 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
 
         prev_host_k = prev_m if is_stacked_prev[k] else None
         is_frame_anchored_k = _is_frame_anchored_mask(orig_masks[k]) and (not is_led_palette)
-        keep_prot_k = protect_zone | hero_zone | mono_occ_k
+        keep_prot_k = eff_prot_zone_k | hero_zone | mono_occ_k
         # Dissolve un-cuttable <1.2 mm internal window cross-mullions between tiny luminous sub-panes BEFORE window protection
         # so multi-pane cabin/building windows become crisp single rectangles instead of cat-paw / hourglass blobs!
         if not is_led_palette:
@@ -3016,6 +3080,8 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                 m_u8 = m_u8_merged
                 orig_masks[k] = m_u8 > 0
         win_prot_k, win_rim_k = _detect_protected_window_cutouts(orig_masks, layer_labs, k)
+        if ap_open_k is not None and ap_open_k.any():
+            win_prot_k = win_prot_k | ap_open_k
         cell_union_k, cell_recs_k = _detect_diecut_protected_cells(orig_masks, k, min_area_mm2=2.2, min_width_mm=1.15)
         if cell_union_k.any():
             win_prot_k = win_prot_k | cell_union_k
@@ -3052,7 +3118,7 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
         fuzz_diff = (m_u8 > 0) & (m_fuzz == 0)
         m_clean = m_u8.copy()
         stripped_fuzz = False
-        fuzz_prot = protect_zone | tendril_prot_k
+        fuzz_prot = eff_prot_zone_k | tendril_prot_k
         if fuzz_diff.any() and m_fuzz.any():
             dist_mf = cv2.distanceTransform((m_fuzz == 0).astype(np.uint8), cv2.DIST_L2, 5)
             dist_core = cv2.distanceTransform(np.pad(m_u8, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
@@ -3177,6 +3243,20 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
         _copl_tol = 0.12
         _min_plat_px = max(4, int(round(1.0 * float(ppm) * float(ppm))))
         _sup_map = {}
+        if isinstance(meta_src, (list, tuple)):
+            for _ok, _md in enumerate(meta_src):
+                if _ok not in old_to_new or not isinstance(_md, dict):
+                    continue
+                _ov = _md.get("support_layer_idx")
+                if _ov is None:
+                    _ov = _md.get("parent_z_idx")
+                if _ov is not None and not isinstance(_ov, bool):
+                    try:
+                        _ovi = int(_ov)
+                        if _ovi in old_to_new and old_to_new[_ovi] < old_to_new[_ok]:
+                            _sup_map[old_to_new[_ok]] = old_to_new[_ovi]
+                    except (TypeError, ValueError):
+                        pass
         if isinstance(support_layer_indices, dict):
             for _ok, _ov in support_layer_indices.items():
                 if int(_ok) in old_to_new and _ov is not None and int(_ov) in old_to_new:
@@ -3318,8 +3398,9 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                     in_hc = bool(hero_zone.any() and (cm_b & hero_zone).any())
                     sol_cm = _comp_solidity(cm)
                     is_spoked_sf = bool(0.18 <= sol_cm <= 0.65 and float(st_c[cid, cv2.CC_STAT_AREA]) / max(float(ppm) * float(ppm), 1e-6) >= 5.0)
-                    # Select per-piece host: honor exp_h when it covers >=90% of this piece; otherwise allow any solid lower plateau (e.g. L01 sky sheet)!
-                    if exp_h is not None and int((cm_b & host_mp).sum()) >= int(round(0.90 * float(cm_b.sum()))):
+                    # Select per-piece host: honor exp_h when it covers >=85% (amodal parent) or >=90% of this piece; otherwise allow any solid lower plateau (e.g. L01 sky sheet)!
+                    exp_h_req = 0.85 if (exp_h is not None and exp_h in amodal_new_set) else 0.90
+                    if exp_h is not None and int((cm_b & host_mp).sum()) >= int(round(exp_h_req * float(cm_b.sum()))):
                         piece_host = host_mp
                     else:
                         c_b = cm_b & below_u
@@ -3840,7 +3921,13 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
     dedup_idx = [0]
     for k in range(1, len(new_masks)):
         prev_i = dedup_idx[-1]
-        if k >= new_top_cutoff or k in mp_new_set or prev_i in mp_new_set:
+        if (
+            k >= new_top_cutoff
+            or k in mp_new_set
+            or prev_i in mp_new_set
+            or k in amodal_new_set
+            or prev_i in amodal_new_set
+        ):
             dedup_idx.append(k)
             continue
         xor_px = int(np.count_nonzero((new_masks[k] > 0) ^ (new_masks[prev_i] > 0)))
@@ -3870,8 +3957,10 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
         for p in new_pen:
             p["host_layer_idx"] = remap.get(int(p["host_layer_idx"]), 0)
         mp_new_set = {remap[i] for i in mp_new_set if i in remap}
+        amodal_new_set = {remap[i] for i in amodal_new_set if i in remap}
 
-    # Final safety pass: drop exact consecutive identical masks (including pairs involving appliqué sheets).
+    # Final safety pass: drop exact consecutive identical masks (including pairs involving appliqué sheets),
+    # exempting active amodal_completed / amodal_base / occluded_subpart assembly layers.
     dup_cutoff = len(new_masks) - max(0, int(protect_top_layers))
     if len(new_masks) > 2:
         changed_dup = True
@@ -3880,6 +3969,8 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
             dup_cutoff = len(new_masks) - max(0, int(protect_top_layers))
             for i in range(1, min(len(new_masks), max(1, dup_cutoff))):
                 if new_masks[i].shape == new_masks[i - 1].shape and not np.any((new_masks[i] > 0) ^ (new_masks[i - 1] > 0)):
+                    if i in amodal_new_set or (i - 1) in amodal_new_set:
+                        continue
                     drop_i = (i - 1) if (i - 1) > 0 else i
                     keep_d = [idx for idx in range(len(new_masks)) if idx != drop_i]
                     orig_base_b = new_bondings[0]
@@ -3907,6 +3998,7 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                             remapped_p.append(pc)
                     new_pen = remapped_p
                     mp_new_set = {remap_d[idx] for idx in mp_new_set if idx in remap_d}
+                    amodal_new_set = {remap_d[idx] for idx in amodal_new_set if idx in remap_d}
                     pruned_layers += 1
                     changed_dup = True
                     break
@@ -4018,6 +4110,7 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
         "layers_after": len(new_masks),
         "kept_indices": list(kept_orig_idxs),
         "multipiece_layer_indices": sorted(mp_new_set),
+        "amodal_protected_indices": sorted(amodal_new_set),
     }
     return new_masks, new_colors, new_bondings, new_pen, log
 
