@@ -40,37 +40,39 @@ def _render_interactive_html(item_id, layers_js, vb, vw, vh, mfg_info):
     est_cut = float(mfg_info.get("est_cut_min", 0) or 0)
     mat_swaps = int(mfg_info.get("mat_swaps", len(layers_js)) or len(layers_js))
     return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>{item_id} — 3D Cardstock Assembly Explorer</title>
+<html lang="en"><head><meta charset="utf-8"><title>VIBECUT // {item_id} — 3D Relief Stack Explorer</title>
 <style>
-  body {{ margin:0; font-family:"Plus Jakarta Sans",system-ui,-apple-system,sans-serif; background:#141210; color:#f3ede2; display:flex; height:100vh; overflow:hidden; user-select:none; }}
-  #side {{ width:280px; flex-shrink:0; background:#1c1916; padding:14px; overflow-y:auto; border-right:1px solid #352f28; box-sizing:border-box; }}
-  #stage {{ flex:1; display:flex; align-items:center; justify-content:center; perspective:1100px; cursor:grab; position:relative; overflow:hidden; padding:24px; box-sizing:border-box; touch-action:none; background:radial-gradient(ellipse at 50% 38%, rgba(221,176,86,0.08) 0%, transparent 64%), #141210; }}
+  body {{ margin:0; font-family:"Space Grotesk","Plus Jakarta Sans",system-ui,-apple-system,sans-serif; background:#0B0C0E; color:#F4F1EA; display:flex; height:100vh; overflow:hidden; user-select:none; }}
+  #side {{ width:286px; flex-shrink:0; background:#12151A; padding:14px; overflow-y:auto; border-right:1.5px solid #2A303B; box-sizing:border-box; }}
+  #stage {{ flex:1; display:flex; align-items:center; justify-content:center; perspective:1100px; cursor:grab; position:relative; overflow:hidden; padding:24px; box-sizing:border-box; touch-action:none; background:linear-gradient(to right, rgba(244,241,234,0.045) 1px, transparent 1px) 0 0 / 24px 24px, linear-gradient(to bottom, rgba(244,241,234,0.045) 1px, transparent 1px) 0 0 / 24px 24px, radial-gradient(ellipse at 50% 42%, rgba(255,77,28,0.09) 0%, transparent 64%), #0B0C0E; }}
   #stage.dragging {{ cursor:grabbing; }}
   #stack {{ position:relative; width:520px; height:{base_h}px; transform-style:preserve-3d; transform-origin:center center; }}
-  .layer-svg {{ position:absolute; inset:0; width:100%; height:100%; filter:drop-shadow(0 5px 9px rgba(0,0,0,0.52)); pointer-events:none; }}
-  .layer-svg.flat-glue {{ filter:drop-shadow(0 1px 2px rgba(0,0,0,0.28)); }}
-  .row {{ display:flex; align-items:center; gap:8px; padding:7px 4px; border-bottom:1px solid #2c2721; font-size:12px; }}
-  .chip {{ width:16px; height:16px; border-radius:4px; border:1px solid rgba(243,237,226,0.26); flex-shrink:0; }}
-  .badge {{ font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px; background:#193429; color:#5ec299; margin-left:auto; }}
-  .badge.flat {{ background:#352a16; color:#f0cb7d; }}
-  input[type=range] {{ width:100%; accent-color:#48ad85; }}
-  h2 {{ margin:0 0 6px; font-family:"Iowan Old Style","Palatino Linotype",Georgia,serif; font-size:16px; color:#f3ede2; }}
-  .meta {{ font-size:11.5px; color:#b8ac9a; margin-bottom:12px; }}
-  .toolbar {{ position:absolute; top:14px; right:14px; z-index:20; display:flex; align-items:center; gap:4px; padding:5px 8px; border-radius:10px; background:rgba(28,25,22,0.92); border:1px solid #3f382f; box-shadow:0 8px 24px rgba(0,0,0,0.44); backdrop-filter:blur(6px); }}
-  .tb-btn {{ appearance:none; border:1px solid #484035; background:#26221e; color:#f3ede2; border-radius:6px; height:28px; min-width:28px; padding:0 8px; font-size:14px; font-weight:700; line-height:1; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; transition:background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease; }}
-  .tb-btn:hover:not(:disabled) {{ background:#332d27; border-color:#48ad85; color:#ffffff; }}
+  .layer-svg {{ position:absolute; inset:0; width:100%; height:100%; filter:drop-shadow(0 6px 12px rgba(0,0,0,0.62)); pointer-events:none; }}
+  .layer-svg.flat-glue {{ filter:drop-shadow(0 1px 2px rgba(0,0,0,0.34)); }}
+  .vc-kicker {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:10px; font-weight:800; letter-spacing:0.12em; color:#FF4D1C; text-transform:uppercase; margin-bottom:4px; }}
+  .row {{ display:flex; align-items:center; gap:8px; padding:7px 4px; border-bottom:1px solid #232832; font-size:12px; }}
+  .chip {{ width:16px; height:20px; border-radius:1px; border:1px solid rgba(244,241,234,0.42); flex-shrink:0; clip-path:polygon(0 0, calc(100% - 4px) 0, 100% 4px, 100% 100%, 0 100%); }}
+  .badge {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:9.5px; font-weight:800; letter-spacing:0.05em; padding:2px 6px; border-radius:2px; border:1px solid rgba(22,199,132,0.4); background:rgba(22,199,132,0.13); color:#16C784; margin-left:auto; }}
+  .badge.flat {{ border-color:rgba(255,184,48,0.4); background:rgba(255,184,48,0.13); color:#FFB830; }}
+  input[type=range] {{ width:100%; accent-color:#FF4D1C; }}
+  h2 {{ margin:0 0 6px; font-size:15px; font-weight:800; letter-spacing:-0.01em; color:#F4F1EA; }}
+  .meta {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:10.5px; color:#A8A39A; margin-bottom:12px; text-transform:uppercase; letter-spacing:0.04em; }}
+  .toolbar {{ position:absolute; top:14px; right:14px; z-index:20; display:flex; align-items:center; gap:3px; padding:4px 6px; border-radius:2px; background:rgba(18,21,26,0.94); border:1.5px solid #363E4C; box-shadow:3px 3px 0 #000000; }}
+  .tb-btn {{ appearance:none; border:1px solid #363E4C; background:#1B2028; color:#F4F1EA; border-radius:2px; height:27px; min-width:27px; padding:0 8px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; font-weight:800; line-height:1; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; transition:background 0.1s ease, border-color 0.1s ease; }}
+  .tb-btn:hover:not(:disabled) {{ background:#262C36; border-color:#FF4D1C; color:#FFFFFF; }}
   .tb-btn:active:not(:disabled) {{ transform:translateY(1px); }}
   .tb-btn:disabled {{ opacity:0.4; cursor:not-allowed; }}
-  .tb-reset {{ font-size:11px; font-weight:600; padding:0 10px; margin-left:4px; }}
-  .zoom-readout {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; font-weight:700; color:#5ec299; min-width:44px; text-align:center; padding:0 2px; }}
-  .stage-hint {{ position:absolute; left:14px; bottom:12px; z-index:10; font-size:11px; color:#b8ac9a; background:rgba(20,18,16,0.82); padding:4px 10px; border-radius:999px; border:1px solid #352f28; pointer-events:none; }}
+  .tb-reset {{ font-size:10.5px; letter-spacing:0.06em; text-transform:uppercase; padding:0 10px; margin-left:3px; }}
+  .zoom-readout {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px; font-weight:800; color:#FFB830; min-width:46px; text-align:center; padding:0 2px; }}
+  .stage-hint {{ position:absolute; left:14px; bottom:12px; z-index:10; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:10px; letter-spacing:0.06em; text-transform:uppercase; color:#B5B0A6; background:rgba(11,12,14,0.92); padding:5px 10px; border-radius:2px; border:1px solid #363E4C; pointer-events:none; }}
 </style></head><body>
 <div id="side">
+  <div class="vc-kicker">VIBECUT // 3D RELIEF STACK</div>
   <h2>{item_id}</h2>
-  <div class="meta">Layers: {len(layers_js)} | Cut: {est_cut:.1f} min | Mat Swaps: {mat_swaps}</div>
-  <label style="font-size:12px;">Z-Explode Spacing: <span id="zval">10</span> px</label>
+  <div class="meta">{len(layers_js)} STRATA &bull; {est_cut:.1f} MIN &bull; {mat_swaps} MATS</div>
+  <label style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;text-transform:uppercase;letter-spacing:0.05em;">Z-Caliper Spread: <span id="zval">10</span> px</label>
   <input id="zslider" type="range" min="0" max="24" value="10">
-  <div style="font-size:11px;color:#8a96aa;margin:8px 0;">Drag canvas to orbit, scroll/pinch or use +/- to zoom. Toggle sheets below:</div>
+  <div style="font-size:11px;color:#9BA2AE;margin:8px 0;">Drag mat to orbit &bull; Scroll/pinch or +/- to zoom. Toggle strata:</div>
   <div id="list"></div>
 </div>
 <div id="stage">

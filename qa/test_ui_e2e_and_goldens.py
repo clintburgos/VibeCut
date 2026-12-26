@@ -785,11 +785,15 @@ def run_suite(update_goldens: bool = False) -> int:
                   sbHidden: sb.classList.contains('hidden'),
                   stHidden: st.classList.contains('hidden'),
                   imgs,
+                  strataPlanes: document.querySelectorAll('#boot-3d-rig .boot-strata-plane').length,
+                  specimenSvgs: document.querySelectorAll('.idea-card .idea-specimen-svg').length,
+                  brandHasVibecut: (document.querySelector('.brand-wordmark')?.textContent || '').includes('VIBECUT'),
                   overflow: document.documentElement.scrollWidth > window.innerWidth,
                   theme: document.documentElement.dataset.theme,
                 };
             """)
-            assert j1["minimal"] and j1["sbHidden"] and j1["stHidden"], f"Journey 1 blank canvas failed: {j1}"
+            assert j1["minimal"] and j1["sbHidden"] and not j1["stHidden"], f"Journey 1 Always-Alive VibeCut cutting table failed: {j1}"
+            assert j1["strataPlanes"] == 6 and j1["specimenSvgs"] == 4 and j1["brandHasVibecut"], f"Journey 1 3D strata / VibeCut brand missing: {j1}"
             assert j1["imgs"] == 0, f"Journey 1 eager thumbnail spam detected: {j1['imgs']} images"
             assert not j1["overflow"], f"Journey 1 horizontal overflow at 1440x900: {j1}"
             assert j1["theme"] == "dark"
@@ -849,7 +853,7 @@ def run_suite(update_goldens: bool = False) -> int:
                 };
             """)
             assert not j2["sbHidden"], "Emergent sidebar should appear once clarifying controls are revealed"
-            assert j2["stHidden"], "Light Table should stay hidden during clarify turn before mockup"
+            assert not j2["stHidden"], "VibeCut 1:1 Cutting Mat & 3D Specimen stage stays alive during clarify turn"
             assert set(["size", "frame_shape", "palette"]).issubset(set(j2["visKeys"])), f"Expected core clarified controls, got {j2['visKeys']}"
             assert "enable_pen_accents" not in j2["visKeys"] and "allow_multipiece_applique" not in j2["visKeys"], f"Unrelated controls leaked: {j2['visKeys']}"
             assert not j2["overflow"]
@@ -1086,7 +1090,7 @@ def run_suite(update_goldens: bool = False) -> int:
                 inp.value = 'A cozy arched winter fireplace shadow box with stockings, pine garland, and warm hearth glow';
                 document.getElementById('chat-send-btn').click();
             """)
-            cdp.wait_for("!document.getElementById('stage-pane').classList.contains('hidden') && Boolean(document.getElementById('preview-25d-img')?.complete)")
+            cdp.wait_for("!document.getElementById('visual-artifact-stage').classList.contains('hidden') && (document.getElementById('preview-25d-img')?.naturalWidth || 0) > 0")
 
             # Toggle Highlight & Comment, pin Upper-Center region [160, 260, 440, 740], and capture Dark & Light goldens
             j8_pin = cdp.eval_js("""

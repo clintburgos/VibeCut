@@ -306,10 +306,10 @@ const sandbox = {
 vm.runInNewContext(code, sandbox);
 (async () => {
   await new Promise((r) => setTimeout(r, 25));
-  // Verify minimal blank-canvas entry on initial boot
-  assert.ok(dom["atelier-main"].classList.contains("atelier-main--minimal"), "Initial boot should be minimal blank canvas");
-  assert.ok(dom["studio-controls-drawer"].classList.contains("hidden"), "Sidebar must start hidden on blank canvas");
-  assert.ok(dom["stage-pane"].classList.contains("hidden"), "Light table stage must start hidden on blank canvas");
+  // Verify VibeCut Cutting-Table entry on initial boot (sidebar hidden, 1:1 Light Table stage always alive from t=0ms)
+  assert.ok(dom["atelier-main"].classList.contains("atelier-main--minimal"), "Initial boot should carry minimal entry layout class");
+  assert.ok(dom["studio-controls-drawer"].classList.contains("hidden"), "Sidebar must start hidden on entry");
+  assert.ok(!dom["stage-pane"].classList.contains("hidden"), "VibeCut 1:1 Light Table stage must start alive from t=0ms");
   assert.ok(controlCards.every((c) => c.classList.contains("hidden")), "All control cards must start hidden");
   assert.strictEqual(dom["revealed-controls-count"].textContent, "0");
 

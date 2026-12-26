@@ -210,7 +210,7 @@ async def _lifespan(app_instance: FastAPI):
         await asyncio.to_thread(executor.shutdown, wait=True, cancel_futures=True)
 
 
-app = FastAPI(title="Cardstock Studio API", version="1.0.0", lifespan=_lifespan)
+app = FastAPI(title="VibeCut Atelier API", version="1.0.0", lifespan=_lifespan)
 app.state.compute_executor = None
 
 
@@ -787,9 +787,20 @@ def _sample_catalog_with_urls() -> List[Dict[str, Any]]:
     ]
 
 
+_VIBECUT_FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">'
+    '<path d="M2 2H29L34 7V34H2V2Z" fill="#0B0C0E" stroke="#F4F1EA" stroke-width="2"/>'
+    '<path d="M6 30V15C6 10.6 9.6 7 14 7H23V30H6Z" fill="#16C784"/>'
+    '<path d="M11 30V17C11 13.7 13.7 11 17 11H26V30H11Z" fill="#F4F1EA"/>'
+    '<path d="M22 4L32 14L20 26H15V21L22 4Z" fill="#FF4D1C"/>'
+    '<circle cx="7.5" cy="7.5" r="1.4" fill="#FFB830"/>'
+    "</svg>"
+)
+
+
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon() -> Response:
-    return Response(status_code=204)
+    return Response(content=_VIBECUT_FAVICON_SVG, media_type="image/svg+xml")
 
 
 @app.get("/api/health")
@@ -3434,7 +3445,7 @@ def _call_gemini_chat_router(
             recent_hist.append(f"{turn['role'].upper()}: {str(turn.get('content') or '')[:320]}")
 
     system_prompt = (
-        "You are a master paper-craft creative director & Cricut Joy Xtra studio assistant.\n"
+        "You are the VibeCut Atelier Creative Director & Cricut Joy Xtra 1:1 relief-engineering partner.\n"
         "You collaborate fluidly with the maker — NOT as a rigid step-by-step wizard — using your studio procedures "
         "whenever helpful and presenting intermediate mockups for feedback.\n"
         "Cricut Joy Xtra domain craft knowledge:\n"
@@ -4217,7 +4228,7 @@ def _execute_project_stage_sync(
             src_rgb = existing_src
             source_origin = str((existing_manifest or {}).get("source_origin") or "studio")
         else:
-            _emit_status("generate_concept_mockup", "Sketching studio concept preview…", "Synthesizing flat-gouache studio concept", 52)
+            _emit_status("generate_concept_mockup", "VIBECUT // Sketching concept preview…", "Synthesizing flat-gouache VibeCut concept", 52)
             src_rgb = _render_offline_studio_sketch(spec, eff_ref)
             source_origin = "offline_sketch"
 
@@ -4262,7 +4273,7 @@ def _execute_project_stage_sync(
 
         http_proj = _attach_http_file_urls(manifest, expected_project_id=pid)
         offline_note = (
-            " (Using an offline studio sketch — connect a Gemini API key anytime for bespoke AI artwork, or drop in your own image.)"
+            " (Using an offline VibeCut atelier sketch — connect a Gemini API key anytime for bespoke AI artwork, or drop in your own image.)"
             if source_origin == "offline_sketch"
             else ""
         )

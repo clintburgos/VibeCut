@@ -518,7 +518,7 @@
   }
 
   function formatProjectTitle(proj, maxLen = 42) {
-    if (!proj || typeof proj !== "object") return "Studio Light Table";
+    if (!proj || typeof proj !== "object") return "VIBECUT // 1:1 LIGHT TABLE";
     const rawPrompt = String((proj.spec && proj.spec.prompt) || "").replace(/\s+/g, " ").trim();
     if (rawPrompt && rawPrompt.length >= 3) {
       const cleaned = rawPrompt
@@ -783,7 +783,7 @@
 
     mcpBridge.initPromise = mcpRequest("ui/initialize", {
       protocolVersion: "2026-01-26",
-      appInfo: { name: "VibeCut Cardstock Studio", version: "1.0.0" },
+      appInfo: { name: "VibeCut", version: "1.0.0" },
       appCapabilities: {},
     }).then((res) => {
       mcpBridge.initialized = true;
@@ -1315,7 +1315,7 @@
       !state.sidebarOpen;
     const sidebarVisible =
       !isMinimal && (state.showAllControls || state.sidebarOpen);
-    const stageVisible = Boolean(state.currentProject || state.lightTablePeekOpen || IS_MCP_APP_HOST);
+    const stageVisible = true;
 
     if (els.atelierMain) {
       els.atelierMain.classList.toggle("atelier-main--minimal", isMinimal);
@@ -1348,10 +1348,10 @@
     }
     if (els.sidebarControlsSubtitle) {
       els.sidebarControlsSubtitle.textContent = state.showAllControls
-        ? "All studio parameters visible."
+        ? "All 13 VibeCut parameters unlocked."
         : count > 0
           ? `${count} active parameter${count === 1 ? "" : "s"} revealed.`
-          : "Controls appear as you discuss them.";
+          : "Emergent 1:1 die-cut tolerances.";
     }
     const shouldShowSidebar = state.showAllControls || state.sidebarOpen;
     if (els.controlsDrawer) {
@@ -1366,6 +1366,10 @@
     }
     syncSidebarApplyBar();
     syncWorkspaceLayout();
+  }
+
+  function isWideDesktopViewport() {
+    return typeof window === "undefined" || !window.innerWidth || window.innerWidth > 1100;
   }
 
   function revealControls(keys, { openSidebar = true } = {}) {
@@ -1389,7 +1393,7 @@
         newlyAdded.push(k);
       }
     });
-    if (newlyAdded.length && openSidebar) {
+    if (newlyAdded.length && openSidebar && isWideDesktopViewport()) {
       state.sidebarOpen = true;
     }
     syncEmergentSidebar();
@@ -1532,12 +1536,25 @@
   function openControlsDrawer(open) {
     const isOpen = Boolean(open);
     state.sidebarOpen = isOpen;
+    state.sidebarPinnedManual = isOpen;
     if (!isOpen) {
       state.showAllControls = false;
     } else if (state.revealedControls.size === 0 && !state.showAllControls) {
       state.showAllControls = true;
     }
     syncEmergentSidebar();
+  }
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("resize", () => {
+      if (!isWideDesktopViewport() && state.sidebarOpen && !state.sidebarPinnedManual && !state.showAllControls) {
+        state.sidebarOpen = false;
+        syncEmergentSidebar();
+      } else if (isWideDesktopViewport() && !state.sidebarOpen && state.revealedControls.size > 0 && !state.sidebarPinnedManual) {
+        state.sidebarOpen = true;
+        syncEmergentSidebar();
+      }
+    });
   }
 
   function syncSizeSelectForSpec(wMm, hMm) {
@@ -1740,8 +1757,8 @@
 
     if (els.draftPromptPreview) {
       els.draftPromptPreview.textContent = sp.prompt && sp.prompt.trim()
-        ? `“${sp.prompt.trim()}”`
-        : "Describe your idea in the chat to see your shadow box dimensions, frame aperture, and cardstock swatches take shape.";
+        ? `“${sp.prompt.trim().slice(0, 62)}${sp.prompt.trim().length > 62 ? "…" : ""}”`
+        : `${wMm.toFixed(1)} × ${hMm.toFixed(1)} MM · 216 GSM COLORPLAN · DRAG TO TILT`;
     }
 
     if (els.draftSpecPills) {
@@ -3116,8 +3133,8 @@
     appendUserMessage(effectiveMessage);
     setBusy(
       true,
-      activeRegions.length ? "Applying highlighted region notes with Nano Banana…" : "Thinking through your craft brief…",
-      activeRegions.length ? `${activeRegions.length} spatial region callout(s) pinned` : "Consulting paper-craft & Cricut Joy Xtra studio rules"
+      activeRegions.length ? "VIBECUT // Applying Nano Banana spatial callouts…" : "VIBECUT // Analyzing relief brief…",
+      activeRegions.length ? `${activeRegions.length} spatial region callout(s) pinned` : "Consulting VibeCut 1:1 peel & Joy Xtra blade physics"
     );
 
     const seq = ++state.requestSeq;
@@ -3166,7 +3183,7 @@
       const tc = resp.tool_call || { tool: "none", auto_run: false, args: {} };
       if (tc.auto_run && tc.tool && tc.tool !== "none" && tc.tool !== "inspect_cut_readiness") {
         appendAssistantMessage(resp.assistant_message, {
-          meta: resp.used_llm ? `Studio Director · ${resp.model_used}` : "Studio Assistant",
+          meta: resp.used_llm ? `VIBECUT DIRECTOR · ${resp.model_used}` : "VIBECUT // DIRECTOR",
         });
         const mergedToolArgs = { ...(tc.args || {}) };
         if (activeRegions.length && !mergedToolArgs.region_annotations) {
@@ -3202,7 +3219,7 @@
             ? resp.suggested_questions
             : resp.quick_replies;
         appendAssistantMessage(resp.assistant_message, {
-          meta: resp.used_llm ? `Studio Director · ${resp.model_used}` : "Studio Assistant",
+          meta: resp.used_llm ? `VIBECUT DIRECTOR · ${resp.model_used}` : "VIBECUT // DIRECTOR",
           briefSpec: null,
           suggestedAction: resp.suggested_action,
           quickReplies: chips,
@@ -3274,11 +3291,11 @@
     };
     const stage = args.stage || stageMap[toolName] || "source";
     const defaultLabels = {
-      source: "Sketching concept mockup…",
-      adapted: "Translating into flat cardstock layers…",
-      build: "Building cut-ready shadow box & verifying Joy Xtra physics…",
+      source: "VIBECUT // Sketching concept mockup…",
+      adapted: "VIBECUT // Translating into flat cardstock strata…",
+      build: "VIBECUT // Compiling 1:1 cut paths & verifying Joy Xtra physics…",
     };
-    setBusy(true, customLabel || defaultLabels[stage] || "Working in studio…", formatBriefLine(state.draftSpec));
+    setBusy(true, customLabel || defaultLabels[stage] || "VIBECUT // Compiling…", formatBriefLine(state.draftSpec));
 
     const seq = ++state.requestSeq;
     const apiKey = (els.geminiKeyInput && els.geminiKeyInput.value.trim()) || null;
@@ -3403,11 +3420,11 @@
   function syncLightTableHeader(proj = state.currentProject) {
     if (!proj) {
       if (els.projectIdLabel) {
-        els.projectIdLabel.textContent = "Studio Light Table";
+        els.projectIdLabel.textContent = "01 // 1:1 CALIBRATED LIGHT TABLE";
         els.projectIdLabel.title = "";
       }
       if (els.stageSubtitle) {
-        els.stageSubtitle.textContent = "Live cardstock preview & physical inspection surface";
+        els.stageSubtitle.textContent = "1:1 Joy Xtra optical mat · 6-strata 3D specimen · spatial Nano Banana reticle";
       }
       return;
     }
@@ -4302,7 +4319,7 @@
         els.serverStatusPill.classList.add("status-pill--ok");
       }
       if (els.serverStatusText) {
-        els.serverStatusText.textContent = state.hasGeminiKey ? "Studio Ready · Gemini Live" : "Studio Ready · Offline";
+        els.serverStatusText.textContent = state.hasGeminiKey ? "Studio Ready · Gemini" : "Studio Ready · Local";
       }
       if (els.geminiKeyHint) {
         els.geminiKeyHint.textContent = state.hasGeminiKey
@@ -4891,7 +4908,7 @@
 
     if (els.chatMessages) els.chatMessages.innerHTML = "";
     if (els.chatWelcome) els.chatWelcome.classList.remove("hidden");
-    setSessionPill("New Craft Session", "New Craft Session");
+    setSessionPill("JOB // VC-001 · SPECIMEN DESK", "VIBECUT // NEW SPECIMEN");
     state.compareSplitMode = false;
     syncLightTableHeader(null);
     if (els.projectVersionBadge) els.projectVersionBadge.classList.add("hidden");

@@ -311,9 +311,9 @@ def _tool_open_studio(args: Dict[str, Any]) -> Dict[str, Any]:
     converters = list_converters()
 
     msg = (
-        f"Opened VibeCut Cardstock Studio for `{active_project['project_id']}`."
+        f"Opened VibeCut Studio for `{active_project['project_id']}`."
         if active_project
-        else f"Opened VibeCut Cardstock Studio ({len(projects)} saved project(s) available)."
+        else f"Opened VibeCut Studio ({len(projects)} saved project(s) available)."
     )
     return _ok_result(
         msg,
@@ -1245,8 +1245,8 @@ def _tool_app_save_ui_prefs(args: Dict[str, Any]) -> Dict[str, Any]:
 TOOLS_REGISTRY: List[Dict[str, Any]] = [
     {
         "name": "vibecut_open_studio",
-        "title": "Open VibeCut Cardstock Studio",
-        "description": "Open the interactive VibeCut Cardstock Studio Light Table UI and return current studio projects, samples, and schemas. All parameters are optional.",
+        "title": "Open VibeCut Studio",
+        "description": "Open the interactive VibeCut 1:1 Light Table & Relief Atelier UI and return current studio projects, samples, and schemas. All parameters are optional.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1560,8 +1560,8 @@ def handle_jsonrpc_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     "resources": [
                         {
                             "uri": STUDIO_RESOURCE_URI,
-                            "name": "VibeCut Cardstock Studio",
-                            "description": "Single-file interactive Cardstock Studio Light Table & Conversational UI.",
+                            "name": "VibeCut Studio",
+                            "description": "Single-file interactive VibeCut 1:1 Light Table, Multiplane Paper Theater & Relief Atelier.",
                             "mimeType": STUDIO_MIME_TYPE,
                             "_meta": {"ui": {"prefersBorder": False}},
                         }
@@ -1645,7 +1645,7 @@ def serve_stdio(in_stream: Optional[BinaryIO] = None, out_stream: Optional[Binar
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     global PROJECTS_DIR, DATA_DIR
-    parser = argparse.ArgumentParser(description="VibeCut Cardstock Studio Stdio MCP Server")
+    parser = argparse.ArgumentParser(description="VibeCut Studio Stdio MCP Server")
     parser.add_argument("--data-dir", type=Path, default=None, help="Persistent MCP plugin data directory")
     parser.add_argument("--projects-dir", type=Path, default=None, help="Projects directory (defaults to repo projects/)")
     args = parser.parse_args(argv)

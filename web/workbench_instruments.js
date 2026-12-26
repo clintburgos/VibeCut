@@ -1,7 +1,7 @@
-/* VibeCut — Tactile Light-Table, Spatial Nano Banana Highlighter, SVG Paper-Theater & Bench Ritual Module
- * Single responsibility: Drives the 1:1 Joy Xtra cutting-mat bezel, Dual-Kelvin & Z-exploded SVG Paper-Theater,
- * Nano Banana spatial region highlight/comment callouts, Squint-Test & Z-rebate physics, Face-Down Flip Bench Assembly,
- * and Color-Sorted Cricut Mat Queue using app.js's shared dual-transport apiFetch.
+/* VibeCut — Swiss Die-Cut Industrialism, Live 6-Strata 3D Boot Specimen, Spatial Nano Banana Reticle & Bench Rituals
+ * Single responsibility: Drives the 1:1 OLFA/Joy Xtra cutting-mat bezel, live 6-layer CSS-3D boot specimen,
+ * Dual-Kelvin & Z-exploded SVG Paper-Theater, Nano Banana spatial region highlight/comment callouts,
+ * Squint-Test & Z-rebate gauges, Face-Down Flip Bench Assembly, and Color-Sorted Cricut Mat Queue.
  */
 "use strict";
 
@@ -11,8 +11,51 @@
   const JOY_XTRA_SAFE_W_MM = 208.13;
   const JOY_XTRA_SAFE_H_MM = 271.63;
 
+  const SPECIMEN_FOLIOS = [
+    {
+      code: "VC-01",
+      shortTitle: "HEARTH ARCH",
+      scene: "hearth",
+      frame: "arch",
+      preset: "5x7",
+      palette: ["#1B2A4A", "#D4962A", "#4E2B18", "#1B432C", "#C8232C", "#F6F1E3"],
+    },
+    {
+      code: "VC-02",
+      shortTitle: "NUTCRACKER PINE",
+      scene: "pine",
+      frame: "arch",
+      preset: "5x7",
+      palette: ["#1B2A4A", "#D4962A", "#6E1E29", "#1B432C", "#C8232C", "#F6F1E3"],
+    },
+    {
+      code: "VC-03",
+      shortTitle: "CARDINAL OVAL",
+      scene: "cardinal",
+      frame: "oval",
+      preset: "6in",
+      palette: ["#1B2A4A", "#86BEE0", "#1B432C", "#D4962A", "#C8232C", "#F6F1E3"],
+    },
+    {
+      code: "VC-04",
+      shortTitle: "AURORA CABIN",
+      scene: "aurora",
+      frame: "arch",
+      preset: "5x7",
+      palette: ["#1B2A4A", "#7CC3C8", "#156B70", "#8FAE8B", "#D4962A", "#F6F1E3"],
+    },
+  ];
+
   function clamp(v, lo, hi) {
     return Math.max(lo, Math.min(hi, v));
+  }
+
+  function escapeSvgText(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
   }
 
   function hexToRgb(hex) {
@@ -47,9 +90,9 @@
   function describeStockFit(wMm, hMm) {
     const lo = Math.min(wMm, hMm);
     const hi = Math.max(wMm, hMm);
-    if (lo <= 105.0 && hi <= 155.0) return 'Scrap-Bin Friendly (fits 4.2×6" offcut)';
-    if (lo <= 204.0 && hi <= 268.0) return 'US Letter 8.5×11" Ready';
-    return 'Trimmed 8.5×12" Mat Sheet';
+    if (lo <= 105.0 && hi <= 155.0) return 'SCRAP-BIN 4.2×6"';
+    if (lo <= 204.0 && hi <= 268.0) return 'US LETTER 8.5×11"';
+    return 'MAT SHEET 8.5×12"';
   }
 
   function materialRecipeForFinish(finish) {
@@ -113,6 +156,242 @@
     }
   }
 
+  /* ------------------------------------------------------------------
+   * Inline Multi-Layer SVG Relief Miniatures (Zero <img> Tags!)
+   * ------------------------------------------------------------------ */
+
+  function buildSpecimenMiniSvg(folioIdx) {
+    const f = SPECIMEN_FOLIOS[folioIdx % SPECIMEN_FOLIOS.length];
+    const [c0, c1, c2, c3, c4, c5] = f.palette;
+    if (f.scene === "hearth") {
+      return `<svg class="idea-specimen-svg" width="52" height="68" viewBox="0 0 60 80" aria-hidden="true">
+        <rect width="60" height="80" fill="${c0}"/>
+        <circle cx="30" cy="48" r="14" fill="${c1}" opacity="0.92"/>
+        <path d="M12 34H48V74H12Z" fill="${c2}"/>
+        <path d="M21 74V50A9 9 0 0 1 39 50V74Z" fill="${c1}"/>
+        <path d="M10 30Q30 39 50 30V36H10Z" fill="${c3}"/>
+        <rect x="19" y="34" width="6" height="13" fill="${c4}"/>
+        <rect x="35" y="34" width="6" height="13" fill="${c4}"/>
+        <path fill-rule="evenodd" fill="${c5}" d="M0 0H60V80H0ZM8 73V28A22 22 0 0 1 52 28V73Z"/>
+      </svg>`;
+    }
+    if (f.scene === "pine") {
+      return `<svg class="idea-specimen-svg" width="52" height="68" viewBox="0 0 60 80" aria-hidden="true">
+        <rect width="60" height="80" fill="${c0}"/>
+        <circle cx="30" cy="20" r="6" fill="${c1}"/>
+        <polygon points="30,22 14,46 46,46" fill="${c3}"/>
+        <polygon points="30,34 11,60 49,60" fill="${c3}"/>
+        <polygon points="30,45 9,72 51,72" fill="${c3}"/>
+        <circle cx="25" cy="44" r="2.6" fill="${c1}"/>
+        <circle cx="35" cy="54" r="2.8" fill="${c4}"/>
+        <circle cx="23" cy="62" r="2.6" fill="${c4}"/>
+        <path fill-rule="evenodd" fill="${c2}" d="M0 0H60V80H0ZM7 74V27A23 23 0 0 1 53 27V74Z"/>
+        <path fill-rule="evenodd" fill="${c5}" d="M3 3H57V77H3ZM10 72V28A20 20 0 0 1 50 28V72Z"/>
+      </svg>`;
+    }
+    if (f.scene === "cardinal") {
+      return `<svg class="idea-specimen-svg" width="54" height="54" viewBox="0 0 64 64" aria-hidden="true">
+        <rect width="64" height="64" fill="${c0}"/>
+        <circle cx="38" cy="22" r="11" fill="${c1}" opacity="0.88"/>
+        <path d="M8 46Q32 34 56 44L56 58L8 58Z" fill="${c2}"/>
+        <path d="M22 39L32 23L43 35L35 45L17 48Z" fill="${c4}"/>
+        <polygon points="43,31 49,33 43,35" fill="${c3}"/>
+        <path fill-rule="evenodd" fill="${c5}" d="M0 0H64V64H0ZM32 8A23 24 0 1 0 32.01 8Z"/>
+      </svg>`;
+    }
+    return `<svg class="idea-specimen-svg" width="52" height="68" viewBox="0 0 60 80" aria-hidden="true">
+      <rect width="60" height="80" fill="${c0}"/>
+      <path d="M4 26Q26 12 56 22L56 34Q28 24 4 38Z" fill="${c1}" opacity="0.9"/>
+      <path d="M4 36Q32 22 56 33L56 44Q30 34 4 46Z" fill="${c2}" opacity="0.88"/>
+      <polygon points="15,36 6,66 24,66" fill="${c3}"/>
+      <polygon points="46,34 36,66 56,66" fill="${c3}"/>
+      <polygon points="31,42 18,53 44,53" fill="${c5}"/>
+      <rect x="21" y="53" width="20" height="15" fill="#3B2416"/>
+      <rect x="26" y="57" width="4" height="5" fill="${c4}"/>
+      <rect x="32" y="57" width="4" height="5" fill="${c4}"/>
+      <path fill-rule="evenodd" fill="${c5}" d="M0 0H60V80H0ZM8 73V28A22 22 0 0 1 52 28V73Z"/>
+    </svg>`;
+  }
+
+  /* ------------------------------------------------------------------
+   * Live 6-Layer 3D Multiplane SVG Paper-Sculpture Boot Specimen
+   * ------------------------------------------------------------------ */
+
+  function buildBoot6StrataPlanes(folio, spec, vbW, vbH) {
+    const customPal =
+      spec && Array.isArray(spec.custom_palette) && spec.custom_palette.length >= 3
+        ? spec.custom_palette
+        : null;
+    const basePal = customPal
+      ? [
+          customPal[customPal.length - 1] || folio.palette[0],
+          customPal[3 % customPal.length] || folio.palette[1],
+          customPal[2 % customPal.length] || folio.palette[2],
+          customPal[0] || folio.palette[3],
+          customPal[1 % customPal.length] || folio.palette[4],
+          customPal[2 % customPal.length] || "#F6F1E3",
+        ]
+      : folio.palette;
+
+    const [c0, c1, c2, c3, c4, c5] = basePal;
+    const frameShape = (spec && spec.frame_shape) || folio.frame || "arch";
+    const m = Math.round(Math.min(vbW, vbH) * 0.095);
+    const cx = vbW * 0.5;
+    const cy = vbH * 0.5;
+
+    const outerRect = `M 0 0 H ${vbW} V ${vbH} H 0 Z`;
+    const makeWindowHole = (insetScale = 1.0) => {
+      const pad = Math.round(m * insetScale);
+      const rx = (vbW - pad * 2) * 0.5;
+      const ry = (vbH - pad * 2) * 0.5;
+      if (frameShape === "oval") {
+        return `M ${cx} ${cy - ry} A ${rx} ${ry} 0 1 0 ${cx + 0.01} ${cy - ry} Z`;
+      }
+      if (frameShape === "scalloped") {
+        const x0 = pad + 4;
+        const y0 = pad + 4;
+        const x1 = vbW - pad - 4;
+        const y1 = vbH - pad - 4;
+        return `M ${x0 + 18} ${y0} H ${x1 - 18} Q ${x1} ${y0} ${x1} ${y0 + 18} V ${y1 - 18} Q ${x1} ${y1} ${x1 - 18} ${y1} H ${x0 + 18} Q ${x0} ${y1} ${x0} ${y1 - 18} V ${y0 + 18} Q ${x0} ${y0} ${x0 + 18} ${y0} Z`;
+      }
+      if (frameShape === "none") {
+        const p2 = Math.round(pad * 0.55);
+        return `M ${p2} ${p2} H ${vbW - p2} V ${vbH - p2} H ${p2} Z`;
+      }
+      const rArch = rx;
+      const archTopY = pad + rArch;
+      const botY = vbH - pad;
+      return `M ${cx - rArch} ${botY} V ${archTopY} A ${rArch} ${rArch} 0 0 1 ${cx + rArch} ${archTopY} V ${botY} Z`;
+    };
+
+    const planes = [];
+    // L00: Solid Deep Backplate + Precision 4-Point Die-Cut Star Matrix
+    const star4 = (sx, sy, r) =>
+      `<path d="M ${sx} ${sy - r} L ${sx + r * 0.28} ${sy - r * 0.28} L ${sx + r} ${sy} L ${sx + r * 0.28} ${sy + r * 0.28} L ${sx} ${sy + r} L ${sx - r * 0.28} ${sy + r * 0.28} L ${sx - r} ${sy} L ${sx - r * 0.28} ${sy - r * 0.28} Z" fill="${c5}" opacity="0.88"/>`;
+    planes.push(`
+      <rect width="${vbW}" height="${vbH}" fill="${c0}" />
+      ${star4(vbW * 0.26, vbH * 0.21, 5.5)}
+      ${star4(vbW * 0.72, vbH * 0.19, 4.5)}
+      ${star4(vbW * 0.52, vbH * 0.15, 6.2)}
+      <circle cx="${vbW * 0.36}" cy="${vbH * 0.27}" r="1.8" fill="${c1}" opacity="0.85"/>
+      <circle cx="${vbW * 0.63}" cy="${vbH * 0.26}" r="2.1" fill="${c1}" opacity="0.9"/>
+      <circle cx="${vbW * 0.22}" cy="${vbH * 0.31}" r="1.5" fill="${c5}" opacity="0.7"/>
+    `);
+
+    if (folio.scene === "aurora") {
+      planes.push(`
+        <path fill-rule="evenodd" fill="${c1}" d="${outerRect} ${makeWindowHole(1.36)}" opacity="0.94"/>
+        <path d="M ${m} ${vbH * 0.33} Q ${vbW * 0.42} ${vbH * 0.15} ${vbW - m} ${vbH * 0.27} V ${vbH * 0.41} Q ${vbW * 0.45} ${vbH * 0.26} ${m} ${vbH * 0.45} Z" fill="${c1}"/>
+      `);
+      planes.push(`
+        <path d="M ${m} ${vbH * 0.43} Q ${vbW * 0.52} ${vbH * 0.27} ${vbW - m} ${vbH * 0.39} V ${vbH} H ${m} Z" fill="${c2}"/>
+        <polygon points="${cx},${vbH * 0.27} ${vbW * 0.15},${vbH * 0.72} ${vbW * 0.85},${vbH * 0.72}" fill="${c2}"/>
+      `);
+      planes.push(`
+        <polygon points="${vbW * 0.23},${vbH * 0.36} ${vbW * 0.08},${vbH * 0.86} ${vbW * 0.39},${vbH * 0.86}" fill="${c3}"/>
+        <polygon points="${vbW * 0.77},${vbH * 0.34} ${vbW * 0.61},${vbH * 0.86} ${vbW * 0.93},${vbH * 0.86}" fill="${c3}"/>
+        <path fill-rule="evenodd" fill="${c3}" d="${outerRect} ${makeWindowHole(1.15)}"/>
+      `);
+      planes.push(`
+        <polygon points="${cx},${vbH * 0.47} ${vbW * 0.3},${vbH * 0.62} ${vbW * 0.7},${vbH * 0.62}" fill="${c5}"/>
+        <rect x="${vbW * 0.35}" y="${vbH * 0.61}" width="${vbW * 0.3}" height="${vbH * 0.2}" fill="#3A2316"/>
+        <rect x="${vbW * 0.4}" y="${vbH * 0.66}" width="${vbW * 0.07}" height="${vbH * 0.08}" fill="${c4}"/>
+        <rect x="${vbW * 0.53}" y="${vbH * 0.66}" width="${vbW * 0.07}" height="${vbH * 0.08}" fill="${c4}"/>
+        <path d="M 0 ${vbH * 0.79} Q ${cx} ${vbH * 0.72} ${vbW} ${vbH * 0.8} V ${vbH} H 0 Z" fill="${c5}"/>
+      `);
+    } else if (folio.scene === "cardinal") {
+      planes.push(`
+        <circle cx="${vbW * 0.58}" cy="${vbH * 0.33}" r="${Math.min(vbW, vbH) * 0.21}" fill="${c1}"/>
+      `);
+      planes.push(`
+        <path fill-rule="evenodd" fill="${c2}" d="${outerRect} ${makeWindowHole(1.22)}"/>
+        <path d="M ${vbW * 0.1} ${vbH * 0.68} Q ${cx} ${vbH * 0.53} ${vbW * 0.9} ${vbH * 0.63} V ${vbH * 0.76} Q ${cx} ${vbH * 0.64} ${vbW * 0.1} ${vbH * 0.78} Z" fill="${c2}"/>
+      `);
+      planes.push(`
+        <circle cx="${vbW * 0.24}" cy="${vbH * 0.68}" r="8" fill="${c3}"/>
+        <circle cx="${vbW * 0.76}" cy="${vbH * 0.64}" r="8" fill="${c3}"/>
+        <path d="M ${vbW * 0.14} ${vbH * 0.74} Q ${cx} ${vbH * 0.67} ${vbW * 0.86} ${vbH * 0.72} V ${vbH} H ${vbW * 0.14} Z" fill="${c2}"/>
+      `);
+      planes.push(`
+        <path d="M ${vbW * 0.31} ${vbH * 0.63} L ${vbW * 0.49} ${vbH * 0.35} L ${vbW * 0.64} ${vbH * 0.52} L ${vbW * 0.53} ${vbH * 0.69} L ${vbW * 0.22} ${vbH * 0.75} Z" fill="${c4}"/>
+        <polygon points="${vbW * 0.63},${vbH * 0.48} ${vbW * 0.72},${vbH * 0.51} ${vbW * 0.63},${vbH * 0.54}" fill="${c3}"/>
+      `);
+    } else if (folio.scene === "pine") {
+      planes.push(`
+        <circle cx="${cx}" cy="${vbH * 0.25}" r="${Math.min(vbW, vbH) * 0.12}" fill="${c1}"/>
+      `);
+      planes.push(`
+        <path fill-rule="evenodd" fill="${c2}" d="${outerRect} ${makeWindowHole(1.18)}"/>
+      `);
+      planes.push(`
+        <polygon points="${cx},${vbH * 0.25} ${vbW * 0.24},${vbH * 0.54} ${vbW * 0.76},${vbH * 0.54}" fill="${c3}"/>
+        <polygon points="${cx},${vbH * 0.39} ${vbW * 0.19},${vbH * 0.69} ${vbW * 0.81},${vbH * 0.69}" fill="${c3}"/>
+        <polygon points="${cx},${vbH * 0.52} ${vbW * 0.15},${vbH * 0.84} ${vbW * 0.85},${vbH * 0.84}" fill="${c3}"/>
+      `);
+      planes.push(`
+        <circle cx="${vbW * 0.42}" cy="${vbH * 0.52}" r="6" fill="${c1}"/>
+        <circle cx="${vbW * 0.58}" cy="${vbH * 0.64}" r="6.5" fill="${c4}"/>
+        <circle cx="${vbW * 0.38}" cy="${vbH * 0.73}" r="6.5" fill="${c4}"/>
+        <rect x="${vbW * 0.24}" y="${vbH * 0.78}" width="${vbW * 0.14}" height="${vbH * 0.1}" fill="${c4}"/>
+        <rect x="${vbW * 0.62}" y="${vbH * 0.77}" width="${vbW * 0.15}" height="${vbH * 0.11}" fill="${c1}"/>
+      `);
+    } else {
+      // VC-01 Hearth Arch: Rich Multi-Layer Architectural Cut-Paper Relief
+      // L01: Warm Amber Firebox Glow + Twin Mantel Candle Halos + Distant Pine Silhouettes
+      planes.push(`
+        <polygon points="${vbW * 0.3},${vbH * 0.23} ${vbW * 0.18},${vbH * 0.48} ${vbW * 0.42},${vbH * 0.48}" fill="${c3}" opacity="0.72"/>
+        <polygon points="${vbW * 0.7},${vbH * 0.22} ${vbW * 0.58},${vbH * 0.48} ${vbW * 0.82},${vbH * 0.48}" fill="${c3}" opacity="0.72"/>
+        <circle cx="${cx}" cy="${vbH * 0.66}" r="${Math.min(vbW, vbH) * 0.23}" fill="${c1}"/>
+        <circle cx="${vbW * 0.28}" cy="${vbH * 0.36}" r="9" fill="${c1}" opacity="0.75"/>
+        <circle cx="${vbW * 0.72}" cy="${vbH * 0.36}" r="9" fill="${c1}" opacity="0.75"/>
+      `);
+      // L02: Carved Mantelpiece, Pillars, Firebox Aperture & Twin Taper Candles
+      planes.push(`
+        <rect x="${vbW * 0.265}" y="${vbH * 0.35}" width="6" height="19" fill="${c5}"/>
+        <rect x="${vbW * 0.705}" y="${vbH * 0.35}" width="6" height="19" fill="${c5}"/>
+        <rect x="${vbW * 0.15}" y="${vbH * 0.42}" width="${vbW * 0.7}" height="10" fill="${c2}"/>
+        <path fill-rule="evenodd" fill="${c2}" d="M ${vbW * 0.19} ${vbH * 0.45} H ${vbW * 0.81} V ${vbH * 0.9} H ${vbW * 0.19} Z M ${cx - vbW * 0.16} ${vbH * 0.9} V ${vbH * 0.63} A ${vbW * 0.16} ${vbW * 0.16} 0 0 1 ${cx + vbW * 0.16} ${vbH * 0.63} V ${vbH * 0.9} Z"/>
+      `);
+      // L03: Stepped Inner Evergreen Arch Mat + Draped Scalloped Pine Bough Garland
+      planes.push(`
+        <path d="M ${vbW * 0.14} ${vbH * 0.43} Q ${vbW * 0.32} ${vbH * 0.53} ${cx} ${vbH * 0.46} Q ${vbW * 0.68} ${vbH * 0.53} ${vbW * 0.86} ${vbH * 0.43} V ${vbH * 0.49} Q ${vbW * 0.68} ${vbH * 0.58} ${cx} ${vbH * 0.51} Q ${vbW * 0.32} ${vbH * 0.58} ${vbW * 0.14} ${vbH * 0.49} Z" fill="${c3}"/>
+        <path fill-rule="evenodd" fill="${c3}" d="${outerRect} ${makeWindowHole(1.15)}"/>
+      `);
+      // L04: Sculpted Hearth Flames, Curved Stockings with Ivory Cuffs & Holly Berries
+      planes.push(`
+        <circle cx="${cx}" cy="${vbH * 0.48}" r="4" fill="${c4}"/>
+        <circle cx="${vbW * 0.31}" cy="${vbH * 0.51}" r="3.2" fill="${c4}"/>
+        <circle cx="${vbW * 0.69}" cy="${vbH * 0.51}" r="3.2" fill="${c4}"/>
+        <rect x="${vbW * 0.25}" y="${vbH * 0.48}" width="${vbW * 0.11}" height="6" rx="1" fill="${c5}"/>
+        <path d="M ${vbW * 0.26} ${vbH * 0.53} H ${vbW * 0.35} V ${vbH * 0.64} Q ${vbW * 0.35} ${vbH * 0.69} ${vbW * 0.4} ${vbH * 0.69} A 5 5 0 0 1 ${vbW * 0.4} ${vbH * 0.76} H ${vbW * 0.28} Q ${vbW * 0.26} ${vbH * 0.76} ${vbW * 0.26} ${vbH * 0.71} Z" fill="${c4}"/>
+        <rect x="${vbW * 0.64}" y="${vbH * 0.48}" width="${vbW * 0.11}" height="6" rx="1" fill="${c5}"/>
+        <path d="M ${vbW * 0.74} ${vbH * 0.53} H ${vbW * 0.65} V ${vbH * 0.64} Q ${vbW * 0.65} ${vbH * 0.69} ${vbW * 0.6} ${vbH * 0.69} A 5 5 0 0 0 ${vbW * 0.6} ${vbH * 0.76} H ${vbW * 0.72} Q ${vbW * 0.74} ${vbH * 0.76} ${vbW * 0.74} ${vbH * 0.71} Z" fill="${c4}"/>
+        <path d="M ${cx} ${vbH * 0.64} C ${cx + 15} ${vbH * 0.73}, ${cx + 13} ${vbH * 0.84}, ${cx} ${vbH * 0.88} C ${cx - 13} ${vbH * 0.84}, ${cx - 15} ${vbH * 0.73}, ${cx} ${vbH * 0.64} Z" fill="${c4}"/>
+        <path d="M ${cx} ${vbH * 0.71} C ${cx + 7} ${vbH * 0.77}, ${cx + 6} ${vbH * 0.84}, ${cx} ${vbH * 0.87} C ${cx - 6} ${vbH * 0.84}, ${cx - 7} ${vbH * 0.77}, ${cx} ${vbH * 0.71} Z" fill="${c5}" opacity="0.9"/>
+      `);
+    }
+
+    // L05: Top Precision Die-Cut Archival Proscenium Mat Sheet + Corner Filigree Notches + Colophon
+    const plaqueTxt = spec && spec.custom_text ? escapeSvgText(String(spec.custom_text).slice(0, 20)) : "";
+    const plaqueSvg = plaqueTxt
+      ? `<g>
+          <rect x="${vbW * 0.16}" y="${vbH - m - 16}" width="${vbW * 0.68}" height="20" fill="${c5}" stroke="#121210" stroke-width="1"/>
+          <text x="${cx}" y="${vbH - m - 3}" text-anchor="middle" font-family="monospace" font-size="9.5" font-weight="800" letter-spacing="1" fill="#121210">${plaqueTxt}</text>
+        </g>`
+      : "";
+
+    planes.push(`
+      <path fill-rule="evenodd" fill="${c5}" d="${outerRect} ${makeWindowHole(1.0)}"/>
+      <path d="M 9 22 V 9 H 22 M ${vbW - 22} 9 H ${vbW - 9} V 22" fill="none" stroke="rgba(18,18,16,0.28)" stroke-width="1.4"/>
+      <rect x="0.75" y="0.75" width="${vbW - 1.5}" height="${vbH - 1.5}" fill="none" stroke="rgba(18,18,16,0.34)" stroke-width="1.5"/>
+      <circle cx="14" cy="14" r="2" fill="#FF4D1C"/>
+      <text x="${vbW - 10}" y="${vbH - 7}" text-anchor="end" font-family="monospace" font-size="7" font-weight="800" letter-spacing="0.9" fill="rgba(18,18,16,0.58)">VIBECUT // 216 GSM</text>
+      ${plaqueSvg}
+    `);
+
+    return planes;
+  }
+
   function createController(bridge) {
     const instState = {
       illumination: "daylight", // "daylight" | "warm_2700k" | "cool_6000k"
@@ -122,6 +401,13 @@
       zSpreadPct: 56,
       tiltXDeg: 10,
       tiltYDeg: -14,
+
+      // Boot 6-Strata 3D Specimen Rig
+      previewFolioIdx: 0,
+      draftZPct: 64,
+      draftTiltX: 11,
+      draftTiltY: -16,
+
       hoveredLayerIdx: null,
       soloLayerIdx: null,
       dockSwapLayerIdx: null,
@@ -149,29 +435,43 @@
     const $ = (id) => (typeof document !== "undefined" ? document.getElementById(id) : null);
 
     /* ----------------------------------------------------------------
-     * Starter Cards CSS Swatch Fans & Welcome Tactile Spec Tokens
+     * Starter Specimen Folios (Inline 4-Layer SVGs + Stepped Colorplan)
      * ---------------------------------------------------------------- */
 
     function decorateStarterCards() {
       if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
-      document.querySelectorAll(".idea-card").forEach((card) => {
+      document.querySelectorAll(".idea-card").forEach((card, idx) => {
         if (card.querySelector(".idea-swatch-fan")) return;
+        const folio = SPECIMEN_FOLIOS[idx % SPECIMEN_FOLIOS.length];
         const palRaw = (card.dataset && card.dataset.ideaPalette) || "";
         const hexes = palRaw
           .split(",")
           .map((s) => s.trim())
           .filter((s) => /^#[0-9a-fA-F]{6}$/.test(s));
+
         const strongEl = card.querySelector("strong");
         const spanEl = card.querySelector("span");
         if (strongEl && spanEl) {
           spanEl.classList.add("idea-card-spec");
+          const thumbWrap = document.createElement("div");
+          thumbWrap.className = "idea-specimen-thumb";
+          thumbWrap.innerHTML = buildSpecimenMiniSvg(idx);
+
+          const codeBadge = document.createElement("span");
+          codeBadge.className = "idea-specimen-code";
+          codeBadge.textContent = `${folio.code} // 10L`;
+
           const copyWrap = document.createElement("div");
           copyWrap.className = "idea-card-copy";
+          copyWrap.appendChild(codeBadge);
           copyWrap.appendChild(strongEl);
           copyWrap.appendChild(spanEl);
+
           card.innerHTML = "";
+          card.appendChild(thumbWrap);
           card.appendChild(copyWrap);
         }
+
         if (hexes.length) {
           const fan = document.createElement("span");
           fan.className = "idea-swatch-fan";
@@ -184,7 +484,63 @@
           });
           card.appendChild(fan);
         }
+
+        const previewOnMat = () => {
+          if (bridge.getCurrentProject()) return;
+          instState.previewFolioIdx = idx % SPECIMEN_FOLIOS.length;
+          renderBoot3dSpecimen(bridge.getDraftSpec());
+        };
+        card.addEventListener("mouseenter", previewOnMat);
+        card.addEventListener("focus", previewOnMat);
       });
+    }
+
+    function renderBoot3dSpecimen(spec) {
+      const wrap = $("live-frame-svg-wrap");
+      const draftBezel = $("draft-mat-bezel");
+      if (!wrap) return;
+
+      if (draftBezel) {
+        draftBezel.dataset.illumination = instState.illumination;
+        draftBezel.dataset.matUnits = instState.matUnits;
+      }
+
+      const sp = spec || bridge.getDraftSpec() || {};
+      const folio = SPECIMEN_FOLIOS[instState.previewFolioIdx % SPECIMEN_FOLIOS.length];
+      const wMm = Number(sp.w_mm || (folio.preset === "6in" ? 152.4 : 127.0));
+      const hMm = Number(sp.h_mm || (folio.preset === "6in" ? 152.4 : 177.8));
+      const ratio = wMm / Math.max(hMm, 1.0);
+
+      const vbH = 320;
+      const vbW = Math.round(clamp(vbH * ratio, 200, 340));
+      const shortVp = typeof window !== "undefined" && window.innerHeight > 0 && window.innerHeight <= 800;
+      const dispH = shortVp ? 222 : 264;
+      const dispW = Math.round(clamp(dispH * ratio, 152, 286));
+      const effDispH = Math.round(dispW / Math.max(ratio, 0.25));
+
+      const planes = buildBoot6StrataPlanes(folio, sp, vbW, vbH);
+      const spreadPx = (instState.draftZPct / 100.0) * 14.5;
+
+      const stageHtml = planes
+        .map((inner, idx) => {
+          const zPx = ((idx - (planes.length - 1) * 0.5) * spreadPx).toFixed(1);
+          return `<svg class="boot-strata-plane" data-strata-idx="${idx}" viewBox="0 0 ${vbW} ${vbH}" style="transform:translate3d(0px,0px,${zPx}px)">${inner}</svg>`;
+        })
+        .join("");
+
+      wrap.innerHTML = `
+        <div class="boot-3d-rig" id="boot-3d-rig" style="width:${dispW}px;height:${effDispH}px;transform:rotateX(${instState.draftTiltX.toFixed(1)}deg) rotateY(${instState.draftTiltY.toFixed(1)}deg)">
+          ${stageHtml}
+        </div>
+      `;
+
+      const zReadout = $("draft-z-readout");
+      if (zReadout) zReadout.textContent = `Z-CALIPER ${instState.draftZPct}%`;
+      const stampEl = $("draft-specimen-stamp");
+      if (stampEl) {
+        const frameLbl = ((sp && sp.frame_shape) || folio.frame || "arch").toUpperCase();
+        stampEl.textContent = `${folio.code} // ${folio.shortTitle} · ${frameLbl}`;
+      }
     }
 
     function renderTactileSpecTokens(spec) {
@@ -194,10 +550,10 @@
 
       const presetOrder = ["5x7", "6in", "8x8", "4in"];
       const presetLabels = {
-        "5x7": '5×7" (127×178 mm)',
-        "6in": '6×6" (152×152 mm)',
-        "8x8": '8×8" (203×203 mm)',
-        "4in": '4" (102×102 mm)',
+        "5x7": '5×7" · 127×178MM',
+        "6in": '6×6" · 152×152MM',
+        "8x8": '8×8" · 203×203MM',
+        "4in": '4×4" · 102×102MM',
       };
       const curPreset = spec.size_preset && presetLabels[spec.size_preset] ? spec.size_preset : "5x7";
 
@@ -213,6 +569,7 @@
           btn.appendChild(k);
         }
         const v = document.createElement("span");
+        v.className = "tactile-token-val";
         v.textContent = text;
         btn.appendChild(v);
         btn.addEventListener("click", onClick);
@@ -220,7 +577,7 @@
       };
 
       host.appendChild(
-        mkToken("Size", presetLabels[curPreset], "Click to cycle Joy Xtra physical card size", () => {
+        mkToken("01 SIZE", presetLabels[curPreset], "Click to cycle Joy Xtra physical card dimensions", () => {
           const nextP = presetOrder[(presetOrder.indexOf(curPreset) + 1) % presetOrder.length];
           bridge.patchDraftSpec({ size_preset: nextP }, "size");
         })
@@ -228,9 +585,9 @@
 
       const frameOrder = ["arch", "oval", "scalloped", "none"];
       const curFrame = spec.frame_shape || "none";
-      const frameLbl = curFrame === "none" ? "Frameless" : `${curFrame[0].toUpperCase()}${curFrame.slice(1)} Frame`;
+      const frameLbl = curFrame === "none" ? "FRAMELESS" : `${curFrame.toUpperCase()} PROSCENIUM`;
       host.appendChild(
-        mkToken("Aperture", frameLbl, "Click to cycle die-cut frame aperture", () => {
+        mkToken("02 APERTURE", frameLbl, "Click to cycle die-cut frame aperture on the live 3D mat", () => {
           const nextF = frameOrder[(frameOrder.indexOf(curFrame) + 1) % frameOrder.length];
           bridge.patchDraftSpec({ frame_shape: nextF === "none" ? null : nextF }, "frame_shape");
         })
@@ -238,9 +595,9 @@
 
       const layerCycle = [8, 10, 12, 14];
       const curL = Number(spec.max_layers || 10);
-      const profLbl = spec.style_profile === "contour_relief" ? "Contour" : "Classic";
+      const profLbl = spec.style_profile === "contour_relief" ? "CONTOUR" : "CLASSIC";
       host.appendChild(
-        mkToken("Stack", `${curL}L · ${profLbl}`, "Click to cycle cardstock sheet depth", () => {
+        mkToken("03 STRATA", `${curL}L · ${profLbl}`, "Click to cycle cardstock Z-strata depth", () => {
           const idx = layerCycle.indexOf(curL);
           const nextL = layerCycle[(idx + 1) % layerCycle.length];
           const nextProf = nextL >= 14 ? "contour_relief" : "classic";
@@ -248,17 +605,28 @@
         })
       );
 
-      const topolLbl = spec.allow_multipiece_applique ? "Multi-Piece Appliqué" : "Zero-Tweezer 1-Piece";
+      const topolLbl = spec.allow_multipiece_applique ? "APPLIQUÉ" : "1-PC ≥1.0 MM";
       host.appendChild(
-        mkToken("Sheets", topolLbl, "Click to toggle single-piece intact sheets vs appliqué", () => {
+        mkToken("04 TSURI", topolLbl, "Click to toggle single-piece intact sheets vs multi-piece appliqué", () => {
           bridge.patchDraftSpec({ allow_multipiece_applique: !spec.allow_multipiece_applique }, "allow_multipiece_applique");
         })
       );
 
+      const isWarm = instState.illumination === "warm_2700k";
       host.appendChild(
-        mkToken("", "1:1 Cutting Mat ↗", "Open the calibrated 1:1 Joy Xtra Light-Table stage directly", () => {
-          bridge.openLightTablePreview();
-        }, true)
+        mkToken(
+          "05 OPTICS",
+          isWarm ? "2700K LIT ●" : "2700K REVEAL",
+          "Toggle darkened-room 2700K warm backlit chamber on the 1:1 cutting mat",
+          () => {
+            instState.illumination = instState.illumination === "warm_2700k" ? "daylight" : "warm_2700k";
+            renderBoot3dSpecimen(bridge.getDraftSpec());
+            renderMatRulersAndTelemetry(bridge.getCurrentProject(), bridge.getDraftSpec());
+            renderTactileSpecTokens(bridge.getDraftSpec());
+            bridge.saveUiPrefs({ illumination_mode: instState.illumination });
+          },
+          true
+        )
       );
     }
 
@@ -268,9 +636,17 @@
 
     function renderMatRulersAndTelemetry(proj, spec) {
       const bezel = $("joy-xtra-mat-bezel");
+      const draftBezel = $("draft-mat-bezel");
       const topRuler = $("mat-ruler-top");
       const leftRuler = $("mat-ruler-left");
+      const draftTopRuler = $("draft-mat-ruler-top");
+      const draftLeftRuler = $("draft-mat-ruler-left");
       const footer = $("mat-telemetry-footer");
+
+      if (draftBezel) {
+        draftBezel.dataset.illumination = instState.illumination;
+        draftBezel.dataset.matUnits = instState.matUnits;
+      }
       if (!bezel) return;
 
       bezel.dataset.illumination = instState.illumination;
@@ -281,38 +657,36 @@
       const wMm = Number((proj && proj.compiled_w_mm) || sp.w_mm || 127.0);
       const hMm = Number((proj && proj.compiled_h_mm) || sp.h_mm || 177.8);
 
-      if (topRuler && instState.matUnits !== "off") {
-        if (instState.matUnits === "in") {
-          topRuler.innerHTML = '<span>0"</span><span>2"</span><span>4"</span><span>6"</span><span>8.2" Safe</span>';
-        } else {
-          topRuler.innerHTML = "<span>0 mm</span><span>50</span><span>100</span><span>150</span><span>208.1 mm Safe</span>";
-        }
-      }
-      if (leftRuler && instState.matUnits !== "off") {
-        if (instState.matUnits === "in") {
-          leftRuler.innerHTML = '<span>0</span><span>3"</span><span>6"</span><span>9"</span><span>10.7"</span>';
-        } else {
-          leftRuler.innerHTML = "<span>0</span><span>70</span><span>140</span><span>210</span><span>271</span>";
-        }
-      }
+      const topMarkup =
+        instState.matUnits === "in"
+          ? '<span>0 IN</span><span>2"</span><span>4"</span><span>6"</span><span>8.2" SAFE</span>'
+          : "<span>0 MM</span><span>50</span><span>100</span><span>150</span><span>208.1 MM SAFE</span>";
+      const leftMarkup =
+        instState.matUnits === "in"
+          ? '<span>0</span><span>3"</span><span>6"</span><span>9"</span><span>10.7"</span>'
+          : "<span>0</span><span>70</span><span>140</span><span>210</span><span>271</span>";
+
+      if (topRuler && instState.matUnits !== "off") topRuler.innerHTML = topMarkup;
+      if (leftRuler && instState.matUnits !== "off") leftRuler.innerHTML = leftMarkup;
+      if (draftTopRuler && instState.matUnits !== "off") draftTopRuler.innerHTML = topMarkup;
+      if (draftLeftRuler && instState.matUnits !== "off") draftLeftRuler.innerHTML = leftMarkup;
 
       if (footer) {
         const wIn = (wMm / 25.4).toFixed(2);
         const hIn = (hMm / 25.4).toFixed(2);
         const stockFit = describeStockFit(wMm, hMm);
         const wasmOk = Boolean(proj && proj.wasm_pass);
-        const topol = sp.allow_multipiece_applique ? "Multi-Piece Appliqué" : "Zero-Tweezer 1-Piece";
+        const topol = sp.allow_multipiece_applique ? "APPLIQUÉ" : "1-PIECE ≥1.0 MM";
         footer.innerHTML = `
-          <span>${wMm.toFixed(1)} × ${hMm.toFixed(1)} mm (${wIn} × ${hIn}") · Max ${JOY_XTRA_SAFE_W_MM}×${JOY_XTRA_SAFE_H_MM} mm</span>
+          <span>${wMm.toFixed(1)} × ${hMm.toFixed(1)} MM (${wIn} × ${hIn}") · BED ${JOY_XTRA_SAFE_W_MM}×${JOY_XTRA_SAFE_H_MM} MM</span>
           <span class="mat-telemetry-pills">
-            <span class="mat-cal-badge">${wasmOk ? "1:1 True-Size · 0.000 mm Drift ✓" : "1:1 Joy Xtra Calibrated"}</span>
+            <span class="mat-cal-badge">${wasmOk ? "1:1 TRUE-SIZE · 0.000 MM DRIFT ✓" : "1:1 JOY XTRA CALIBRATED"}</span>
             <span class="mat-stock-badge">${stockFit}</span>
             <span class="mat-stock-badge">${topol}</span>
           </span>
         `;
       }
 
-      // Sync toolbar button active states
       document.querySelectorAll("[data-lt-illum]").forEach((b) => {
         const act = b.dataset.ltIllum === instState.illumination;
         b.classList.toggle("active", act);
@@ -330,7 +704,7 @@
       });
       const unitBtn = $("lt-units-toggle-btn");
       if (unitBtn) {
-        const lbl = instState.matUnits === "mm" ? "Mat: mm" : instState.matUnits === "in" ? "Mat: in" : "Mat: Clean";
+        const lbl = instState.matUnits === "mm" ? "MAT: MM" : instState.matUnits === "in" ? "MAT: IN" : "MAT: CLEAN";
         unitBtn.textContent = lbl;
       }
       const annBtn = $("stage-annotate-toggle-btn");
@@ -408,7 +782,7 @@
       if (!stackEl || !proj) return;
       const parsed = instState.parsedSvg || (await ensureProjectSvgLoaded(proj));
       if (!parsed || !parsed.groups.length) {
-        stackEl.innerHTML = '<p class="empty-hint">Loading 1:1 SVG cardstock planes…</p>';
+        stackEl.innerHTML = '<p class="empty-hint">Loading 1:1 SVG cardstock strata…</p>';
         return;
       }
       const sp = proj.spec || {};
@@ -446,7 +820,7 @@
       });
 
       const zReadout = $("theater-z-readout");
-      if (zReadout) zReadout.textContent = `Z-Fan ${instState.zSpreadPct}%`;
+      if (zReadout) zReadout.textContent = `Z-FAN ${instState.zSpreadPct}%`;
     }
 
     /* ----------------------------------------------------------------
@@ -574,8 +948,15 @@
       const titleEl = $("region-popover-title");
       const coordsEl = $("region-popover-coords");
       const inputEl = $("region-popover-input");
-      if (titleEl) titleEl.textContent = `Region #${pin.id} · ${pin.label}`;
-      if (coordsEl) coordsEl.textContent = `[${pin.bbox_1000.join(", ")}]`;
+      const proj = bridge.getCurrentProject();
+      const sp = (proj && proj.spec) || bridge.getDraftSpec() || {};
+      const wMm = Number((proj && proj.compiled_w_mm) || sp.w_mm || 127.0);
+      const hMm = Number((proj && proj.compiled_h_mm) || sp.h_mm || 177.8);
+      const [y0, x0, y1, x1] = pin.bbox_1000;
+      const boxWMm = Math.max(1.0, ((x1 - x0) / 1000.0) * wMm).toFixed(1);
+      const boxHMm = Math.max(1.0, ((y1 - y0) / 1000.0) * hMm).toFixed(1);
+      if (titleEl) titleEl.textContent = `R-0${pin.id} // Region #${pin.id} · ${pin.label}`;
+      if (coordsEl) coordsEl.textContent = `${boxWMm} × ${boxHMm} MM`;
       if (inputEl) {
         inputEl.value = pin.comment || "";
         inputEl.focus();
@@ -665,7 +1046,7 @@
     }
 
     /* ----------------------------------------------------------------
-     * Docked Active Cardstock Swatch Fan (In-Situ 1-Click Recoloring)
+     * Docked Active Colorplan Swatch Fan (In-Situ 1-Click Recoloring)
      * ---------------------------------------------------------------- */
 
     function renderDockedSwatchFan(proj) {
@@ -691,7 +1072,7 @@
         tab.type = "button";
         tab.className = `dock-paper-tab${instState.dockSwapLayerIdx === idx ? " active" : ""}`;
         tab.dataset.dockLayer = String(idx);
-        tab.title = `L${String(idx).padStart(2, "0")} · ${sw.swatch_name || hx} (${fin.replace(/_/g, " ")}) — click to swap from craft stash`;
+        tab.title = `L${String(idx).padStart(2, "0")} · ${sw.swatch_name || hx} (${fin.replace(/_/g, " ")}) — click to swap from Colorplan stash`;
 
         const chip = document.createElement("span");
         chip.className = `dock-paper-chip${fin !== "matte" ? ` swatch-chip-dot--${fin}` : ""}`;
@@ -735,7 +1116,7 @@
 
       const head = document.createElement("div");
       head.className = "dock-stash-head";
-      head.innerHTML = `<span>Swap L${String(lidx).padStart(2, "0")} (${(curSw && curSw.swatch_name) || "Sheet"}) from 72-Color Craft Stash</span>`;
+      head.innerHTML = `<span>SWAP L${String(lidx).padStart(2, "0")} (${(curSw && curSw.swatch_name) || "SHEET"}) // 72-COLORPLAN STASH</span>`;
       const closeBtn = document.createElement("button");
       closeBtn.type = "button";
       closeBtn.className = "btn btn-ghost btn-xs";
@@ -777,7 +1158,7 @@
     }
 
     /* ----------------------------------------------------------------
-     * Stash & Layers: Z-Depth Frame Rebate Gauge & Squint-Test ΔL*
+     * Stash & QA: Z-Depth Frame Rebate Gauge & Squint-Test ΔL*
      * ---------------------------------------------------------------- */
 
     function renderZRebateAndSquintPhysics(proj) {
@@ -793,7 +1174,6 @@
         return;
       }
 
-      // 1. Z-Depth Frame Rebate Budget (paper 0.25mm + foam spacers)
       const foamMm = Number(sp.zone_foam_mm || 0.8);
       let totalZMm = 0.0;
       swatches.forEach((sw, idx) => {
@@ -808,7 +1188,7 @@
       zCard.innerHTML = `
         <div class="workbench-card-header" style="margin-bottom:4px">
           <div>
-            <h3>Shadowbox Frame Rebate Depth Budget</h3>
+            <h3>Z-CALIPER // SHADOWBOX FRAME REBATE GAUGE</h3>
             <p class="field-hint">${
               totalZMm <= 9.0
                 ? "Fits Joy Xtra paper frames, Michaels Studio Decor & IKEA SANNAHED — back latches cleanly with zero crush."
@@ -817,19 +1197,18 @@
                   : "Deep relief stack — use IKEA SANNAHED (18.0 mm) deep rebate frame."
             }</p>
           </div>
-          <span class="slider-badge">${totalZMm.toFixed(1)} mm stack</span>
+          <span class="slider-badge">${totalZMm.toFixed(1)} MM STACK</span>
         </div>
         <div class="z-rebate-bar-track">
           <div class="z-rebate-bar-fill${warn ? " z-rebate-bar-fill--warn" : ""}" style="width:${pct18.toFixed(1)}%"></div>
         </div>
         <div class="z-rebate-benchmarks">
-          <span>${totalZMm <= 9.0 ? "✓" : "•"} Paper Box 9.0 mm</span>
-          <span>${totalZMm <= 12.7 ? "✓" : "•"} Michaels Studio Decor 12.7 mm</span>
-          <span>${totalZMm <= 18.0 ? "✓" : "⚠"} IKEA SANNAHED 18.0 mm</span>
+          <span>${totalZMm <= 9.0 ? "✓" : "•"} PAPER BOX 9.0 MM</span>
+          <span>${totalZMm <= 12.7 ? "✓" : "•"} MICHAELS 12.7 MM</span>
+          <span>${totalZMm <= 18.0 ? "✓" : "⚠"} SANNAHED 18.0 MM</span>
         </div>
       `;
 
-      // 2. Adjacent-Layer Squint Test (CIE L* Luminance Separation)
       if (swatches.length < 2) {
         sqStrip.classList.add("hidden");
         return;
@@ -856,11 +1235,11 @@
       sqStrip.innerHTML = `
         <div class="workbench-card-header" style="margin-bottom:2px">
           <div>
-            <h3>"Squint Test" Adjacent-Layer Contrast Guardrail</h3>
+            <h3>SQUINT TEST // ADJACENT-STRATA LUMINANCE (ΔL*)</h3>
             <p class="field-hint">${
               lowPairs === 0
                 ? "All adjacent cardstock sheets maintain crisp figure-ground luminance separation."
-                : `${lowPairs} adjacent sheet pair(s) have tight brightness contrast (ΔL* < 10) — toggle Squint L* lens on the Light Table before cutting.`
+                : `${lowPairs} adjacent sheet pair(s) have tight brightness contrast (ΔL* < 10) — check Squint L* lens on the Light Table.`
             }</p>
           </div>
         </div>
@@ -917,7 +1296,7 @@
         const vbW = vbParts.length === 4 && vbParts[2] > 0 ? vbParts[2] : 360;
         const vbH = vbParts.length === 4 && vbParts[3] > 0 ? vbParts[3] : 504;
         const ratio = vbW / Math.max(vbH, 1);
-        const dispH = 216;
+        const dispH = 212;
         const dispW = Math.round(clamp(dispH * ratio, 130, 230));
         const effDispH = Math.round(dispW / Math.max(ratio, 0.2));
         const gIdx = Math.min(step, parsed.groups.length - 1);
@@ -928,7 +1307,7 @@
           }
         }
         parts.push(
-          `<g style="${instState.benchSpotDiff ? "filter:drop-shadow(0 0 6px #ff2d55)" : ""}">${
+          `<g style="${instState.benchSpotDiff ? "filter:drop-shadow(0 0 6px #ff4d1c)" : ""}">${
             parsed.groups[gIdx].outerSvg || parsed.groups[gIdx].innerSvg || ""
           }</g>`
         );
@@ -936,7 +1315,7 @@
       } else {
         sheetSvgMarkup = `
           <svg width="165" height="220" style="width:165px;height:220px" viewBox="0 0 180 240" role="img" aria-label="Assembly Step ${step + 1} Cardstock Sheet">
-            <rect x="10" y="10" width="160" height="220" rx="10" fill="${sw.swatch_hex || "#1B432C"}" stroke="rgba(255,255,255,0.4)" stroke-width="2"/>
+            <rect x="10" y="10" width="160" height="220" rx="2" fill="${sw.swatch_hex || "#1B432C"}" stroke="rgba(255,255,255,0.4)" stroke-width="2"/>
             <ellipse cx="90" cy="116" rx="${Math.max(24, 62 - step * 6)}" ry="${Math.max(32, 82 - step * 7)}" fill="rgba(0,0,0,0.22)"/>
           </svg>
         `;
@@ -949,14 +1328,39 @@
             ? "Flush Appliqué / Sub-Stack — dot precision needle-tip low-water glue on back (no foam)."
             : "Foam Elevation — flip face-DOWN & apply ≥3.0 mm perimeter strips + ≥4×4 mm anti-sag pads 4 mm back from cut rims.";
 
+      const foamJigSvg = `<svg class="bench-foam-rim-overlay" viewBox="0 0 200 260" aria-hidden="true">
+        <defs>
+          <pattern id="vc-back-hatch" width="10" height="10" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+            <line x1="0" y1="0" x2="0" y2="10" stroke="rgba(255,184,48,0.16)" stroke-width="1"/>
+          </pattern>
+        </defs>
+        <rect x="14" y="12" width="172" height="236" fill="url(#vc-back-hatch)" stroke="rgba(255,184,48,0.55)" stroke-width="1" stroke-dasharray="4 3"/>
+        <!-- Corner Registration Pinholes (Clear Open Corner Zones) -->
+        <circle cx="21" cy="20" r="3.2" fill="none" stroke="#FFB830" stroke-width="1.3"/>
+        <circle cx="179" cy="20" r="3.2" fill="none" stroke="#FFB830" stroke-width="1.3"/>
+        <circle cx="21" cy="240" r="3.2" fill="none" stroke="#FFB830" stroke-width="1.3"/>
+        <circle cx="179" cy="240" r="3.2" fill="none" stroke="#FFB830" stroke-width="1.3"/>
+        <!-- Top & Bottom >= 3.5 mm Physical White PE Foam Strips (Inset clear of pinholes) -->
+        <rect x="33" y="17" width="134" height="8.5" rx="1" fill="#FAF7F0" stroke="#FF4D1C" stroke-width="1.2"/>
+        <rect x="33" y="234.5" width="134" height="8.5" rx="1" fill="#FAF7F0" stroke="#FF4D1C" stroke-width="1.2"/>
+        <!-- Left & Right >= 3.5 mm Physical White PE Foam Strips -->
+        <rect x="18" y="33" width="8.5" height="194" rx="1" fill="#FAF7F0" stroke="#FF4D1C" stroke-width="1.2"/>
+        <rect x="173.5" y="33" width="8.5" height="194" rx="1" fill="#FAF7F0" stroke="#FF4D1C" stroke-width="1.2"/>
+        <!-- 4.5 x 4.5 mm Mid-Span Anti-Sag Bridge Pads -->
+        <rect x="93.5" y="36" width="13" height="13" rx="1" fill="#FAF7F0" stroke="#FFB830" stroke-width="1.2"/>
+        <rect x="93.5" y="211" width="13" height="13" rx="1" fill="#FAF7F0" stroke="#FFB830" stroke-width="1.2"/>
+        <rect x="35" y="123.5" width="13" height="13" rx="1" fill="#FAF7F0" stroke="#FFB830" stroke-width="1.2"/>
+        <rect x="152" y="123.5" width="13" height="13" rx="1" fill="#FAF7F0" stroke="#FFB830" stroke-width="1.2"/>
+      </svg>`;
+
       player.innerHTML = `
         <div class="bench-step-nav">
           <div class="bench-step-title-wrap">
-            <span class="bench-step-kicker">Back-to-Front Assembly · Step ${step + 1} of ${n} (SVG L${String(sw.layer_idx).padStart(2, "0")})</span>
+            <span class="bench-step-kicker">VIBECUT BENCH // Step ${step + 1} of ${n} · SVG L${String(sw.layer_idx).padStart(2, "0")}</span>
             <span class="bench-step-heading">${sw.swatch_name || sw.swatch_hex} · ${roleClean}</span>
           </div>
           <div class="lt-tool-cluster">
-            <button type="button" id="bench-prev-btn" class="btn btn-secondary btn-xs" ${step === 0 ? "disabled" : ""}>← Prev Sheet</button>
+            <button type="button" id="bench-prev-btn" class="btn btn-secondary btn-xs" ${step === 0 ? "disabled" : ""}>← Prev</button>
             <button type="button" id="bench-next-btn" class="btn btn-primary btn-xs" ${step >= n - 1 ? "disabled" : ""}>Next Sheet →</button>
           </div>
         </div>
@@ -964,45 +1368,47 @@
         <div class="lt-tool-cluster" style="justify-content:space-between">
           <div class="lt-pill-group" role="group" aria-label="Sheet Face Orientation">
             <button type="button" id="bench-face-front-btn" class="lt-pill-btn${!instState.benchFlippedBack ? " active" : ""}">
-              Front View (Align &amp; Stack Face-Up)
+              Front // Face-Up
             </button>
             <button type="button" id="bench-flip-toggle-btn" class="lt-pill-btn${instState.benchFlippedBack ? " active" : ""}">
-              ↺ Flip Face-Down (Stick Foam on Back)
+              ↺ Flip Back // Foam Jig
             </button>
           </div>
           <button type="button" id="bench-spot-diff-btn" class="btn btn-ghost btn-xs" aria-pressed="${instState.benchSpotDiff ? "true" : "false"}">
-            ${instState.benchSpotDiff ? "✓ Contour Highlighted" : "Spot Unique Contour"}
+            ${instState.benchSpotDiff ? "✓ Contour Lit" : "Spot Contour"}
           </button>
         </div>
 
         <div class="bench-step-stage${instState.benchFlippedBack ? " is-flipped-back" : ""}" id="bench-step-stage">
           ${
             instState.benchFlippedBack
-              ? `<div class="bench-flip-banner" id="bench-flip-banner">↺ BACK OF SHEET (MIRRORED L↔R) — Apply ${
-                  bond === "FLAT_GLUE" ? "needle-tip glue" : "≥ 3.0 mm foam strips"
-                } inside dashed safe zone so nothing peeks from 45° side angles</div>`
+              ? `<div class="bench-flip-banner" id="bench-flip-banner">↺ BACKSIDE (MIRRORED L↔R) — Place ${
+                  bond === "FLAT_GLUE" ? "precision needle-tip glue" : "white ≥ 3.0 mm PE foam strips & pads"
+                } on marked guides (4 mm inset from cut rims)</div>`
               : ""
           }
-          <div class="bench-sheet-canvas${instState.benchFlippedBack ? " mirrored" : ""}" id="bench-sheet-canvas">
-            ${sheetSvgMarkup}
-            ${instState.benchFlippedBack && step > 0 && bond !== "BASE_SHEET" ? '<div class="bench-foam-rim-overlay"></div>' : ""}
+          <div class="bench-vellum-pad">
+            <div class="bench-sheet-canvas${instState.benchFlippedBack ? " mirrored" : ""}" id="bench-sheet-canvas">
+              ${sheetSvgMarkup}
+              ${instState.benchFlippedBack && step > 0 && bond !== "BASE_SHEET" ? foamJigSvg : ""}
+            </div>
           </div>
         </div>
 
         <div class="bench-ritual-cards">
           <div class="bench-ritual-card">
-            <strong>1. Unload Flat (Zero Curl)</strong>
+            <strong>01 // UNLOAD FLAT</strong>
             Flip sticky Cricut mat face-down on table and roll the mat away from the cardstock.
           </div>
           <div class="bench-ritual-card">
-            <strong>2. Spacer / Adhesive</strong>
+            <strong>02 // Z-SPACER</strong>
             ${bondInstruction}
           </div>
           <div class="bench-ritual-card">
-            <strong>3. One-Touch Alignment</strong>
+            <strong>03 // REGISTRATION</strong>
             ${
               step === n - 1
-                ? "Final front frame: wipe inner shadowbox glass for lint/pet hair before latching back!"
+                ? "Final front frame: wipe inner shadowbox glass for lint before latching back."
                 : "Align top-left corner & registration pinholes BEFORE pressing foam down."
             }
           </div>
@@ -1092,7 +1498,7 @@
         item.innerHTML = `
           <div class="mat-queue-top">
             <span class="mat-queue-swatch${g.finish !== "matte" ? ` swatch-chip-dot--${g.finish}` : ""}" style="background:${g.hex}"></span>
-            <span class="mat-queue-title">Mat ${mIdx + 1} · ${g.name}</span>
+            <span class="mat-queue-title">MAT ${String(mIdx + 1).padStart(2, "0")} // ${g.name}</span>
           </div>
           <div class="mat-queue-meta">${g.layers.join(", ")}${multiNote}</div>
           <div class="mat-queue-recipe">${rec.mat} · ${rec.dial}</div>
@@ -1108,11 +1514,12 @@
     function bindInstrumentEvents() {
       decorateStarterCards();
 
-      // Optical Light-Table toolbar
       document.querySelectorAll("[data-lt-illum]").forEach((btn) => {
         btn.addEventListener("click", () => {
           instState.illumination = btn.dataset.ltIllum || "daylight";
+          renderBoot3dSpecimen(bridge.getDraftSpec());
           renderMatRulersAndTelemetry(bridge.getCurrentProject(), bridge.getDraftSpec());
+          renderTactileSpecTokens(bridge.getDraftSpec());
           bridge.saveUiPrefs({ illumination_mode: instState.illumination });
         });
       });
@@ -1146,7 +1553,37 @@
         });
       }
 
-      // Paper-Theater Z-Spread & Pointer Parallax
+      const draftZSlider = $("draft-z-slider");
+      if (draftZSlider) {
+        draftZSlider.addEventListener("input", () => {
+          instState.draftZPct = Number(draftZSlider.value || 64);
+          renderBoot3dSpecimen(bridge.getDraftSpec());
+        });
+      }
+
+      const draftBezel = $("draft-mat-bezel");
+      if (draftBezel) {
+        draftBezel.addEventListener("mousemove", (e) => {
+          if (document.getElementById("__cs_freeze_css")) return;
+          const r = draftBezel.getBoundingClientRect();
+          if (!r.width || !r.height) return;
+          const nx = ((e.clientX - r.left) / r.width - 0.5) * 2;
+          const ny = ((e.clientY - r.top) / r.height - 0.5) * 2;
+          instState.draftTiltY = clamp(-13 + nx * 13, -26, 26);
+          instState.draftTiltX = clamp(9 - ny * 11, -20, 22);
+          const rig = $("boot-3d-rig");
+          if (rig) {
+            rig.style.transform = `rotateX(${instState.draftTiltX.toFixed(1)}deg) rotateY(${instState.draftTiltY.toFixed(1)}deg)`;
+          }
+        });
+        draftBezel.addEventListener("mouseleave", () => {
+          instState.draftTiltX = 9;
+          instState.draftTiltY = -13;
+          const rig = $("boot-3d-rig");
+          if (rig) rig.style.transform = "rotateX(9.0deg) rotateY(-13.0deg)";
+        });
+      }
+
       const zSlider = $("theater-z-slider");
       if (zSlider) {
         zSlider.addEventListener("input", () => {
@@ -1183,11 +1620,10 @@
         });
       }
 
-      // Draft Light-Table Direct Manipulation on Live SVG Frame
       const liveSvgWrap = $("live-frame-svg-wrap");
       if (liveSvgWrap) {
         liveSvgWrap.style.cursor = "pointer";
-        liveSvgWrap.title = "Click directly on the paper sheet to cycle Arch → Oval → Scalloped → Frameless";
+        liveSvgWrap.title = "Click directly on the 3D paper specimen to cycle Arch → Oval → Scalloped → Frameless";
         liveSvgWrap.addEventListener("click", () => {
           const sp = bridge.getDraftSpec() || {};
           const order = ["arch", "oval", "scalloped", "none"];
@@ -1197,7 +1633,6 @@
         });
       }
 
-      // Spatial Region Highlighter (Native Nano Banana Visual Prompting)
       const annToggle = $("stage-annotate-toggle-btn");
       if (annToggle) {
         annToggle.addEventListener("click", () => setAnnotatingMode(!instState.annotating));
@@ -1249,7 +1684,6 @@
           let y1 = Math.max(sy, ey);
           let x0 = Math.min(sx, ex);
           let x1 = Math.max(sx, ex);
-          // Single-click spot highlight creates a clean 22% regional callout centered at click
           if (y1 - y0 < 24 && x1 - x0 < 24) {
             y0 = clamp(sy - 110, 0, 880);
             y1 = clamp(y0 + 220, y0 + 40, 1000);
@@ -1289,7 +1723,6 @@
         });
       }
 
-      // Bench Assembly mode switcher
       document.querySelectorAll("[data-bench-mode]").forEach((btn) => {
         btn.addEventListener("click", () => {
           instState.benchMode = btn.dataset.benchMode || "interactive";
@@ -1297,7 +1730,6 @@
         });
       });
 
-      // Topbar Light-Table quick toggle & MCP Host Chat Deck toggle
       const ltToggleBtn = $("toggle-light-table-btn");
       if (ltToggleBtn) {
         ltToggleBtn.addEventListener("click", () => bridge.toggleLightTablePeek());
@@ -1319,10 +1751,14 @@
       init() {
         bindInstrumentEvents();
         renderTactileSpecTokens(bridge.getDraftSpec());
+        renderBoot3dSpecimen(bridge.getDraftSpec());
         renderMatRulersAndTelemetry(null, bridge.getDraftSpec());
       },
       onDraftSpecUpdated(spec) {
         renderTactileSpecTokens(spec);
+        if (!bridge.getCurrentProject()) {
+          renderBoot3dSpecimen(spec);
+        }
         renderMatRulersAndTelemetry(bridge.getCurrentProject(), spec);
       },
       onProjectRendered(proj, { prevProjectId = null } = {}) {
@@ -1335,6 +1771,7 @@
           closePinCommentPopover();
           renderComposerRegionPins();
           renderDockedSwatchFan(null);
+          renderBoot3dSpecimen(bridge.getDraftSpec());
           renderMatRulersAndTelemetry(null, bridge.getDraftSpec());
           return;
         }
@@ -1351,7 +1788,6 @@
                 target_artifact: p.target_artifact || "source_img",
               }))
             : [];
-          // Auto-engage warm 2700K glow on LED lightboxes!
           if (proj.spec && proj.spec.mode === "led_lightbox") {
             instState.illumination = "warm_2700k";
           }
@@ -1395,7 +1831,9 @@
         if (prefs.mat_units && ["mm", "in", "off"].includes(prefs.mat_units)) {
           instState.matUnits = prefs.mat_units;
         }
+        renderBoot3dSpecimen(bridge.getDraftSpec());
         renderMatRulersAndTelemetry(bridge.getCurrentProject(), bridge.getDraftSpec());
+        renderTactileSpecTokens(bridge.getDraftSpec());
       },
       getActiveRegionAnnotations() {
         return instState.regionPins.map((p) => ({ ...p, bbox_1000: [...p.bbox_1000] }));

@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
-  <title>Cardstock Studio — Paper-Craft Atelier &amp; Cricut Joy Xtra Assistant</title>
+  <title>VIBECUT &mdash; 1:1 Die-Cut Paper-Relief Atelier &amp; Cricut Joy Xtra Instrument</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Cpath d='M2 2H29L34 7V34H2V2Z' fill='%230B0D10' stroke='%23F4F1EA' stroke-width='2'/%3E%3Cpath d='M6 30V15C6 10.6 9.6 7 14 7H23V30H6Z' fill='%2316C784'/%3E%3Cpath d='M11 30V17C11 13.7 13.7 11 17 11H26V30H11Z' fill='%23F4F1EA'/%3E%3Cpath d='M22 4L32 14L20 26H15V21L22 4Z' fill='%23FF4D1C'/%3E%3Ccircle cx='7.5' cy='7.5' r='1.5' fill='%23FFB830'/%3E%3C/svg%3E" />
   <script>
     (function () {
       try {
@@ -26,19 +27,24 @@
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <span class="swatch-stack swatch-1"></span>
-          <span class="swatch-stack swatch-2"></span>
-          <span class="swatch-stack swatch-3"></span>
+          <svg class="vibecut-logo-svg" width="34" height="34" viewBox="0 0 36 36" fill="none">
+            <path d="M2 2H28.5L34 7.5V34H2V2Z" fill="#0B0D10" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M6 30V15C6 10.58 9.58 7 14 7H22.5V30H6Z" fill="#129968"/>
+            <path d="M10.5 30V17C10.5 13.69 13.19 11 16.5 11H25.5V30H10.5Z" fill="#F4F1EA"/>
+            <path d="M15 30V20.5C15 18.57 16.57 17 18.5 17H25.5V30H15Z" fill="#0B0D10"/>
+            <path d="M21.5 3.5L32 14L20 26H14.5V20.5L21.5 3.5Z" fill="var(--vc-signal, #FF4D1C)"/>
+            <circle cx="7.5" cy="7.5" r="1.4" fill="#FFB830"/>
+          </svg>
         </div>
         <div class="brand-text">
-          <h1>Cardstock Studio</h1>
-          <p class="brand-subtitle">Paper-Craft Creative Partner &bull; Cricut Joy Xtra</p>
+          <h1><span class="brand-wordmark">VIBECUT</span> <span class="brand-slash">//</span> <span class="brand-unit">SYS&middot;JX-208</span></h1>
+          <p class="brand-subtitle">1:1 DIE-CUT RELIEF ARCHITECTURE &bull; CAL 0.000 MM</p>
         </div>
       </div>
 
       <div class="topbar-center">
-        <span id="active-session-pill" class="session-pill" title="New Craft Session">
-          <span id="active-session-pill-text" class="session-pill-text">New Craft Session</span>
+        <span id="active-session-pill" class="session-pill" title="VIBECUT // NEW SPECIMEN">
+          <span id="active-session-pill-text" class="session-pill-text">JOB // VC-001 &middot; SPECIMEN DESK</span>
         </span>
       </div>
 
@@ -46,20 +52,20 @@
         <button id="mcp-toggle-chat-deck-btn" type="button" class="btn btn-ghost btn-sm hidden" aria-expanded="false" title="Toggle inline prompt deck inside MCP host pane">
           Prompt Deck
         </button>
-        <button id="new-craft-btn" type="button" class="btn btn-ghost btn-sm" title="Start a fresh design conversation">
-          + New Craft
+        <button id="new-craft-btn" type="button" class="btn btn-ghost btn-sm" title="Start a fresh VibeCut specimen">
+          + New Cut
         </button>
         <button id="toggle-projects-btn" type="button" class="btn btn-secondary btn-sm" aria-expanded="false">
-          Saved Crafts <span id="projects-count-badge" class="count-badge">0</span>
+          Archive <span id="projects-count-badge" class="count-badge">0</span>
         </button>
         <button id="toggle-controls-btn" type="button" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="studio-controls-drawer">
-          Controls <span id="revealed-controls-count" class="count-badge hidden">0</span>
+          Specs <span id="revealed-controls-count" class="count-badge hidden">0</span>
         </button>
         <button id="theme-toggle-btn" type="button" class="btn btn-ghost btn-sm theme-toggle-btn" aria-label="Toggle color theme" title="Color theme: System (Auto)">
           <span id="theme-toggle-icon" class="theme-toggle-icon" aria-hidden="true"></span>
           <span id="theme-toggle-label">Auto</span>
         </button>
-        <span id="server-status-pill" class="status-pill status-pill--muted" title="Studio backend connection">
+        <span id="server-status-pill" class="status-pill status-pill--muted" title="VibeCut runtime &amp; Gemini connection">
           <span class="status-dot"></span>
           <span id="server-status-text">Connecting&hellip;</span>
         </span>
@@ -93,11 +99,11 @@
     <main class="atelier-main atelier-main--minimal" id="atelier-main">
       <!-- Emergent Studio Sidebar (progressive control disclosure) -->
       <div id="controls-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
-      <aside id="studio-controls-drawer" class="controls-drawer emergent-sidebar hidden" aria-label="Studio Controls" aria-hidden="true">
+      <aside id="studio-controls-drawer" class="controls-drawer emergent-sidebar hidden" aria-label="VibeCut Parameter Rack" aria-hidden="true">
         <div class="controls-drawer-header">
           <div>
-            <h2>Craft Controls</h2>
-            <p id="sidebar-controls-subtitle" class="field-hint">Revealed as we shape your brief.</p>
+            <h2>PARAMETER RACK</h2>
+            <p id="sidebar-controls-subtitle" class="field-hint">Emergent 1:1 die-cut tolerances.</p>
           </div>
           <button id="close-controls-btn" type="button" class="btn btn-ghost btn-xs">Hide</button>
         </div>
@@ -181,7 +187,7 @@
               </div>
               <div class="field" id="pack-field">
                 <select id="pack-select" name="pack_theme" aria-label="Cardstock Color Pack">
-                  <option value="Custom_72_Swatch" selected>Full 72-Swatch Cardstock Library</option>
+                  <option value="Custom_72_Swatch" selected>72-Swatch Colorplan Library</option>
                   <option value="Autumn_Terracotta">Autumn Terracotta (5-Sheet Pack)</option>
                   <option value="Coastal_Breeze">Coastal Breeze (5-Sheet Pack)</option>
                   <option value="Pastel_Nursery">Pastel Nursery (5-Sheet Pack)</option>
@@ -437,17 +443,17 @@
       <!-- Primary Pane: Conversational Creative Partner (centered on blank-canvas entry) -->
       <section class="chat-pane" id="chat-pane" aria-label="Design Conversation">
         <div class="chat-scroll" id="chat-scroll">
-          <!-- Calm Minimal Blank-Canvas Welcome -->
+          <!-- VibeCut Swiss Architectural Brief Masthead -->
           <div id="chat-welcome" class="chat-welcome">
             <div class="welcome-caliper-rule">
               <span class="welcome-caliper-dot" aria-hidden="true"></span>
-              <span>1:1 Cricut Joy Xtra Light-Table &amp; Paper-Craft Atelier</span>
+              <span>ONTOLOGY OF THE CUT &middot; 216 GSM &middot; &ge;1.0 MM TSURI</span>
             </div>
-            <p class="welcome-eyebrow">Cardstock Atelier</p>
-            <h2 class="welcome-title">What shall we cut and layer today?</h2>
+            <p class="welcome-eyebrow">1:1 RELIEF ARCHITECTURE // CRICUT JOY XTRA</p>
+            <h2 class="welcome-title">Cut <em>space</em> into layered paper.</h2>
             <p class="welcome-lead">
-              Describe a shadow box, LED lightbox, card, or topper &mdash; or tap a physical paper spec below.
-              Highlight any area on a mockup to guide localized Nano Banana edits.
+              Commission a 6-to-16-strata shadow box, backlit 2700K diorama, or zero-tweezer card calibrated to 0.000 mm &mdash;
+              or highlight any region directly on the mat to steer localized Nano Banana edits.
             </p>
           </div>
 
@@ -459,8 +465,8 @@
             <div class="tool-activity-top">
               <span class="tool-spinner" aria-hidden="true"></span>
               <div class="tool-activity-copy">
-                <strong id="tool-activity-label">Working in studio&hellip;</strong>
-                <span id="tool-activity-detail">Preparing cardstock procedure</span>
+                <strong id="tool-activity-label">VIBECUT // Compiling craft stage&hellip;</strong>
+                <span id="tool-activity-detail">Running 1:1 cardstock physics</span>
               </div>
               <span id="tool-activity-elapsed" class="tool-activity-elapsed">0s</span>
               <button id="progress-cancel-btn" type="button" class="btn btn-ghost btn-xs">Cancel</button>
@@ -493,16 +499,20 @@
             <textarea
               id="chat-input"
               rows="2"
-              placeholder="Describe what your cardstock shadow box should depict..."
-              aria-label="Message Cardstock Studio assistant"
+              placeholder="Brief a shadow box, 2700K lightbox, or topper..."
+              aria-label="Message VibeCut Atelier Director"
             ></textarea>
             <button id="chat-send-btn" type="submit" class="btn btn-primary composer-send-btn">
-              Send
+              Cut Brief &#8629;
             </button>
           </form>
 
-          <!-- Subtle Inspiration Chips (quietly tucked below composer on blank canvas) -->
+          <!-- Tactile Colorplan Specimen Folios -->
           <div id="starter-inspiration-row" class="starter-inspiration-row">
+            <div class="specimen-deck-header">
+              <span class="specimen-deck-kicker">02 // SPECIMEN FOLIO DECK &middot; HOVER TO PREVIEW ON MAT</span>
+              <span class="specimen-deck-rule" aria-hidden="true"></span>
+            </div>
             <div class="starter-chips-grid" id="starter-idea-chips">
               <button
                 type="button"
@@ -553,33 +563,33 @@
         </div>
       </section>
 
-      <!-- Right Pane: Contextual Live Visual Canvas / Light Table (reveals on mockup/build) -->
-      <section class="stage-pane hidden" id="stage-pane" aria-label="Live Visual Workbench">
+      <!-- Right Pane: Always-Alive 1:1 OLFA Cutting Mat & Multiplane Paper Theater -->
+      <section class="stage-pane" id="stage-pane" aria-label="VibeCut 1:1 Light Table">
         <header class="stage-header">
           <div class="stage-title-group">
             <div class="stage-title-row">
-              <h2 id="project-id-label">Studio Light Table</h2>
+              <h2 id="project-id-label">01 // 1:1 CALIBRATED LIGHT TABLE</h2>
               <span id="project-version-badge" class="version-badge hidden">v1</span>
               <span id="qa-certified-pill" class="qa-pill qa-pill--draft hidden">Draft</span>
             </div>
-            <p id="stage-subtitle" class="stage-subtitle">Live cardstock preview &amp; physical inspection surface</p>
+            <p id="stage-subtitle" class="stage-subtitle">1:1 Joy Xtra optical mat &middot; 6-strata 3D specimen &middot; spatial Nano Banana reticle</p>
           </div>
 
           <div class="stage-tabs" role="tablist" aria-label="Workbench Views">
             <button type="button" class="stage-tab active" role="tab" aria-selected="true" data-preview-tab="25d">
-              Light Table
+              <span class="tab-idx">01</span> Light Table
             </button>
             <button type="button" class="stage-tab" role="tab" aria-selected="false" data-preview-tab="3d" id="tab-btn-3d">
-              3D Orbit
+              <span class="tab-idx">02</span> 3D Orbit
             </button>
             <button type="button" class="stage-tab" role="tab" aria-selected="false" data-preview-tab="bom" id="tab-btn-bom">
-              Stash &amp; Layers
+              <span class="tab-idx">03</span> Stash &amp; QA
             </button>
             <button type="button" class="stage-tab" role="tab" aria-selected="false" data-preview-tab="blueprint" id="tab-btn-blueprint">
-              Bench Assembly
+              <span class="tab-idx">04</span> Bench
             </button>
             <button type="button" class="stage-tab" role="tab" aria-selected="false" data-preview-tab="export" id="tab-btn-export">
-              Mat &amp; Cut
+              <span class="tab-idx">05</span> Mat &amp; Cut
             </button>
           </div>
         </header>
@@ -618,28 +628,69 @@
         <div class="stage-body">
           <!-- TAB 1: Visual Stage (Light Table / Concept / Cardstock Plan / 2.5D Preview) -->
           <div id="preview-panel-25d" class="stage-panel active" role="tabpanel">
-            <!-- Before any image exists: live tactile paper-spec light table -->
+            <!-- Before any raster image exists: Live 1:1 OLFA Cutting Mat & 6-Strata 3D Paper-Sculpture Rig -->
             <div id="light-table-draft" class="light-table-draft">
-              <div class="paper-spec-stage">
-                <div id="live-frame-svg-wrap" class="live-frame-svg-wrap" aria-label="Live paper frame silhouette preview"></div>
-                <div class="paper-spec-meta">
-                  <div class="paper-spec-heading">Live Craft Spec</div>
-                  <p id="draft-prompt-preview" class="draft-prompt-preview">
-                    Describe your idea in the chat to see your shadow box dimensions, frame aperture, and cardstock swatches come to life.
-                  </p>
+              <div class="draft-mat-toolbar" role="toolbar" aria-label="Boot Specimen Light &amp; Z-Caliper Instruments">
+                <div class="lt-tool-cluster">
+                  <div class="lt-pill-group" role="group" aria-label="Specimen Optical Chamber">
+                    <button type="button" class="lt-pill-btn active" data-lt-illum="daylight" aria-pressed="true" title="5200K raking gallery daylight">
+                      <span class="rocker-pip"></span> 5200K Day
+                    </button>
+                    <button type="button" class="lt-pill-btn lt-pill-btn--warm" data-lt-illum="warm_2700k" aria-pressed="false" title="2700K Hari &amp; Deepti warm candlelight transmission">
+                      <span class="rocker-pip"></span> 2700K Candle
+                    </button>
+                    <button type="button" class="lt-pill-btn lt-pill-btn--cool" data-lt-illum="cool_6000k" aria-pressed="false" title="6000K cool lunar silhouette check">
+                      <span class="rocker-pip"></span> 6000K Lunar
+                    </button>
+                  </div>
+                </div>
+                <div class="lt-tool-cluster">
+                  <label class="draft-z-control" for="draft-z-slider" title="Explode 6-layer cardstock Z-caliper relief">
+                    <span id="draft-z-readout">Z-CALIPER 64%</span>
+                    <input id="draft-z-slider" type="range" min="0" max="100" step="2" value="64" />
+                  </label>
+                  <span id="draft-specimen-stamp" class="draft-specimen-stamp">VC-01 // HEARTH ARCH</span>
+                </div>
+              </div>
+
+              <div id="draft-mat-bezel" class="joy-xtra-mat-bezel draft-mat-bezel" data-illumination="daylight" data-mat-units="mm">
+                <div id="draft-mat-ruler-top" class="mat-ruler-top" aria-hidden="true">
+                  <span>0 MM</span><span>50</span><span>100</span><span>150</span><span>208.1 MM SAFE</span>
+                </div>
+                <div class="mat-workspace-inner">
+                  <div id="draft-mat-ruler-left" class="mat-ruler-left" aria-hidden="true">
+                    <span>0</span><span>70</span><span>140</span><span>210</span><span>271</span>
+                  </div>
+                  <div class="mat-roller-rail mat-roller-rail--left" aria-hidden="true"></div>
+                  <div class="mat-roller-rail mat-roller-rail--right" aria-hidden="true"></div>
+                  <div class="mat-silkscreen-stamp" aria-hidden="true">VIBECUT&trade; MAT-JX1 // 45&deg; CARBIDE BLADE</div>
+                  <div class="mat-reg-cross mat-reg-cross--tl" aria-hidden="true">&#8982;</div>
+                  <div class="mat-reg-cross mat-reg-cross--tr" aria-hidden="true">&#8982;</div>
+                  <div class="mat-reg-cross mat-reg-cross--bl" aria-hidden="true">&#8982;</div>
+                  <div class="mat-reg-cross mat-reg-cross--br" aria-hidden="true">&#8982;</div>
+
+                  <div class="mat-canvas-well draft-specimen-well">
+                    <div id="live-frame-svg-wrap" class="live-frame-svg-wrap" aria-label="Interactive 6-layer 3D die-cut cardstock specimen"></div>
+                  </div>
+                </div>
+                <div class="mat-telemetry-footer">
+                  <span id="draft-prompt-preview" class="draft-prompt-preview">127.0 &times; 177.8 MM &bull; 216 GSM COLORPLAN &bull; DRAG TO TILT</span>
                   <div id="draft-spec-pills" class="draft-spec-pills"></div>
-                  <div class="draft-swatch-fan-wrap">
-                    <span class="draft-swatch-fan-label">Active Paper Swatches</span>
-                    <div id="draft-swatch-fan" class="draft-swatch-fan"></div>
-                  </div>
-                  <div class="draft-quick-actions">
-                    <button id="draft-sketch-btn" type="button" class="btn btn-primary btn-sm">
-                      Sketch Concept Mockup
-                    </button>
-                    <button id="draft-build-btn" type="button" class="btn btn-secondary btn-sm">
-                      One-Shot Full Build
-                    </button>
-                  </div>
+                </div>
+              </div>
+
+              <div class="draft-bottom-dock">
+                <div class="draft-swatch-fan-wrap">
+                  <span class="draft-swatch-fan-label">COLORPLAN STRATA</span>
+                  <div id="draft-swatch-fan" class="draft-swatch-fan"></div>
+                </div>
+                <div class="draft-quick-actions">
+                  <button id="draft-sketch-btn" type="button" class="btn btn-secondary btn-xs">
+                    Sketch Concept &rarr;
+                  </button>
+                  <button id="draft-build-btn" type="button" class="btn btn-primary btn-xs">
+                    Compile 1:1 Cut &rarr;
+                  </button>
                 </div>
               </div>
             </div>
@@ -715,6 +766,11 @@
                   <div id="mat-ruler-left" class="mat-ruler-left" aria-hidden="true"></div>
                   <div class="mat-roller-rail mat-roller-rail--left" aria-hidden="true" title="3.175 mm Joy Xtra star-wheel roller keep-out rail"></div>
                   <div class="mat-roller-rail mat-roller-rail--right" aria-hidden="true" title="3.175 mm Joy Xtra star-wheel roller keep-out rail"></div>
+                  <div class="mat-silkscreen-stamp" aria-hidden="true">VIBECUT&trade; MAT-JX1 // 45&deg; CARBIDE BLADE</div>
+                  <div class="mat-reg-cross mat-reg-cross--tl" aria-hidden="true">&#8982;</div>
+                  <div class="mat-reg-cross mat-reg-cross--tr" aria-hidden="true">&#8982;</div>
+                  <div class="mat-reg-cross mat-reg-cross--bl" aria-hidden="true">&#8982;</div>
+                  <div class="mat-reg-cross mat-reg-cross--br" aria-hidden="true">&#8982;</div>
 
                   <div class="mat-canvas-well">
                     <div id="region-annotate-hint" class="region-annotate-hint-banner hidden">
@@ -808,7 +864,7 @@
               <p class="field-hint">Ask the assistant to build the physical shadow box to inspect every layer with orbit, Z-explode, and smooth zoom.</p>
             </div>
             <div id="iframe-3d-wrap" class="iframe-frame hidden">
-              <iframe id="preview-3d-iframe" title="Interactive 3D Cardstock Stack Explorer"></iframe>
+              <iframe id="preview-3d-iframe" title="VibeCut Interactive 3D Relief Stack Explorer"></iframe>
             </div>
           </div>
 
@@ -1027,7 +1083,7 @@
               <section id="swarm-trail-card" class="workbench-card hidden">
                 <details id="swarm-trail-details">
                   <summary>
-                    <strong>Studio Audit &amp; Swarm Convergence Trail</strong>
+                    <strong>VibeCut Audit &amp; Swarm Convergence Trail</strong>
                     <span id="swarm-trail-overview" class="field-hint"></span>
                   </summary>
                   <div id="swarm-trail-rounds" class="swarm-trail-rounds"></div>
