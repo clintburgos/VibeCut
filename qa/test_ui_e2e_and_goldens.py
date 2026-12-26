@@ -827,7 +827,7 @@ def run_suite(update_goldens: bool = False) -> int:
             cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": _FREEZE_ANIMATIONS_JS})
 
             # ---------------------------------------------------------------
-            # Journey 1: Minimal Blank-Canvas Entry (1440 Dark, 1440 Light, 1024 Dark)
+            # Journey 1: Calm Centered t=0 Entry (1440 Dark/Light, 1024 Dark/Light, 390 Dark/Light)
             # ---------------------------------------------------------------
             cdp.set_viewport(1440, 900)
             cdp.call("Page.navigate", {"url": base_url})
@@ -842,33 +842,30 @@ def run_suite(update_goldens: bool = False) -> int:
                 const imgs = document.querySelectorAll('#chat-pane img').length;
                 return {
                   minimal: main.classList.contains('atelier-main--minimal'),
+                  noStage: main.classList.contains('atelier-main--no-stage'),
+                  noSidebar: main.classList.contains('atelier-main--no-sidebar'),
                   sbHidden: sb.classList.contains('hidden'),
                   stHidden: st.classList.contains('hidden'),
                   imgs,
-                  strataPlanes: document.querySelectorAll('#boot-3d-rig .boot-strata-plane').length,
-                  specimenSvgs: document.querySelectorAll('.idea-card .idea-specimen-svg').length,
-                  brandHasVibecut: (document.querySelector('.brand-wordmark')?.textContent || '').includes('VIBECUT'),
+                  previewSvgs: document.querySelectorAll('.idea-card .idea-preview-svg').length,
+                  ideaDots: document.querySelectorAll('.idea-card .idea-dots').length,
+                  brandWordmark: (document.querySelector('.brand-wordmark')?.textContent || '').trim(),
+                  noBootClutter: !document.getElementById('boot-3d-rig') && !document.getElementById('welcome-tactile-tokens'),
                   overflow: document.documentElement.scrollWidth > window.innerWidth,
                   theme: document.documentElement.dataset.theme,
                 };
             """)
-            assert j1["minimal"] and j1["sbHidden"] and not j1["stHidden"], f"Journey 1 Always-Alive VibeCut cutting table failed: {j1}"
-            assert j1["strataPlanes"] == 6 and j1["specimenSvgs"] == 4 and j1["brandHasVibecut"], f"Journey 1 3D strata / VibeCut brand missing: {j1}"
+            assert j1["minimal"] and j1["noStage"] and j1["noSidebar"] and j1["sbHidden"] and j1["stHidden"], f"Journey 1 calm t=0 entry failed: {j1}"
+            assert j1["previewSvgs"] == 4 and j1["ideaDots"] == 4 and j1["brandWordmark"] == "VibeCut" and j1["noBootClutter"], f"Journey 1 starter cards / VibeCut brand check failed: {j1}"
             assert j1["imgs"] == 0, f"Journey 1 eager thumbnail spam detected: {j1['imgs']} images"
             assert not j1["overflow"], f"Journey 1 horizontal overflow at 1440x900: {j1}"
             assert j1["theme"] == "dark"
             _assert_or_update_golden("01_minimal_entry_1440_dark.png", cdp.screenshot_png(), update_goldens)
 
             # Light mode 1440x900
-            cdp.eval_js("""
-                localStorage.setItem('cardstock_theme', 'light');
-                document.documentElement.dataset.theme = 'light';
-                return true;
-            """)
-            # Click theme toggle twice from dark? Instead cycle cleanly via button in Journey 6; here set light directly
-            cdp.eval_js("location.reload();")
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); location.reload();")
             cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
-            assert cdp.eval_js("return document.documentElement.dataset.theme === 'light';")
+            assert cdp.eval_js("return document.documentElement.dataset.theme === 'light' && document.documentElement.scrollWidth <= window.innerWidth;")
             _assert_or_update_golden("02_minimal_entry_1440_light.png", cdp.screenshot_png(), update_goldens)
 
             # 1024x768 Dark & Light mode
@@ -876,8 +873,7 @@ def run_suite(update_goldens: bool = False) -> int:
             cdp.set_viewport(1024, 768)
             cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
             assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
-            assert cdp.eval_js("return document.querySelectorAll('#welcome-tactile-tokens .tactile-spec-token').length >= 5;")
-            assert cdp.eval_js("return document.querySelectorAll('.idea-card .idea-swatch-fan').length === 4;")
+            assert cdp.eval_js("return document.querySelectorAll('.idea-card .idea-preview-svg').length === 4 && document.querySelectorAll('.idea-card .idea-dots').length === 4;")
             _assert_or_update_golden("03_minimal_entry_1024_dark.png", cdp.screenshot_png(), update_goldens)
 
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); location.reload();")
@@ -885,12 +881,25 @@ def run_suite(update_goldens: bool = False) -> int:
             assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
             _assert_or_update_golden("03b_minimal_entry_1024_light.png", cdp.screenshot_png(), update_goldens)
 
+            # 390x844 MCP side-pane width t=0 entry (Dark & Light)
+            cdp.set_viewport(390, 844)
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
             cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
-            print("[PASS] Journey 1: Minimal Drafting-Desk Entry & Tactile Spec Tokens (1440 & 1024 Dark + Light)")
+            assert cdp.eval_js("return document.documentElement.scrollWidth <= window.innerWidth && (document.querySelector('.topbar')?.getBoundingClientRect().height || 0) <= 64;")
+            _assert_or_update_golden("03c_minimal_entry_390_dark.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            assert cdp.eval_js("return document.documentElement.scrollWidth <= window.innerWidth && (document.querySelector('.topbar')?.getBoundingClientRect().height || 0) <= 64;")
+            _assert_or_update_golden("03d_minimal_entry_390_light.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.set_viewport(1440, 900)
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            print("[PASS] Journey 1: Calm Centered t=0 Entry (1440, 1024 & 390 Dark + Light)")
 
             # ---------------------------------------------------------------
-            # Journey 2: Open-Ended Prompt -> Clarify -> Progressive Control Emergence
+            # Journey 2: Open-Ended Prompt -> Clarify -> Progressive Options Drawer
             # ---------------------------------------------------------------
             cdp.set_viewport(1440, 900)
             cdp.eval_js("""
@@ -912,14 +921,14 @@ def run_suite(update_goldens: bool = False) -> int:
                   overflow: document.documentElement.scrollWidth > window.innerWidth,
                 };
             """)
-            assert not j2["sbHidden"], "Emergent sidebar should appear once clarifying controls are revealed"
-            assert not j2["stHidden"], "VibeCut 1:1 Cutting Mat & 3D Specimen stage stays alive during clarify turn"
+            assert not j2["sbHidden"], "Options drawer should appear once clarifying controls are revealed on desktop"
+            assert j2["stHidden"], "Stage pane remains hidden before any craft artifact is generated"
             assert set(["size", "frame_shape", "palette"]).issubset(set(j2["visKeys"])), f"Expected core clarified controls, got {j2['visKeys']}"
             assert "enable_pen_accents" not in j2["visKeys"] and "allow_multipiece_applique" not in j2["visKeys"], f"Unrelated controls leaked: {j2['visKeys']}"
             assert not j2["overflow"]
             _assert_or_update_golden("04_clarify_emergent_controls_1440_dark.png", cdp.screenshot_png(), update_goldens)
 
-            # Verify "Show all controls" toggle (13 progressive controls including §11/§13) and lettering_mode topology gating
+            # Verify "Show all options" toggle (15 progressive controls including Maker Drawer mounts)
             cdp.eval_js("document.getElementById('toggle-show-all-controls-btn').click();")
             all_info = cdp.eval_js("""
                 const visCount = Array.from(document.querySelectorAll('.emergent-control-card[data-control-key]'))
@@ -932,20 +941,23 @@ def run_suite(update_goldens: bool = False) -> int:
                   visCount,
                   appliqueDisabledInitially: Boolean(appBtn && appBtn.disabled),
                   hasContourProfile: Boolean(contourBtn),
+                  hasErgoDrawerMount: Boolean(document.querySelector('#maker-ergonomics-drawer-mount .vc-ergo-card')),
+                  hasHeirloomDrawerMount: Boolean(document.querySelector('#maker-heirloom-drawer-mount .vc-heirloom-bay')),
                   fontOpts,
                   maxLayers,
                 };
             """)
-            assert all_info["visCount"] == 15, f"Expected all 15 controls visible after Show all controls, got {all_info['visCount']}"
+            assert all_info["visCount"] == 15, f"Expected all 15 controls visible after Show all options, got {all_info['visCount']}"
             assert all_info["appliqueDisabledInitially"], "Expected applique_letters gated/disabled when allow_multipiece_applique=False"
             assert all_info["hasContourProfile"], "Expected contour_relief style_profile button"
+            assert all_info["hasErgoDrawerMount"] and all_info["hasHeirloomDrawerMount"], f"Missing maker drawer mounts: {all_info}"
             assert "classic_serif" in all_info["fontOpts"] and len(all_info["fontOpts"]) == 7, f"Unexpected font_style options: {all_info['fontOpts']}"
             assert str(all_info["maxLayers"]) == "16", f"Expected layers-slider max=16, got {all_info['maxLayers']}"
-            cdp.eval_js("document.getElementById('toggle-show-all-controls-btn').click();")
-            print("[PASS] Journey 2: Open-Ended Clarify -> Progressive Control Emergence + Show All Toggle")
+            cdp.eval_js("document.getElementById('toggle-show-all-controls-btn').click(); document.getElementById('close-controls-btn').click();")
+            print("[PASS] Journey 2: Open-Ended Clarify -> Progressive Options Drawer + Show All Toggle")
 
             # ---------------------------------------------------------------
-            # Journey 3: Detailed Prompt -> Mockup + Guaranteed Hero Objects Checklist
+            # Journey 3: Detailed Prompt -> Stage Unfolds + Mockup + Key Scene Elements
             # ---------------------------------------------------------------
             cdp.eval_js("document.getElementById('new-craft-btn').click();")
             cdp.wait_for("document.getElementById('atelier-main').classList.contains('atelier-main--minimal')")
@@ -957,39 +969,42 @@ def run_suite(update_goldens: bool = False) -> int:
             cdp.wait_for("!document.getElementById('stage-pane').classList.contains('hidden') && document.querySelectorAll('#stage-hero-objects-list .hero-obj-pill').length >= 3")
             j3 = cdp.eval_js("""
                 return {
+                  noStage: document.getElementById('atelier-main').classList.contains('atelier-main--no-stage'),
                   heroes: Array.from(document.querySelectorAll('#stage-hero-objects-list .hero-obj-pill')).map(el => el.textContent),
                   buildBtnVisible: !document.getElementById('stage-build-cut-btn').classList.contains('hidden'),
                   imgLoaded: Boolean(document.getElementById('preview-25d-img')?.getAttribute('src')),
                   overflow: document.documentElement.scrollWidth > window.innerWidth,
                 };
             """)
-            assert len(j3["heroes"]) >= 3 and j3["buildBtnVisible"] and j3["imgLoaded"] and not j3["overflow"], f"Journey 3 failed: {j3}"
+            assert not j3["noStage"] and len(j3["heroes"]) >= 3 and j3["buildBtnVisible"] and j3["imgLoaded"] and not j3["overflow"], f"Journey 3 failed: {j3}"
             _assert_or_update_golden("05_detailed_mockup_heroes_1440_dark.png", cdp.screenshot_png(), update_goldens)
-            print("[PASS] Journey 3: Detailed Prompt -> Immediate Mockup + Guaranteed Hero Objects Checklist")
+            print("[PASS] Journey 3: Detailed Prompt -> Stage Unfolds + Mockup + Key Scene Elements")
 
             # ---------------------------------------------------------------
-            # Journey 4: Two-Speed Sidebar Sync & Pending Apply Bar
+            # Journey 4: Two-Speed Options Drawer Sync & Pending Apply Bar
             # ---------------------------------------------------------------
-            cdp.eval_js("""
-                document.getElementById('toggle-projects-btn').click();
-            """)
+            cdp.eval_js("document.getElementById('toggle-projects-btn').click();")
             cdp.wait_for("document.querySelectorAll('#saved-projects-list .project-card').length >= 2")
             cdp.eval_js("document.querySelectorAll('#saved-projects-list .project-card')[0].click();")
             cdp.wait_for("document.getElementById('qa-certified-pill')?.textContent?.includes('QA 10/10 PASS')")
 
-            # Change frame_shape -> pending Apply bar with Resume from layers -> Reset -> change again -> Apply
+            # Ensure Options drawer is open, change frame_shape -> pending Apply bar with Resume from layers -> Reset -> change again -> Apply
             cdp.eval_js("""
+                if (document.getElementById('studio-controls-drawer').classList.contains('hidden')) {
+                  document.getElementById('toggle-controls-btn').click();
+                }
                 const fs = document.getElementById('frame-select');
                 fs.value = 'oval';
                 fs.dispatchEvent(new Event('change', { bubbles: true }));
             """)
             j4_bar = cdp.eval_js("""
                 return {
+                  drawerHidden: document.getElementById('studio-controls-drawer').classList.contains('hidden'),
                   barHidden: document.getElementById('sidebar-apply-bar').classList.contains('hidden'),
                   btnText: document.getElementById('sidebar-apply-btn').textContent,
                 };
             """)
-            assert not j4_bar["barHidden"] and "Resume from layers" in j4_bar["btnText"], f"Pending apply bar missing: {j4_bar}"
+            assert not j4_bar["drawerHidden"] and not j4_bar["barHidden"] and "Resume from layers" in j4_bar["btnText"], f"Pending apply bar missing: {j4_bar}"
             cdp.eval_js("document.getElementById('sidebar-reset-btn').click();")
             assert cdp.eval_js("return document.getElementById('sidebar-apply-bar').classList.contains('hidden') && document.getElementById('frame-select').value === 'arch';")
 
@@ -1004,17 +1019,25 @@ def run_suite(update_goldens: bool = False) -> int:
                 c.get("resume_from") == "layers" and c.get("spec_updates", {}).get("frame_shape") == "oval"
                 for c in mock_state["resume_calls"]
             ), f"Expected resume(layers, frame_shape=oval), got: {mock_state['resume_calls']}"
-            print("[PASS] Journey 4: Two-Speed Sidebar Bidirectional Sync + Pending Apply Bar + Reset")
+            cdp.eval_js("if (!document.getElementById('studio-controls-drawer').classList.contains('hidden')) document.getElementById('close-controls-btn').click();")
+            print("[PASS] Journey 4: Two-Speed Options Drawer Sync + Pending Apply Bar + Reset")
 
             # ---------------------------------------------------------------
-            # Journey 5: Built Craft Light Table (Dark & Light) & Crimson Severe Blocker Flow
+            # Journey 5: 3-Phase Stepper (Preview / Assemble / Cut) & Crimson Severe Blocker Flow
             # ---------------------------------------------------------------
-            for tab_id in ("3d", "bom", "blueprint", "export", "25d"):
+            for tab_id in ("blueprint", "export", "25d"):
                 cdp.eval_js(f"document.querySelector('[data-preview-tab=\"{tab_id}\"]').click();")
                 is_active = cdp.eval_js(f"return !document.getElementById('preview-panel-{tab_id}').classList.contains('hidden');")
-                assert is_active, f"Tab {tab_id} did not activate"
+                assert is_active, f"Phase tab {tab_id} did not activate"
+            # Verify integrated Interactive 3D & Paper Layers disclosure inside Preview
+            cdp.eval_js("document.querySelector('[data-lt-view=\"3d_orbit\"]').click();")
+            cdp.wait_for("!document.getElementById('preview-panel-3d').classList.contains('hidden')")
+            assert cdp.eval_js("const ifr = document.getElementById('preview-3d-iframe'); return Boolean(ifr && (ifr.getAttribute('src') || ifr.getAttribute('srcdoc')));")
+            cdp.eval_js("document.querySelector('[data-lt-view=\"elevation\"]').click();")
+
             cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
             cdp.wait_for("document.getElementById('export-vm-trust-text')?.textContent?.includes('PASS')")
+            cdp.eval_js("if (!document.getElementById('studio-controls-drawer').classList.contains('hidden')) document.getElementById('close-controls-btn').click();")
             _assert_or_update_golden("06_built_light_table_1440_dark.png", cdp.screenshot_png(), update_goldens)
 
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); location.reload();")
@@ -1025,6 +1048,7 @@ def run_suite(update_goldens: bool = False) -> int:
             cdp.wait_for("document.getElementById('qa-certified-pill')?.textContent?.includes('PASS')")
             cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
             cdp.wait_for("document.getElementById('export-vm-trust-text')?.textContent?.includes('PASS')")
+            cdp.eval_js("if (!document.getElementById('studio-controls-drawer').classList.contains('hidden')) document.getElementById('close-controls-btn').click();")
             _assert_or_update_golden("07_built_light_table_1440_light.png", cdp.screenshot_png(), update_goldens)
 
             # Open blocked craft proj_blocked01 (Light & Dark)
@@ -1035,6 +1059,7 @@ def run_suite(update_goldens: bool = False) -> int:
             cdp.eval_js("document.querySelectorAll('#saved-projects-list .project-card')[1].click();")
             cdp.wait_for("document.getElementById('qa-certified-pill')?.textContent?.includes('Blocked · 1 Severe')")
             cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
+            cdp.eval_js("if (!document.getElementById('studio-controls-drawer').classList.contains('hidden')) document.getElementById('close-controls-btn').click();")
 
             j5_blk = cdp.eval_js("""
                 return {
@@ -1074,8 +1099,9 @@ def run_suite(update_goldens: bool = False) -> int:
             cdp.eval_js("document.querySelectorAll('#saved-projects-list .project-card')[1].click();")
             cdp.wait_for("document.getElementById('qa-certified-pill')?.textContent?.includes('Blocked · 1 Severe')")
             cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
+            cdp.eval_js("if (!document.getElementById('studio-controls-drawer').classList.contains('hidden')) document.getElementById('close-controls-btn').click();")
             _assert_or_update_golden("09_severe_blocker_1440_light.png", cdp.screenshot_png(), update_goldens)
-            print("[PASS] Journey 5: Built Light Table & Crimson Severe Blocker Flow (Dark & Light + 409 Guard)")
+            print("[PASS] Journey 5: 3-Phase Stepper + Integrated 3D + Severe Blocker Flow (Dark & Light + 409 Guard)")
 
             # ---------------------------------------------------------------
             # Journey 6: Theme Toggle (Auto -> Dark -> Light) Persistence & Zero FOUC
@@ -1107,7 +1133,10 @@ def run_suite(update_goldens: bool = False) -> int:
                 "!document.getElementById('palette-locked-pill').classList.contains('hidden') && "
                 "document.querySelectorAll('#custom-palette-chips .palette-chip').length === 3"
             )
-            cdp.eval_js("document.querySelector('[data-preview-tab=\"bom\"]').click();")
+            cdp.eval_js("""
+                const det = document.getElementById('preview-layers-disclosure');
+                if (det && !det.open) det.open = true;
+            """)
             cdp.wait_for("document.querySelectorAll('#swatches-list .swatch-row .finish-badge').length >= 3")
             j7_dark = cdp.eval_js("""
                 const lockPill = document.getElementById('palette-locked-pill');
@@ -1152,7 +1181,8 @@ def run_suite(update_goldens: bool = False) -> int:
             """)
             cdp.wait_for("!document.getElementById('visual-artifact-stage').classList.contains('hidden') && (document.getElementById('preview-25d-img')?.naturalWidth || 0) > 0")
 
-            # Toggle Highlight & Comment, pin Upper-Center region [160, 260, 440, 740], and capture Dark & Light goldens
+            # Toggle Highlight Region, pin Upper-Center region [160, 260, 440, 740], and capture Dark & Light goldens
+            cdp.eval_js("if (!document.getElementById('studio-controls-drawer').classList.contains('hidden')) document.getElementById('close-controls-btn').click();")
             j8_pin = cdp.eval_js("""
                 document.getElementById('stage-annotate-toggle-btn').click();
                 const layer = document.getElementById('region-annotator-layer');
@@ -1184,7 +1214,7 @@ def run_suite(update_goldens: bool = False) -> int:
             assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
             _assert_or_update_golden("13_region_highlight_comment_1440_light.png", cdp.screenshot_png(), update_goldens)
 
-            # Save pin -> verify composer pin chip & backend /annotations persistence, then click Apply with Nano Banana ->
+            # Save pin -> verify composer pin chip & backend /annotations persistence, then click Apply Edit ->
             prev_stage_calls = len(mock_state["stage_calls"])
             cdp.eval_js("document.getElementById('region-popover-save-btn').click();")
             cdp.wait_for("document.querySelectorAll('#composer-region-pins .region-pin-chip').length === 1")
@@ -1202,7 +1232,7 @@ def run_suite(update_goldens: bool = False) -> int:
             print("[PASS] Journey 8: Spatial Region Highlight & Nano Banana Visual Callout Flow (Dark & Light)")
 
             # ---------------------------------------------------------------
-            # Journey 9: Optical 2700K Light-Table & CSS-3D SVG Paper-Theater + 1024x768 (Dark & Light)
+            # Journey 9: Lighting 2700K + 3D Layers + Interactive 3D (1440 & 1024 Dark + Light)
             # ---------------------------------------------------------------
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
             cdp.set_viewport(1440, 900)
@@ -1213,6 +1243,7 @@ def run_suite(update_goldens: bool = False) -> int:
             cdp.wait_for("document.getElementById('qa-certified-pill')?.textContent?.includes('PASS')")
 
             cdp.eval_js("""
+                if (!document.getElementById('studio-controls-drawer').classList.contains('hidden')) document.getElementById('close-controls-btn').click();
                 document.querySelector('[data-lt-illum="warm_2700k"]').click();
                 document.querySelector('[data-lt-view="theater"]').click();
             """)
@@ -1233,7 +1264,7 @@ def run_suite(update_goldens: bool = False) -> int:
             assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
             _assert_or_update_golden("15_paper_theater_2700k_1440_light.png", cdp.screenshot_png(), update_goldens)
 
-            # Verify 1024x768 Light & Dark on active Paper-Theater Light-Table
+            # Verify 1024x768 Light & Dark on active 3D Layers preview
             cdp.set_viewport(1024, 768)
             assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
             _assert_or_update_golden("16_paper_theater_2700k_1024_light.png", cdp.screenshot_png(), update_goldens)
@@ -1241,14 +1272,18 @@ def run_suite(update_goldens: bool = False) -> int:
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); document.documentElement.dataset.theme = 'dark';")
             assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
             _assert_or_update_golden("17_paper_theater_2700k_1024_dark.png", cdp.screenshot_png(), update_goldens)
-            print("[PASS] Journey 9: Optical 2700K Light-Table & CSS-3D SVG Paper-Theater (1440 & 1024 Dark + Light)")
+            print("[PASS] Journey 9: Warm 2700K Lighting & 3D Layers Preview (1440 & 1024 Dark + Light)")
 
             # ---------------------------------------------------------------
-            # Journey 10: Bench Assembly Choreographer + Face-Down Foam Flip + Z-Rebate/Squint/Mat Queue
+            # Journey 10: Assemble Phase (Face-Down Foam Flip + Frame Depth + Contrast) & Cut Mat Queue
             # ---------------------------------------------------------------
             cdp.set_viewport(1440, 900)
-            cdp.eval_js("document.querySelector('[data-preview-tab=\"bom\"]').click();")
-            j10_bom = cdp.eval_js("""
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
+            assert cdp.eval_js("return !document.getElementById('cricut-mat-queue-card').classList.contains('hidden') && document.querySelectorAll('#cricut-mat-queue-grid .mat-queue-item').length === 4;")
+
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"blueprint\"]').click();")
+            cdp.wait_for("!document.getElementById('bench-assembly-player').classList.contains('hidden')")
+            j10_assemble = cdp.eval_js("""
                 return {
                   zRebateVisible: !document.getElementById('z-rebate-gauge-card').classList.contains('hidden'),
                   zRebateText: document.getElementById('z-rebate-gauge-card').textContent,
@@ -1256,13 +1291,8 @@ def run_suite(update_goldens: bool = False) -> int:
                   squintPairs: document.querySelectorAll('#squint-contrast-strip .squint-pair-chip').length,
                 };
             """)
-            assert j10_bom["zRebateVisible"] and "SANNAHED" in j10_bom["zRebateText"] and j10_bom["squintVisible"] and j10_bom["squintPairs"] == 3, j10_bom
+            assert j10_assemble["zRebateVisible"] and "SANNAHED" in j10_assemble["zRebateText"] and j10_assemble["squintVisible"] and j10_assemble["squintPairs"] == 3, j10_assemble
 
-            cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
-            assert cdp.eval_js("return !document.getElementById('cricut-mat-queue-card').classList.contains('hidden') && document.querySelectorAll('#cricut-mat-queue-grid .mat-queue-item').length === 4;")
-
-            cdp.eval_js("document.querySelector('[data-preview-tab=\"blueprint\"]').click();")
-            cdp.wait_for("!document.getElementById('bench-assembly-player').classList.contains('hidden')")
             cdp.eval_js("""
                 document.getElementById('bench-next-btn').click();
                 document.getElementById('bench-flip-toggle-btn').click();
@@ -1276,7 +1306,7 @@ def run_suite(update_goldens: bool = False) -> int:
                   overflow: document.documentElement.scrollWidth > window.innerWidth,
                 };
             """)
-            assert "Step 2 of 4" in j10_bench["stepText"] and j10_bench["mirrored"] and "MIRRORED" in j10_bench["bannerText"] and j10_bench["hasFoamRim"] and not j10_bench["overflow"], j10_bench
+            assert "Step 2 of 4" in j10_bench["stepText"] and j10_bench["mirrored"] and "MIRRORED" in j10_bench["bannerText"].upper() and j10_bench["hasFoamRim"] and not j10_bench["overflow"], j10_bench
             _assert_or_update_golden("18_bench_assembly_flipped_1440_dark.png", cdp.screenshot_png(), update_goldens)
 
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); document.documentElement.dataset.theme = 'light';")
@@ -1294,10 +1324,10 @@ def run_suite(update_goldens: bool = False) -> int:
             # Verify toggling to Printable Full Blueprint PNG still works cleanly
             cdp.eval_js("document.querySelector('[data-bench-mode=\"sheet\"]').click();")
             assert cdp.eval_js("return !document.getElementById('blueprint-stage-wrap').classList.contains('hidden');")
-            print("[PASS] Journey 10: Bench Assembly Choreographer + Face-Down Foam Flip + Z-Rebate/Squint/Mat Queue (1440 & 1024 Dark + Light)")
+            print("[PASS] Journey 10: Assemble Phase + Face-Down Foam Flip + Frame Depth/Contrast + Mat Queue (1440 & 1024 Dark + Light)")
 
             # ---------------------------------------------------------------
-            # Journey 11: All 7 Next-Frontier Maker Suite Capabilities (4 Squads)
+            # Journey 11: Maker Suite Capabilities Across Preview, Options Drawer, Assemble, and Cut
             # ---------------------------------------------------------------
             cdp.set_viewport(1440, 900)
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); document.documentElement.dataset.theme = 'dark';")
@@ -1329,74 +1359,174 @@ def run_suite(update_goldens: bool = False) -> int:
             assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
             _assert_or_update_golden("23_maker_suite_tsuri_1440_light.png", cdp.screenshot_png(), update_goldens)
 
-            # Verify Squad Gamma (Gentle-Hands & Kitchen-Table Evening Time Budget) in 03 Stash & QA
+            # Verify Squad Gamma (Gentle-Hands & Evening Time) & Squad Beta (Heirloom & Inlay) in Options Drawer
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); document.documentElement.dataset.theme = 'dark';")
-            cdp.eval_js("document.querySelector('[data-preview-tab=\"bom\"]').click();")
-            cdp.wait_for("Boolean(document.querySelector('#maker-ergonomics-bom-mount .vc-ergo-card'))")
-            j11_ergo = cdp.eval_js("""
-                const mount = document.getElementById('maker-ergonomics-bom-mount');
-                const btns = Array.from(mount.querySelectorAll('button'));
-                const gentleBtn = btns.find(b => b.textContent.toUpperCase().includes('GENTLE HANDS'));
+            cdp.eval_js("""
+                if (document.getElementById('studio-controls-drawer').classList.contains('hidden')) {
+                  document.getElementById('toggle-controls-btn').click();
+                }
+                if (document.getElementById('maker-ergonomics-drawer-card').classList.contains('hidden')) {
+                  document.getElementById('toggle-show-all-controls-btn').click();
+                }
+            """)
+            cdp.wait_for("Boolean(document.querySelector('#maker-ergonomics-drawer-mount .vc-ergo-card')) && Boolean(document.querySelector('#maker-heirloom-drawer-mount .vc-heirloom-bay'))")
+            j11_drawer = cdp.eval_js("""
+                const eMount = document.getElementById('maker-ergonomics-drawer-mount');
+                const gentleBtn = Array.from(eMount.querySelectorAll('button')).find(b => b.textContent.toUpperCase().includes('GENTLE HANDS'));
                 if (gentleBtn) gentleBtn.click();
-                const btn45 = Array.from(document.querySelectorAll('#maker-ergonomics-bom-mount button')).find(b => b.textContent.trim().toUpperCase() === '45 MIN');
+                const btn45 = Array.from(eMount.querySelectorAll('button')).find(b => b.textContent.trim().toUpperCase() === '45 MIN');
                 if (btn45) btn45.click();
-                return {
-                  hasErgoCard: Boolean(document.querySelector('#maker-ergonomics-bom-mount .vc-ergo-card')),
-                  ergoText: document.getElementById('maker-ergonomics-bom-mount').textContent,
-                  layersSliderVal: Number(document.getElementById('layers-slider')?.value || 10),
-                  overflow: document.documentElement.scrollWidth > window.innerWidth,
-                };
-            """)
-            assert j11_ergo["hasErgoCard"] and "ERGONOMIC" in j11_ergo["ergoText"].upper() and j11_ergo["layersSliderVal"] <= 8 and not j11_ergo["overflow"], j11_ergo
 
-            # Verify Squad Alpha (Stash Shield 20x20mm Coupon & US Letter Trim), Squad Delta (90-deg Jig), & Squad Beta (Heirloom L00 & Inlay) in 05 Mat & Cut
-            cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
-            cdp.wait_for("""
-                Boolean(document.querySelector('#maker-stash-shield-mount .vc-stash-shield-root')) &&
-                Boolean(document.querySelector('#maker-tsuri-jig-mount .vc-tsuri-card')) &&
-                Boolean(document.querySelector('#maker-heirloom-export-mount .vc-heirloom-bay'))
-            """)
-            cdp.eval_js("document.querySelector('#maker-stash-shield-mount [data-vc-action=\"run-coupon-preview\"]').click();")
-            cdp.wait_for("Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate svg'))")
-            j11_export = cdp.eval_js("""
-                const hMount = document.getElementById('maker-heirloom-export-mount');
-                const catTile = Array.from(hMount.querySelectorAll('[role=\"radio\"]')).find(el => el.textContent.toUpperCase().includes('CAT'));
+                const hMount = document.getElementById('maker-heirloom-drawer-mount');
+                const catTile = Array.from(hMount.querySelectorAll('[role="radio"]')).find(el => el.textContent.toUpperCase().includes('CAT'));
                 if (catTile) catTile.click();
-                const dedInput = hMount.querySelector('input[type=\"text\"]');
+                const dedInput = hMount.querySelector('input[type="text"]');
                 if (dedInput) {
                   dedInput.value = 'FOR MOM · CHRISTMAS 2026';
                   dedInput.dispatchEvent(new Event('input', { bubbles: true }));
                 }
-                const pocketChk = hMount.querySelector('input[type=\"checkbox\"]');
-                if (pocketChk && !pocketChk.checked) {
-                  pocketChk.click();
-                }
+                const pocketChk = hMount.querySelector('input[type="checkbox"]');
+                if (pocketChk && !pocketChk.checked) pocketChk.click();
+
                 return {
-                  hasTrimSvg: Boolean(document.querySelector('#maker-stash-shield-mount [data-testid=\"stash-trim-diagram\"] svg')),
-                  hasCouponPreviewSvg: Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate svg')),
-                  hasJigSchematic: Boolean(document.querySelector('#maker-tsuri-jig-mount .vc-jig-schematic-wrap svg')),
-                  tsuriRows: document.querySelectorAll('#maker-tsuri-jig-mount .vc-tsuri-bar-row').length,
-                  motifTiles: hMount.querySelectorAll('[role=\"radio\"]').length,
+                  hasErgoCard: Boolean(eMount.querySelector('.vc-ergo-card')),
+                  ergoText: eMount.textContent,
+                  layersSliderVal: Number(document.getElementById('layers-slider')?.value || 10),
+                  motifTiles: hMount.querySelectorAll('[role="radio"]').length,
                   hasBackplateSvg: Boolean(hMount.querySelector('svg')),
                   overflow: document.documentElement.scrollWidth > window.innerWidth,
                 };
             """)
-            assert (
-                j11_export["hasTrimSvg"]
-                and j11_export["hasCouponPreviewSvg"]
-                and j11_export["hasJigSchematic"]
-                and j11_export["tsuriRows"] == 4
-                and j11_export["motifTiles"] == 6
-                and j11_export["hasBackplateSvg"]
-                and not j11_export["overflow"]
-            ), f"Journey 11 export failed: {j11_export}"
+            assert j11_drawer["hasErgoCard"] and "COMFORT" in j11_drawer["ergoText"].upper() and j11_drawer["layersSliderVal"] <= 8, j11_drawer
+            assert j11_drawer["motifTiles"] == 6 and j11_drawer["hasBackplateSvg"] and not j11_drawer["overflow"], j11_drawer
+            cdp.eval_js("document.getElementById('close-controls-btn').click();")
+
+            # Verify Squad Delta (Corner Alignment Tray & Bridge Floor) in 2 Assemble
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"blueprint\"]').click();")
+            cdp.wait_for("Boolean(document.querySelector('#maker-tsuri-jig-mount .vc-tsuri-card'))")
+            j11_assemble = cdp.eval_js("""
+                return {
+                  hasJigSchematic: Boolean(document.querySelector('#maker-tsuri-jig-mount .vc-jig-schematic-wrap svg')),
+                  tsuriRows: document.querySelectorAll('#maker-tsuri-jig-mount .vc-tsuri-bar-row').length,
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert j11_assemble["hasJigSchematic"] and j11_assemble["tsuriRows"] == 4 and not j11_assemble["overflow"], j11_assemble
+
+            # Verify Squad Alpha (Stash Shield 20x20mm Coupon & US Letter Trim) in 3 Cut
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
+            cdp.wait_for("Boolean(document.querySelector('#maker-stash-shield-mount .vc-stash-shield-root'))")
+            cdp.eval_js("document.querySelector('#maker-stash-shield-mount [data-vc-action=\"run-coupon-preview\"]').click();")
+            cdp.wait_for("Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate svg'))")
+            j11_export = cdp.eval_js("""
+                return {
+                  hasTrimSvg: Boolean(document.querySelector('#maker-stash-shield-mount [data-testid="stash-trim-diagram"] svg')),
+                  hasCouponPreviewSvg: Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate svg')),
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert j11_export["hasTrimSvg"] and j11_export["hasCouponPreviewSvg"] and not j11_export["overflow"], f"Journey 11 export failed: {j11_export}"
             _assert_or_update_golden("24_maker_suite_export_1440_dark.png", cdp.screenshot_png(), update_goldens)
 
             cdp.set_viewport(1024, 768)
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); document.documentElement.dataset.theme = 'light';")
             assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
             _assert_or_update_golden("25_maker_suite_export_1024_light.png", cdp.screenshot_png(), update_goldens)
-            print("[PASS] Journey 11: Full 7-Capability Maker Suite (Stash Shield, Heirloom L00 & Inlay, Gentle-Hands & Evening Clock, Tsuri Lens & 90° Jig)")
+            print("[PASS] Journey 11: Full 7-Capability Maker Suite (Preview, Options Drawer, Assemble, Cut)")
+
+            # ---------------------------------------------------------------
+            # Journey 12: MCP Side-Pane Width (390x844 Dark & Light, :root.is-mcp-host)
+            # ---------------------------------------------------------------
+            cdp.set_viewport(390, 844)
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            cdp.eval_js("""
+                document.documentElement.classList.add('is-mcp-host');
+                document.getElementById('mcp-toggle-chat-deck-btn').classList.remove('hidden');
+                document.getElementById('toggle-projects-btn').click();
+            """)
+            cdp.wait_for("document.querySelectorAll('#saved-projects-list .project-card').length >= 2")
+            cdp.eval_js("document.querySelectorAll('#saved-projects-list .project-card')[0].click();")
+            cdp.wait_for("document.getElementById('qa-certified-pill')?.textContent?.includes('PASS')")
+
+            # Verify Stage-first view, topbar height <= 64, 0 horizontal overflow, no topbar clipping, and clamped Highlight Region popover
+            j12_stage = cdp.eval_js("""
+                const topbarH = document.querySelector('.topbar')?.getBoundingClientRect().height || 0;
+                const actionsRight = Math.max(0, ...Array.from(document.querySelectorAll('.topbar-actions > *'))
+                  .filter(el => getComputedStyle(el).display !== 'none')
+                  .map(el => el.getBoundingClientRect().right));
+                const toggleBtn = document.getElementById('mcp-toggle-chat-deck-btn');
+                const stagePane = document.getElementById('stage-pane');
+                const chatPane = document.getElementById('chat-pane');
+                return {
+                  topbarH,
+                  actionsRight,
+                  innerWidth: window.innerWidth,
+                  toggleVisible: getComputedStyle(toggleBtn).display !== 'none',
+                  toggleText: toggleBtn.textContent.trim(),
+                  stageShown: getComputedStyle(stagePane).display !== 'none',
+                  chatHidden: getComputedStyle(chatPane).display === 'none',
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert j12_stage["topbarH"] <= 64 and j12_stage["actionsRight"] <= j12_stage["innerWidth"], f"Topbar clipped at 390px: {j12_stage}"
+            assert j12_stage["toggleVisible"] and j12_stage["toggleText"] == "Chat", j12_stage
+            assert j12_stage["stageShown"] and j12_stage["chatHidden"] and not j12_stage["overflow"], j12_stage
+
+            # Open Highlight Region popover and verify it stays clamped inside 390px viewport
+            j12_pop = cdp.eval_js("""
+                document.getElementById('stage-annotate-toggle-btn').click();
+                const layer = document.getElementById('region-annotator-layer');
+                const r = layer.getBoundingClientRect();
+                const x0 = r.left + r.width * 0.25;
+                const y0 = r.top + r.height * 0.2;
+                const x1 = r.left + r.width * 0.75;
+                const y1 = r.top + r.height * 0.5;
+                layer.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x0, clientY: y0, button: 0 }));
+                window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x1, clientY: y1 }));
+                window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x1, clientY: y1, button: 0 }));
+                const pr = document.getElementById('region-comment-popover').getBoundingClientRect();
+                return { left: pr.left, right: pr.right, width: pr.width, overflow: document.documentElement.scrollWidth > window.innerWidth };
+            """)
+            assert j12_pop["left"] >= 0 and j12_pop["right"] <= 390.5 and not j12_pop["overflow"], f"Clamped popover failed at 390px: {j12_pop}"
+            _assert_or_update_golden("26_mcp_sidepane_stage_390_dark.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); document.documentElement.dataset.theme = 'light';")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("27_mcp_sidepane_stage_390_light.png", cdp.screenshot_png(), update_goldens)
+
+            # Toggle to Chat via #mcp-toggle-chat-deck-btn (.mcp-chat-expanded)
+            cdp.eval_js("""
+                localStorage.setItem('cardstock_theme', 'dark');
+                document.documentElement.dataset.theme = 'dark';
+                document.getElementById('region-popover-close-btn').click();
+                document.getElementById('mcp-toggle-chat-deck-btn').click();
+            """)
+            j12_chat = cdp.eval_js("""
+                const main = document.getElementById('atelier-main');
+                const toggleBtn = document.getElementById('mcp-toggle-chat-deck-btn');
+                const actionsRight = Math.max(0, ...Array.from(document.querySelectorAll('.topbar-actions > *'))
+                  .filter(el => getComputedStyle(el).display !== 'none')
+                  .map(el => el.getBoundingClientRect().right));
+                return {
+                  expanded: main.classList.contains('mcp-chat-expanded'),
+                  ariaExpanded: toggleBtn.getAttribute('aria-expanded'),
+                  toggleText: toggleBtn.textContent.trim(),
+                  actionsRight,
+                  innerWidth: window.innerWidth,
+                  stageHidden: getComputedStyle(document.getElementById('stage-pane')).display === 'none',
+                  chatShown: getComputedStyle(document.getElementById('chat-pane')).display !== 'none',
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert j12_chat["expanded"] and j12_chat["ariaExpanded"] == "true" and j12_chat["toggleText"] == "Stage", j12_chat
+            assert j12_chat["actionsRight"] <= j12_chat["innerWidth"], f"Topbar clipped in 390px chat view: {j12_chat}"
+            assert j12_chat["stageHidden"] and j12_chat["chatShown"] and not j12_chat["overflow"], j12_chat
+            _assert_or_update_golden("28_mcp_sidepane_chat_390_dark.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("document.getElementById('mcp-toggle-chat-deck-btn').click();")
+            assert cdp.eval_js("return !document.getElementById('atelier-main').classList.contains('mcp-chat-expanded') && document.getElementById('mcp-toggle-chat-deck-btn').textContent.trim() === 'Chat';")
+            print("[PASS] Journey 12: MCP Side-Pane Width (390x844 Dark & Light, Clamped Popover, Chat/Stage Toggle)")
 
             _collect_errors()
             assert not unexpected_errors, f"Unexpected browser console/network errors: {unexpected_errors}"
@@ -1410,7 +1540,7 @@ def run_suite(update_goldens: bool = False) -> int:
             server.should_exit = True
             srv_thread.join(timeout=5)
 
-    print(f"UI E2E & GOLDENS SUITE PASS (11/11 journeys) in {time.perf_counter() - t0:.2f}s.")
+    print(f"UI E2E & GOLDENS SUITE PASS (12/12 journeys) in {time.perf_counter() - t0:.2f}s.")
     return 0
 
 

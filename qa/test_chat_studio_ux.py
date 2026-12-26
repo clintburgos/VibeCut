@@ -81,17 +81,26 @@ def test_static_and_node_ui_contracts(client: TestClient) -> None:
         'id="chat-input"',
         'id="studio-controls-drawer"',
         'id="preview-3d-iframe"',
-        'styles.css?v=20261225a',
-        'app.js?v=20261225a',
+        'styles.css?v=20261226a',
+        'app.js?v=20261226a',
         'id="style-profile-field"',
         'id="font-style-select"',
         'id="lettering-mode-field"',
         'atelier-main--minimal',
+        'atelier-main--no-stage',
+        'atelier-main--no-sidebar',
         'id="sidebar-apply-bar"',
         'id="toggle-show-all-controls-btn"',
         'id="stage-hero-objects-bar"',
         'id="stage-build-cut-btn"',
         'id="palette-locked-pill"',
+        'data-preview-tab="25d"',
+        'data-preview-tab="blueprint"',
+        'data-preview-tab="export"',
+        'id="lt-view-mode-cluster"',
+        'id="maker-ergonomics-drawer-mount"',
+        'id="maker-heirloom-drawer-mount"',
+        "Turn an idea into layered cuttable paper.",
         "Christmas Eve Fireplace Card",
         "Nutcracker &amp; Poinsettia Tree",
         "Winter Cardinal &amp; Holly Wreath",
@@ -99,10 +108,20 @@ def test_static_and_node_ui_contracts(client: TestClient) -> None:
     ):
         assert needle in html, f"Home HTML missing expected element/copy: {needle!r}"
 
+    # Verify calm 3-phase structure & integrated Preview 3D + Drawer Maker Mounts
     # Verify smoke_test static regex assertions on web/index.html & web/styles.css & web/app.js
     idx_txt = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     app_txt = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     css_txt = (ROOT / "web" / "styles.css").read_text(encoding="utf-8")
+
+    for removed_clutter in ('id="boot-3d-rig"', 'id="welcome-tactile-tokens"', 'data-preview-tab="3d"', 'data-preview-tab="bom"', "01 Look", "03 Stash", "05 Mat"):
+        assert removed_clutter not in idx_txt, f"Rejected cockpit markup still present in index.html: {removed_clutter!r}"
+    p25d_m = re.search(r'id="preview-panel-25d"[\s\S]*?id="preview-panel-blueprint"', idx_txt)
+    assert p25d_m is not None and 'id="preview-3d-iframe"' in p25d_m.group(0), "Expected #preview-3d-iframe integrated inside #preview-panel-25d"
+    drawer_m = re.search(r'id="studio-controls-drawer"[\s\S]*?</aside>', idx_txt)
+    assert drawer_m is not None
+    assert 'id="maker-ergonomics-drawer-mount"' in drawer_m.group(0)
+    assert 'id="maker-heirloom-drawer-mount"' in drawer_m.group(0)
 
     assert re.search(r'<button[^>]*data-requires-frame="true"[^>]*data-edit-prompt="Add 4-corner mandala lace"', idx_txt)
     assert re.search(r'<button[^>]*data-min-layers="9"[^>]*data-edit-prompt="Simplify to 8 layers"', idx_txt)
@@ -306,10 +325,11 @@ const sandbox = {
 vm.runInNewContext(code, sandbox);
 (async () => {
   await new Promise((r) => setTimeout(r, 25));
-  // Verify VibeCut Cutting-Table entry on initial boot (sidebar hidden, 1:1 Light Table stage always alive from t=0ms)
+  // Verify calm centered t=0 entry (stage & options drawer hidden until active craft)
   assert.ok(dom["atelier-main"].classList.contains("atelier-main--minimal"), "Initial boot should carry minimal entry layout class");
-  assert.ok(dom["studio-controls-drawer"].classList.contains("hidden"), "Sidebar must start hidden on entry");
-  assert.ok(!dom["stage-pane"].classList.contains("hidden"), "VibeCut 1:1 Light Table stage must start alive from t=0ms");
+  assert.ok(dom["atelier-main"].classList.contains("atelier-main--no-stage"), "Initial boot should carry no-stage centered layout class");
+  assert.ok(dom["studio-controls-drawer"].classList.contains("hidden"), "Options drawer must start hidden on entry");
+  assert.ok(dom["stage-pane"].classList.contains("hidden"), "Stage pane must start hidden at t=0 centered entry");
   assert.ok(controlCards.every((c) => c.classList.contains("hidden")), "All control cards must start hidden");
   assert.strictEqual(dom["revealed-controls-count"].textContent, "0");
 
@@ -344,8 +364,14 @@ vm.runInNewContext(code, sandbox);
     }
     return null;
   };
-  assert.ok(findByText(dom["preview-panel-export"], "Virtual Cricut: PASS · 98/100"), "Export preflight missing Virtual Cricut VM trust pill");
+  assert.ok(
+    findByText(dom["preview-panel-export"], "Virtual Cricut: PASS · 98/100") ||
+    findByText(dom["export-vm-trust-text"], "Virtual Cricut: PASS · 98/100"),
+    "Export preflight missing Virtual Cricut VM trust pill"
+  );
   assert.ok(findByText(dom["chat-messages"], "Virtual Cricut: PASS · 98/100"), "Build chat card missing Virtual Cricut VM trust pill");
+  assert.ok(!dom["stage-pane"].classList.contains("hidden"), "Stage pane must become visible when a project is loaded");
+  assert.ok(!dom["atelier-main"].classList.contains("atelier-main--no-stage"), "no-stage class must clear once project is active");
 
   dom["edit-prompt-input"].value = "stale";
   dom["saved-projects-list"].children[1].dispatch("click");
