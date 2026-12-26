@@ -1708,6 +1708,8 @@
 .stage-swatch-dock {
   position: relative;
   flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1723,6 +1725,8 @@
   align-items: center;
   gap: 5px;
   overflow-x: auto;
+  min-width: 0;
+  max-width: 100%;
   flex: 1 1 auto;
   padding: 2px 0;
 }
@@ -2181,12 +2185,28 @@
     box-shadow: var(--drawer-shadow) !important;
   }
 
+  .atelier-main #composer-controls-link {
+    display: inline-flex !important;
+  }
+}
+
+@media (min-width: 981px) and (max-width: 1100px) {
   .atelier-main:not(.atelier-main--minimal):not(.atelier-main--no-stage) {
     grid-template-columns: minmax(340px, 41%) minmax(450px, 59%) !important;
   }
+}
 
-  .atelier-main #composer-controls-link {
-    display: inline-flex !important;
+@media (max-width: 980px) {
+  .atelier-main,
+  .atelier-main.atelier-main--minimal,
+  .atelier-main:not(.atelier-main--minimal):not(.atelier-main--no-stage) {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .region-annotate-hint-banner {
+    max-width: calc(100% - 16px);
+    white-space: normal;
+    text-align: center;
   }
 }
 

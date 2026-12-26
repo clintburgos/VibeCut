@@ -51,12 +51,48 @@
     return Math.max(lo, Math.min(hi, v));
   }
 
+  function safeStr(val, fallback = "") {
+    if (typeof val === "string") return val;
+    if (typeof val === "number" || typeof val === "boolean") return String(val);
+    return fallback;
+  }
+
+  function finiteNum(val, fallback, lo = -Infinity, hi = Infinity) {
+    const n = typeof val === "number" ? val : typeof val === "string" && val.trim() ? Number(val) : NaN;
+    return Number.isFinite(n) ? clamp(n, lo, hi) : fallback;
+  }
+
+  function safeHex(raw, fallback = "#808080") {
+    const clean = safeStr(raw).trim().replace(/^#/, "");
+    return /^[0-9a-fA-F]{6}$/.test(clean) ? `#${clean.toUpperCase()}` : fallback;
+  }
+
+  const ALLOWED_FINISH_SET = new Set(["matte", "glitter", "shimmer", "metallic_foil", "vellum"]);
+  function safeFinish(raw) {
+    const f = safeStr(raw, "matte").trim().toLowerCase().replace(/[\s-]+/g, "_");
+    return ALLOWED_FINISH_SET.has(f) ? f : "matte";
+  }
+
+  function sanitizeBbox1000(raw) {
+    if (!Array.isArray(raw) || raw.length < 4) return [250, 250, 550, 550];
+    const yA = finiteNum(raw[0], 250, 0, 1000);
+    const xA = finiteNum(raw[1], 250, 0, 1000);
+    const yB = finiteNum(raw[2], 550, 0, 1000);
+    const xB = finiteNum(raw[3], 550, 0, 1000);
+    const y0 = Math.round(clamp(Math.min(yA, yB), 0, 985));
+    const y1 = Math.round(clamp(Math.max(yA, yB), y0 + 15, 1000));
+    const x0 = Math.round(clamp(Math.min(xA, xB), 0, 985));
+    const x1 = Math.round(clamp(Math.max(xA, xB), x0 + 15, 1000));
+    return [y0, x0, y1, x1];
+  }
+
   function escapeSvgText(str) {
-    return String(str || "")
+    return safeStr(str)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function hexToRgb(hex) {
@@ -128,32 +164,91 @@
     };
   }
 
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const ALLOWED_SVG_LOCAL_NAMES = new Set([
+    "svg",
+    "g",
+    "path",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "defs",
+    "clipPath",
+    "mask",
+    "use",
+    "linearGradient",
+    "radialGradient",
+    "stop",
+    "pattern",
+    "text",
+    "tspan",
+  ]);
+  const SAFE_VIEWBOX_RE = /^\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[\s,]+[-+]?(?:\d+\.?\d*|\.\d+)){3}\s*$/;
+
+  function sanitizeSvgElementTree(root) {
+    const allNodes = [root, ...Array.from(root.querySelectorAll("*"))];
+    for (const el of allNodes) {
+      if (el !== root) {
+        const local = el.localName || el.tagName || "";
+        if (el.namespaceURI !== SVG_NS || !ALLOWED_SVG_LOCAL_NAMES.has(local)) {
+          el.remove();
+          continue;
+        }
+      }
+      for (const attr of Array.from(el.attributes || [])) {
+        const aname = String(attr.name || "");
+        const alocal = String(attr.localName || aname);
+        const aval = String(attr.value || "").trim();
+        if (/^on/i.test(aname) || /^on/i.test(alocal)) {
+          el.removeAttribute(attr.name);
+        } else if (/^(?:xlink:)?href$/i.test(aname) || alocal.toLowerCase() === "href") {
+          if (!/^#[A-Za-z0-9_.:-]+$/.test(aval)) {
+            el.removeAttribute(attr.name);
+          }
+        } else if (alocal.toLowerCase() === "style") {
+          if (/url\s*\(|expression\s*\(|@import|javascript:|data:/i.test(aval)) {
+            el.removeAttribute(attr.name);
+          }
+        } else if (/javascript:|vbscript:|data:/i.test(aval)) {
+          el.removeAttribute(attr.name);
+        } else if (/url\s*\(/i.test(aval) && !/^url\(\s*#[A-Za-z0-9_.:-]+\s*\)$/i.test(aval)) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+  }
+
   function parseCompiledSvgLayers(svgText) {
-    if (!svgText || typeof DOMParser === "undefined") return null;
+    if (!svgText || typeof svgText !== "string" || typeof DOMParser === "undefined") return null;
     try {
       const doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
-      const root = doc.querySelector("svg");
-      if (!root) return null;
-      doc.querySelectorAll("script, foreignObject").forEach((el) => el.remove());
-      root.querySelectorAll("*").forEach((el) => {
-        Array.from(el.attributes || []).forEach((attr) => {
-          if (/^on/i.test(attr.name)) el.removeAttribute(attr.name);
-        });
-      });
-      const viewBox = root.getAttribute("viewBox") || "0 0 360 504";
+      if (doc.querySelector("parsererror") || doc.getElementsByTagName("parsererror").length > 0) {
+        return null;
+      }
+      const root = doc.documentElement && (doc.documentElement.localName || "").toLowerCase() === "svg"
+        ? doc.documentElement
+        : doc.querySelector("svg");
+      if (!root || root.namespaceURI !== SVG_NS) return null;
+      sanitizeSvgElementTree(root);
+      const rawVb = safeStr(root.getAttribute("viewBox")).trim();
+      const viewBox = SAFE_VIEWBOX_RE.test(rawVb) ? rawVb.replace(/\s+/g, " ") : "0 0 360 504";
       const topGroups = Array.from(root.children).filter(
-        (el) => el.tagName && el.tagName.toLowerCase() === "g"
+        (el) => el.namespaceURI === SVG_NS && (el.localName || el.tagName || "").toLowerCase() === "g"
       );
       if (!topGroups.length) {
+        const inner = root.innerHTML;
         return {
           viewBox,
-          groups: [{ id: "L00_Sheet", index: 0, innerSvg: root.innerHTML }],
+          groups: [{ id: "L00_Sheet", index: 0, innerSvg: inner, outerSvg: `<g id="L00_Sheet">${inner}</g>` }],
         };
       }
       return {
         viewBox,
         groups: topGroups.map((g, idx) => ({
-          id: g.getAttribute("id") || `L${String(idx).padStart(2, "0")}`,
+          id: safeStr(g.getAttribute("id")) || `L${String(idx).padStart(2, "0")}`,
           index: idx,
           outerSvg: g.outerHTML,
         })),
@@ -229,7 +324,7 @@
       spec && Array.isArray(spec.custom_palette) && spec.custom_palette.length >= 3
         ? spec.custom_palette
         : null;
-    const basePal = customPal
+    const rawPal = customPal
       ? [
           customPal[customPal.length - 1] || folio.palette[0],
           customPal[3 % customPal.length] || folio.palette[1],
@@ -240,7 +335,7 @@
         ]
       : folio.palette;
 
-    const [c0, c1, c2, c3, c4, c5] = basePal;
+    const [c0, c1, c2, c3, c4, c5] = rawPal.map((hx, idx) => safeHex(hx, folio.palette[idx] || "#F6F1E3"));
     const frameShape = (spec && spec.frame_shape) || folio.frame || "arch";
     const m = Math.round(Math.min(vbW, vbH) * 0.095);
     const cx = vbW * 0.5;
@@ -512,18 +607,22 @@
         draftBezel.dataset.matUnits = instState.matUnits;
       }
 
-      const sp = spec || bridge.getDraftSpec() || {};
+      const sp = (spec && typeof spec === "object" ? spec : bridge.getDraftSpec()) || {};
       const folio = SPECIMEN_FOLIOS[instState.previewFolioIdx % SPECIMEN_FOLIOS.length];
-      const wMm = Number(sp.w_mm || (folio.preset === "6in" ? 152.4 : 127.0));
-      const hMm = Number(sp.h_mm || (folio.preset === "6in" ? 152.4 : 177.8));
+      const wMm = finiteNum(sp.w_mm, folio.preset === "6in" ? 152.4 : 127.0, 20.0, 400.0);
+      const hMm = finiteNum(sp.h_mm, folio.preset === "6in" ? 152.4 : 177.8, 20.0, 400.0);
       const ratio = wMm / Math.max(hMm, 1.0);
 
       const vbH = 320;
       const vbW = Math.round(clamp(vbH * ratio, 200, 340));
       const shortVp = typeof window !== "undefined" && window.innerHeight > 0 && window.innerHeight <= 800;
       const dispH = shortVp ? 222 : 264;
-      const dispW = Math.round(clamp(dispH * ratio, 152, 286));
-      const effDispH = Math.round(dispW / Math.max(ratio, 0.25));
+      let dispW = Math.round(clamp(dispH * ratio, 152, 286));
+      let effDispH = Math.round(dispW / Math.max(ratio, 0.25));
+      if (effDispH > dispH + 12) {
+        effDispH = dispH;
+        dispW = Math.max(88, Math.round(dispH * ratio));
+      }
 
       const planes = buildBoot6StrataPlanes(folio, sp, vbW, vbH);
       const spreadPx = (instState.draftZPct / 100.0) * 14.5;
@@ -660,9 +759,9 @@
       bezel.dataset.xrayLens = instState.xrayLens;
       bezel.dataset.matUnits = instState.matUnits;
 
-      const sp = (proj && proj.spec) || spec || {};
-      const wMm = Number((proj && proj.compiled_w_mm) || sp.w_mm || 127.0);
-      const hMm = Number((proj && proj.compiled_h_mm) || sp.h_mm || 177.8);
+      const sp = (proj && proj.spec && typeof proj.spec === "object" ? proj.spec : spec && typeof spec === "object" ? spec : {}) || {};
+      const wMm = finiteNum((proj && proj.compiled_w_mm) != null ? proj.compiled_w_mm : sp.w_mm, 127.0, 20.0, 400.0);
+      const hMm = finiteNum((proj && proj.compiled_h_mm) != null ? proj.compiled_h_mm : sp.h_mm, 177.8, 20.0, 400.0);
 
       const topMarkup =
         instState.matUnits === "in"
@@ -793,13 +892,17 @@
         stackEl.innerHTML = '<p class="empty-hint">Loading 1:1 SVG cardstock strata…</p>';
         return;
       }
-      const sp = proj.spec || {};
-      const wMm = Number(proj.compiled_w_mm || sp.w_mm || 127.0);
-      const hMm = Number(proj.compiled_h_mm || sp.h_mm || 177.8);
+      const sp = (proj.spec && typeof proj.spec === "object" ? proj.spec : {}) || {};
+      const wMm = finiteNum(proj.compiled_w_mm != null ? proj.compiled_w_mm : sp.w_mm, 127.0, 20.0, 400.0);
+      const hMm = finiteNum(proj.compiled_h_mm != null ? proj.compiled_h_mm : sp.h_mm, 177.8, 20.0, 400.0);
       const ratio = wMm / Math.max(hMm, 1.0);
       const boxH = 290;
-      const boxW = Math.round(clamp(boxH * ratio, 170, 360));
-      const effH = Math.round(boxW / Math.max(ratio, 0.2));
+      let boxW = Math.round(clamp(boxH * ratio, 170, 360));
+      let effH = Math.round(boxW / Math.max(ratio, 0.2));
+      if (effH > boxH + 12) {
+        effH = boxH;
+        boxW = Math.max(96, Math.round(boxH * ratio));
+      }
       stackEl.style.width = `${boxW}px`;
       stackEl.style.height = `${effH}px`;
 
@@ -1081,7 +1184,10 @@
       const fanHost = $("swatch-dock-fan");
       const pop = $("dock-quick-stash-popover");
       if (!dock || !fanHost) return;
-      const swatches = (proj && Array.isArray(proj.swatches) && proj.swatches) || [];
+      const swatches =
+        proj && Array.isArray(proj.swatches)
+          ? proj.swatches.filter((s) => s && typeof s === "object")
+          : [];
       if (!swatches.length) {
         dock.classList.add("hidden");
         if (pop) pop.classList.add("hidden");
@@ -1089,24 +1195,25 @@
       }
       dock.classList.remove("hidden");
       fanHost.innerHTML = "";
-      const specFin = (proj && proj.spec && proj.spec.palette_finishes) || {};
+      const specFin = (proj && proj.spec && proj.spec.palette_finishes && typeof proj.spec.palette_finishes === "object" && proj.spec.palette_finishes) || {};
 
-      swatches.forEach((sw) => {
-        const idx = Number(sw.layer_idx);
-        const hx = String(sw.swatch_hex || "#D8CFC0").toUpperCase();
-        const fin = String(sw.finish || specFin[hx] || "matte").toLowerCase();
+      swatches.forEach((sw, fallbackIdx) => {
+        const idx = finiteNum(sw.layer_idx, fallbackIdx, 0, 99);
+        const hx = safeHex(sw.swatch_hex, "#D8CFC0");
+        const fin = safeFinish(sw.finish || specFin[hx] || "matte");
+        const swName = safeStr(sw.swatch_name, hx) || hx;
         const tab = document.createElement("button");
         tab.type = "button";
         tab.className = `dock-paper-tab${instState.dockSwapLayerIdx === idx ? " active" : ""}`;
         tab.dataset.dockLayer = String(idx);
-        tab.title = `L${String(idx).padStart(2, "0")} · ${sw.swatch_name || hx} (${fin.replace(/_/g, " ")}) — click to swap from Colorplan stash`;
+        tab.title = `L${String(idx).padStart(2, "0")} · ${swName} (${fin.replace(/_/g, " ")}) — click to swap from Colorplan stash`;
 
         const chip = document.createElement("span");
         chip.className = `dock-paper-chip${fin !== "matte" ? ` swatch-chip-dot--${fin}` : ""}`;
         chip.style.background = hx;
 
         const lbl = document.createElement("span");
-        lbl.textContent = `L${idx} ${(sw.swatch_name || hx).split(" ")[0]}`;
+        lbl.textContent = `L${idx} ${swName.split(" ")[0]}`;
 
         tab.appendChild(chip);
         tab.appendChild(lbl);
@@ -1136,14 +1243,17 @@
         return;
       }
       const lidx = instState.dockSwapLayerIdx;
-      const curSw = (proj.swatches || []).find((s) => Number(s.layer_idx) === lidx);
+      const validSwatches = Array.isArray(proj.swatches) ? proj.swatches.filter((s) => s && typeof s === "object") : [];
+      const curSw = validSwatches.find((s, i) => finiteNum(s.layer_idx, i, 0, 99) === lidx);
       const catalog = bridge.getSwatchCatalog();
       pop.classList.remove("hidden");
       pop.innerHTML = "";
 
       const head = document.createElement("div");
       head.className = "dock-stash-head";
-      head.innerHTML = `<span>SWAP L${String(lidx).padStart(2, "0")} (${(curSw && curSw.swatch_name) || "SHEET"}) // 72-COLORPLAN STASH</span>`;
+      const headTitle = document.createElement("span");
+      headTitle.textContent = `SWAP L${String(lidx).padStart(2, "0")} (${safeStr(curSw && curSw.swatch_name, "SHEET") || "SHEET"}) // 72-COLORPLAN STASH`;
+      head.appendChild(headTitle);
       const closeBtn = document.createElement("button");
       closeBtn.type = "button";
       closeBtn.className = "btn btn-ghost btn-xs";
@@ -1191,8 +1301,11 @@
     function renderZRebateAndSquintPhysics(proj) {
       const zCard = $("z-rebate-gauge-card");
       const sqStrip = $("squint-contrast-strip");
-      const swatches = (proj && Array.isArray(proj.swatches) && proj.swatches) || [];
-      const sp = (proj && proj.spec) || {};
+      const swatches =
+        proj && Array.isArray(proj.swatches)
+          ? proj.swatches.filter((s) => s && typeof s === "object")
+          : [];
+      const sp = (proj && proj.spec && typeof proj.spec === "object" ? proj.spec : {}) || {};
       if (!zCard || !sqStrip) return;
 
       if (!swatches.length) {
@@ -1201,10 +1314,10 @@
         return;
       }
 
-      const foamMm = Number(sp.zone_foam_mm || 0.8);
+      const foamMm = finiteNum(sp.zone_foam_mm, 0.8, 0.1, 5.0);
       let totalZMm = 0.0;
       swatches.forEach((sw, idx) => {
-        const b = String(sw.bonding || "FOAM_TAPE").toUpperCase();
+        const b = safeStr(sw.bonding, "FOAM_TAPE").toUpperCase();
         if (idx === 0 || b === "BASE_SHEET") totalZMm += 0.25;
         else if (b === "FLAT_GLUE" || b === "ADHESIVE_SHEET") totalZMm += 0.28;
         else totalZMm += foamMm + 0.25;
@@ -1246,16 +1359,20 @@
       for (let i = 0; i < swatches.length - 1; i++) {
         const sA = swatches[i];
         const sB = swatches[i + 1];
-        const dL = Math.abs(rgbToCieLStar(sA.swatch_hex) - rgbToCieLStar(sB.swatch_hex));
-        const isLow = dL < 9.5 && sA.swatch_hex.toUpperCase() !== sB.swatch_hex.toUpperCase();
+        const hxA = safeHex(sA.swatch_hex, "#808080");
+        const hxB = safeHex(sB.swatch_hex, "#808080");
+        const idxA = finiteNum(sA.layer_idx, i, 0, 99);
+        const idxB = finiteNum(sB.layer_idx, i + 1, 0, 99);
+        const dL = Math.abs(rgbToCieLStar(hxA) - rgbToCieLStar(hxB));
+        const isLow = dL < 9.5 && hxA !== hxB;
         if (isLow) lowPairs += 1;
         chipsHtml.push(`
-          <span class="squint-pair-chip${isLow ? " squint-pair-chip--warn" : ""}" title="Luminance step between L${sA.layer_idx} and L${sB.layer_idx}: ΔL* ${dL.toFixed(1)}">
+          <span class="squint-pair-chip${isLow ? " squint-pair-chip--warn" : ""}" title="Luminance step between L${idxA} and L${idxB}: ΔL* ${dL.toFixed(1)}">
             <span class="squint-pair-dots">
-              <i style="background:${sA.swatch_hex}"></i>
-              <i style="background:${sB.swatch_hex}"></i>
+              <i style="background:${hxA}"></i>
+              <i style="background:${hxB}"></i>
             </span>
-            <span>L${sA.layer_idx}↔L${sB.layer_idx} ΔL* ${Math.round(dL)}${isLow ? " ⚠" : ""}</span>
+            <span>L${idxA}↔L${idxB} ΔL* ${Math.round(dL)}${isLow ? " ⚠" : ""}</span>
           </span>
         `);
       }
@@ -1284,7 +1401,10 @@
       const modeHeader = $("bench-mode-header");
       if (!player || !modeHeader) return;
 
-      const swatches = (proj && Array.isArray(proj.swatches) && proj.swatches) || [];
+      const swatches =
+        proj && Array.isArray(proj.swatches)
+          ? proj.swatches.filter((s) => s && typeof s === "object")
+          : [];
       const hasBp = Boolean(proj && proj.files && proj.files.blueprint_png);
       const hasLayers = swatches.length > 0 && (hasBp || Boolean(proj && proj.files && proj.files.cricut_svg));
 
@@ -1320,18 +1440,29 @@
       instState.benchStepIdx = clamp(instState.benchStepIdx, 0, Math.max(0, n - 1));
       const step = instState.benchStepIdx;
       const sw = swatches[step];
-      const bond = String(sw.bonding || (step === 0 ? "BASE_SHEET" : "FOAM_TAPE")).toUpperCase();
-      const roleClean = sw.role ? sw.role.replace(/_/g, " ") : step === 0 ? "rear base sheet" : step === n - 1 ? "front frame" : "relief plane";
+      const swIdx = finiteNum(sw.layer_idx, step, 0, 99);
+      const swHex = safeHex(sw.swatch_hex, "#1B432C");
+      const swNameEsc = escapeSvgText(safeStr(sw.swatch_name) || swHex);
+      const bond = safeStr(sw.bonding || (step === 0 ? "BASE_SHEET" : "FOAM_TAPE")).toUpperCase();
+      const rawRole = safeStr(sw.role);
+      const roleCleanEsc = escapeSvgText(
+        rawRole ? rawRole.replace(/_/g, " ") : step === 0 ? "rear base sheet" : step === n - 1 ? "front frame" : "relief plane"
+      );
 
       let sheetSvgMarkup = "";
       if (parsed && parsed.groups.length) {
-        const vbParts = String(parsed.viewBox || "0 0 360 504").trim().split(/[\s,]+/).map(Number);
+        const safeVb = SAFE_VIEWBOX_RE.test(safeStr(parsed.viewBox)) ? safeStr(parsed.viewBox).trim() : "0 0 360 504";
+        const vbParts = safeVb.split(/[\s,]+/).map(Number);
         const vbW = vbParts.length === 4 && vbParts[2] > 0 ? vbParts[2] : 360;
         const vbH = vbParts.length === 4 && vbParts[3] > 0 ? vbParts[3] : 504;
         const ratio = vbW / Math.max(vbH, 1);
         const dispH = 212;
-        const dispW = Math.round(clamp(dispH * ratio, 130, 230));
-        const effDispH = Math.round(dispW / Math.max(ratio, 0.2));
+        let dispW = Math.round(clamp(dispH * ratio, 130, 230));
+        let effDispH = Math.round(dispW / Math.max(ratio, 0.2));
+        if (effDispH > dispH + 12) {
+          effDispH = dispH;
+          dispW = Math.max(78, Math.round(dispH * ratio));
+        }
         const gIdx = Math.min(step, parsed.groups.length - 1);
         const parts = [];
         if (!instState.benchFlippedBack) {
@@ -1344,11 +1475,11 @@
             parsed.groups[gIdx].outerSvg || parsed.groups[gIdx].innerSvg || ""
           }</g>`
         );
-        sheetSvgMarkup = `<svg width="${dispW}" height="${effDispH}" style="width:${dispW}px;height:${effDispH}px" viewBox="${parsed.viewBox}" role="img" aria-label="Assembly Step ${step + 1} Sheet Silhouette">${parts.join("")}</svg>`;
+        sheetSvgMarkup = `<svg width="${dispW}" height="${effDispH}" style="width:${dispW}px;height:${effDispH}px" viewBox="${escapeSvgText(safeVb)}" role="img" aria-label="Assembly Step ${step + 1} Sheet Silhouette">${parts.join("")}</svg>`;
       } else {
         sheetSvgMarkup = `
           <svg width="165" height="220" style="width:165px;height:220px" viewBox="0 0 180 240" role="img" aria-label="Assembly Step ${step + 1} Cardstock Sheet">
-            <rect x="10" y="10" width="160" height="220" rx="2" fill="${sw.swatch_hex || "#1B432C"}" stroke="rgba(255,255,255,0.4)" stroke-width="2"/>
+            <rect x="10" y="10" width="160" height="220" rx="2" fill="${swHex}" stroke="rgba(255,255,255,0.4)" stroke-width="2"/>
             <ellipse cx="90" cy="116" rx="${Math.max(24, 62 - step * 6)}" ry="${Math.max(32, 82 - step * 7)}" fill="rgba(0,0,0,0.22)"/>
           </svg>
         `;
@@ -1389,8 +1520,8 @@
       player.innerHTML = `
         <div class="bench-step-nav">
           <div class="bench-step-title-wrap">
-            <span class="bench-step-kicker">VIBECUT BENCH // Step ${step + 1} of ${n} · SVG L${String(sw.layer_idx).padStart(2, "0")}</span>
-            <span class="bench-step-heading">${sw.swatch_name || sw.swatch_hex} · ${roleClean}</span>
+            <span class="bench-step-kicker">VIBECUT BENCH // Step ${step + 1} of ${n} · SVG L${String(swIdx).padStart(2, "0")}</span>
+            <span class="bench-step-heading">${swNameEsc} · ${roleCleanEsc}</span>
           </div>
           <div class="lt-tool-cluster">
             <button type="button" id="bench-prev-btn" class="btn btn-secondary btn-xs" ${step === 0 ? "disabled" : ""}>← Prev</button>
@@ -1493,22 +1624,26 @@
       const card = $("cricut-mat-queue-card");
       const grid = $("cricut-mat-queue-grid");
       if (!card || !grid) return;
-      const swatches = (proj && Array.isArray(proj.swatches) && proj.swatches) || [];
+      const swatches =
+        proj && Array.isArray(proj.swatches)
+          ? proj.swatches.filter((s) => s && typeof s === "object")
+          : [];
       if (!swatches.length) {
         card.classList.add("hidden");
         return;
       }
       card.classList.remove("hidden");
-      const specFin = (proj && proj.spec && proj.spec.palette_finishes) || {};
+      const specFin = (proj && proj.spec && proj.spec.palette_finishes && typeof proj.spec.palette_finishes === "object" && proj.spec.palette_finishes) || {};
       const groups = new Map();
       swatches.forEach((sw, idx) => {
-        const hx = String(sw.swatch_hex || "#D8CFC0").toUpperCase();
-        const fin = String(sw.finish || specFin[hx] || "matte").toLowerCase();
+        const hx = safeHex(sw.swatch_hex, "#D8CFC0");
+        const fin = safeFinish(sw.finish || specFin[hx] || "matte");
+        const lIdx = finiteNum(sw.layer_idx, idx, 0, 99);
         const key = `${hx}:${fin}`;
         if (!groups.has(key)) {
           groups.set(key, {
             hex: hx,
-            name: sw.swatch_name || hx,
+            name: safeStr(sw.swatch_name) || hx,
             finish: fin,
             steps: [],
             layers: [],
@@ -1516,7 +1651,7 @@
         }
         const entry = groups.get(key);
         entry.steps.push(idx + 1);
-        entry.layers.push(`L${String(sw.layer_idx).padStart(2, "0")}`);
+        entry.layers.push(`L${String(lIdx).padStart(2, "0")}`);
       });
 
       grid.innerHTML = "";
@@ -1531,10 +1666,10 @@
         item.innerHTML = `
           <div class="mat-queue-top">
             <span class="mat-queue-swatch${g.finish !== "matte" ? ` swatch-chip-dot--${g.finish}` : ""}" style="background:${g.hex}"></span>
-            <span class="mat-queue-title">MAT ${String(mIdx + 1).padStart(2, "0")} // ${g.name}</span>
+            <span class="mat-queue-title">MAT ${String(mIdx + 1).padStart(2, "0")} // ${escapeSvgText(g.name)}</span>
           </div>
-          <div class="mat-queue-meta">${g.layers.join(", ")}${multiNote}</div>
-          <div class="mat-queue-recipe">${rec.mat} · ${rec.dial}</div>
+          <div class="mat-queue-meta">${escapeSvgText(g.layers.join(", ") + multiNote)}</div>
+          <div class="mat-queue-recipe">${escapeSvgText(rec.mat)} · ${escapeSvgText(rec.dial)}</div>
         `;
         grid.appendChild(item);
       });
@@ -1821,24 +1956,30 @@
           instState.benchFlippedBack = false;
           instState.dockSwapLayerIdx = null;
           instState.regionPins = Array.isArray(proj.region_annotations)
-            ? proj.region_annotations.map((p, i) => ({
-                id: i + 1,
-                bbox_1000: Array.isArray(p.bbox_1000) ? [...p.bbox_1000] : [250, 250, 550, 550],
-                label: p.label || describeBbox1000(p.bbox_1000 || [250, 250, 550, 550]),
-                comment: p.comment || "",
-                target_artifact: p.target_artifact || "source_img",
-              }))
+            ? proj.region_annotations
+                .filter((p) => p && typeof p === "object")
+                .slice(0, MAX_REGION_ANNOTATIONS)
+                .map((p, i) => {
+                  const box = sanitizeBbox1000(p.bbox_1000);
+                  return {
+                    id: i + 1,
+                    bbox_1000: box,
+                    label: safeStr(p.label) || describeBbox1000(box),
+                    comment: safeStr(p.comment),
+                    target_artifact: safeStr(p.target_artifact, "source_img") || "source_img",
+                  };
+                })
             : [];
           if (proj.spec && proj.spec.mode === "led_lightbox") {
             instState.illumination = "warm_2700k";
           }
         }
+        syncPaperTheaterVisibility(proj);
         renderMatRulersAndTelemetry(proj, proj.spec);
         renderDockedSwatchFan(proj);
         renderZRebateAndSquintPhysics(proj);
         renderCricutMatQueue(proj);
         renderComposerRegionPins();
-        syncPaperTheaterVisibility(proj);
         renderBenchAssemblyPlayer(proj);
         ensureProjectSvgLoaded(proj).then((parsed) => {
           if (parsed && bridge.getCurrentProject() && bridge.getCurrentProject().project_id === proj.project_id) {
@@ -1890,10 +2031,36 @@
       },
       programmaticHighlightAndComment(bbox1000, comment) {
         setAnnotatingMode(true);
-        const pin = addOrUpdatePinFromBbox1000(bbox1000, comment);
+        const pin = addOrUpdatePinFromBbox1000(sanitizeBbox1000(bbox1000), safeStr(comment));
         const inp = $("region-popover-input");
-        if (inp) inp.value = comment;
+        if (inp) inp.value = safeStr(comment);
         return pin;
+      },
+      dismissTopOverlay() {
+        const regPop = $("region-comment-popover");
+        if (regPop && !regPop.classList.contains("hidden")) {
+          closePinCommentPopover();
+          return true;
+        }
+        const dockPop = $("dock-quick-stash-popover");
+        if (dockPop && !dockPop.classList.contains("hidden")) {
+          instState.dockSwapLayerIdx = null;
+          dockPop.classList.add("hidden");
+          renderDockedSwatchFan(bridge.getCurrentProject());
+          return true;
+        }
+        if (instState.annotating) {
+          setAnnotatingMode(false);
+          return true;
+        }
+        const main = $("atelier-main");
+        if (main && main.classList.contains("mcp-chat-expanded")) {
+          main.classList.remove("mcp-chat-expanded");
+          const mcpChatBtn = $("mcp-toggle-chat-deck-btn");
+          if (mcpChatBtn) mcpChatBtn.setAttribute("aria-expanded", "false");
+          return true;
+        }
+        return false;
       },
     };
   }

@@ -1,4 +1,5 @@
 """Zero-Dependency Single-File HTML/SVG 3D Assembly Explorer (Round 28)."""
+import html as _html
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -39,8 +40,11 @@ def _render_interactive_html(item_id, layers_js, vb, vw, vh, mfg_info):
     base_h = int(round(520 * float(vh) / max(1e-6, float(vw))))
     est_cut = float(mfg_info.get("est_cut_min", 0) or 0)
     mat_swaps = int(mfg_info.get("mat_swaps", len(layers_js)) or len(layers_js))
+    safe_item_id = _html.escape(str(item_id or ""), quote=True)
+    safe_vb = _html.escape(str(vb or "0 0 600 600"), quote=True)
+    safe_layers_json = json.dumps(layers_js).replace("</", "<\\/")
     return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>VIBECUT // {item_id} — 3D Relief Stack Explorer</title>
+<html lang="en"><head><meta charset="utf-8"><title>VIBECUT // {safe_item_id} — 3D Relief Stack Explorer</title>
 <style>
   body {{ margin:0; font-family:"Space Grotesk","Plus Jakarta Sans",system-ui,-apple-system,sans-serif; background:#0B0C0E; color:#F4F1EA; display:flex; height:100vh; overflow:hidden; user-select:none; }}
   #side {{ width:286px; flex-shrink:0; background:#12151A; padding:14px; overflow-y:auto; border-right:1.5px solid #2A303B; box-sizing:border-box; }}
@@ -68,7 +72,7 @@ def _render_interactive_html(item_id, layers_js, vb, vw, vh, mfg_info):
 </style></head><body>
 <div id="side">
   <div class="vc-kicker">VIBECUT // 3D RELIEF STACK</div>
-  <h2>{item_id}</h2>
+  <h2>{safe_item_id}</h2>
   <div class="meta">{len(layers_js)} STRATA &bull; {est_cut:.1f} MIN &bull; {mat_swaps} MATS</div>
   <label style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;text-transform:uppercase;letter-spacing:0.05em;">Z-Caliper Spread: <span id="zval">10</span> px</label>
   <input id="zslider" type="range" min="0" max="24" value="10">
@@ -86,7 +90,7 @@ def _render_interactive_html(item_id, layers_js, vb, vw, vh, mfg_info):
   <div class="stage-hint">Drag to orbit &bull; Scroll / pinch to zoom</div>
 </div>
 <script>
-const LAYERS = {json.dumps(layers_js)};
+const LAYERS = {safe_layers_json};
 const BASE_W = 520, BASE_H = {base_h};
 const DEFAULT_ROT_X = 12, DEFAULT_ROT_Y = -18, DEFAULT_EXPLODE = 10, DEFAULT_ZOOM = 1.0;
 const MIN_ZOOM = 0.4, MAX_ZOOM = 3.5, ZOOM_STEP = 0.25;
@@ -153,16 +157,20 @@ function render() {{
   }});
   updateZoomUi();
 }}
+function escHtml(v) {{
+  return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}}
 LAYERS.forEach((l, i) => {{
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  s.setAttribute("viewBox", "{vb}");
+  s.setAttribute("viewBox", "{safe_vb}");
   s.setAttribute("class", l.is_flat ? "layer-svg flat-glue" : "layer-svg");
   s.id = "svg_" + i;
   s.innerHTML = l.svg_inner;
   stack.appendChild(s);
   const row = document.createElement("div");
   row.className = "row";
-  row.innerHTML = `<input type="checkbox" checked data-i="${{i}}"><span class="chip" style="background:${{l.hex}}"></span><div><div>L${{i}}: ${{l.swatch}}</div><div style="color:#8894a8;font-size:10px">${{l.foam_info}}</div></div><span class="${{l.is_flat ? "badge flat" : "badge"}}">${{l.bond}}</span>`;
+  const safeHex = /^#[0-9A-Fa-f]{{6}}$/.test(String(l.hex || "")) ? l.hex : "#808080";
+  row.innerHTML = `<input type="checkbox" checked data-i="${{i}}"><span class="chip" style="background:${{safeHex}}"></span><div><div>L${{i}}: ${{escHtml(l.swatch)}}</div><div style="color:#8894a8;font-size:10px">${{escHtml(l.foam_info)}}</div></div><span class="${{l.is_flat ? "badge flat" : "badge"}}">${{escHtml(l.bond)}}</span>`;
   row.querySelector("input").onchange = e => {{ document.getElementById("svg_" + i).style.display = e.target.checked ? "block" : "none"; }};
   list.appendChild(row);
 }});
@@ -278,10 +286,10 @@ def export_interactive_html(item_id, svg_path, swatches, bondings, placements, m
         paths = []
         for elem in g.iter():
             if elem.tag.endswith("path"):
-                d = elem.attrib.get("d", "")
-                fill = elem.attrib.get("fill", "none")
-                stroke = elem.attrib.get("stroke", "none")
-                sw = elem.attrib.get("stroke-width", "0")
+                d = _html.escape(str(elem.attrib.get("d", "")), quote=True)
+                fill = _html.escape(str(elem.attrib.get("fill", "none")), quote=True)
+                stroke = _html.escape(str(elem.attrib.get("stroke", "none")), quote=True)
+                sw = _html.escape(str(elem.attrib.get("stroke-width", "0")), quote=True)
                 paths.append(f'<path d="{d}" fill="{fill}" fill-rule="nonzero" stroke="{stroke}" stroke-width="{sw}"/>')
         if paths:
             raw_layers.append((gid, "".join(paths)))

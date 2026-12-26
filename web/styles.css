@@ -2285,6 +2285,7 @@ input[type="color"] {
 .stage-panel {
   height: 100%;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   padding: 16px 20px;
@@ -2399,6 +2400,7 @@ input[type="color"] {
   gap: 10px;
   height: 100%;
   min-height: 0;
+  min-width: 0;
 }
 
 .artifact-stage-bar {
@@ -3759,11 +3761,18 @@ button.finish-badge:hover {
   .atelier-shell {
     height: auto;
     min-height: 100dvh;
-    overflow: visible;
+    overflow-x: clip;
+    overflow-y: visible;
+  }
+
+  .topbar {
+    flex-wrap: wrap;
   }
 
   .topbar-actions {
     flex-wrap: wrap;
+    flex-shrink: 1;
+    min-width: 0;
   }
 
   .controls-drawer,
@@ -3779,9 +3788,11 @@ button.finish-badge:hover {
   }
 
   .atelier-main,
+  .atelier-main.atelier-main--minimal,
+  .atelier-main.atelier-main--active,
   .atelier-main.atelier-main--no-sidebar:not(.atelier-main--no-stage):not(.atelier-main--minimal),
   .atelier-main.atelier-main--no-stage:not(.atelier-main--no-sidebar):not(.atelier-main--minimal) {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto;
     overflow: visible;
   }
