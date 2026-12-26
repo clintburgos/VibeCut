@@ -64,22 +64,22 @@
 
   function normalizeGuide(rawGuide) {
     var g = rawGuide && typeof rawGuide === "object" ? rawGuide : {};
-    var usW = finiteNum(g.us_letter_w_mm, 215.9);
-    var usH = finiteNum(g.us_letter_h_mm, 279.4);
+    var usW = clampNum(finiteNum(g.us_letter_w_mm, 215.9), 40.0, 1000.0);
+    var usH = clampNum(finiteNum(g.us_letter_h_mm, 279.4), 40.0, 1000.0);
     var placedW = clampNum(finiteNum(g.placed_w_mm != null ? g.placed_w_mm : g.card_w_mm, 127.0), 20.0, usW);
     var placedH = clampNum(finiteNum(g.placed_h_mm != null ? g.placed_h_mm : g.card_h_mm, 177.8), 20.0, usH);
-    var margin = finiteNum(g.roller_margin_mm, 3.175);
-    var trimmedW = finiteNum(g.trimmed_sheet_w_mm, 209.55);
+    var margin = clampNum(finiteNum(g.roller_margin_mm, 3.175), 0.0, 25.0);
+    var trimmedW = clampNum(finiteNum(g.trimmed_sheet_w_mm, 209.55), 30.0, usW);
     var fitsJoy = g.fits_joy_xtra !== false && placedW <= 208.13 + 1e-3 && placedH <= 271.63 + 1e-3;
     var requiresTrim =
       g.requires_guillotine_trim != null
         ? Boolean(g.requires_guillotine_trim)
         : fitsJoy && placedW <= trimmedW - 2 * margin + 1e-3;
-    var trimMm = requiresTrim ? finiteNum(g.guillotine_trim_mm, 6.35) : 0.0;
+    var trimMm = requiresTrim ? clampNum(finiteNum(g.guillotine_trim_mm, 6.35), 0.0, Math.max(0.0, usW - 20.0)) : 0.0;
     var workingW = requiresTrim ? trimmedW : usW;
-    var cutMaxX = Math.min(margin + 208.13, workingW - margin);
-    var cutMaxY = Math.min(margin + 271.63, usH - margin);
-    var couponSize = finiteNum(g.test_coupon_size_mm, 20.0);
+    var cutMaxX = Math.max(margin, Math.min(margin + 208.13, workingW - margin));
+    var cutMaxY = Math.max(margin, Math.min(margin + 271.63, usH - margin));
+    var couponSize = clampNum(finiteNum(g.test_coupon_size_mm, 20.0), 5.0, 80.0);
 
     var rightClear = Math.max(0, cutMaxX - margin - placedW);
     var bottomClear = Math.max(0, cutMaxY - margin - placedH);
@@ -88,14 +88,28 @@
       (bottomClear >= couponSize + 2.0 && cutMaxX - margin >= couponSize));
     var cp = g.coupon_placement && typeof g.coupon_placement === "object" ? g.coupon_placement : null;
     var couponFits = g.coupon_fits_in_scrap != null ? Boolean(g.coupon_fits_in_scrap) : autoFitsCoupon;
-    var couponX = cp && cp.x_mm != null ? finiteNum(cp.x_mm, cutMaxX - couponSize) : cutMaxX - couponSize;
-    var couponY = cp && cp.y_mm != null ? finiteNum(cp.y_mm, cutMaxY - couponSize) : cutMaxY - couponSize;
+    var couponX = clampNum(
+      cp && cp.x_mm != null ? finiteNum(cp.x_mm, cutMaxX - couponSize) : cutMaxX - couponSize,
+      0.0,
+      Math.max(0.0, usW - couponSize)
+    );
+    var couponY = clampNum(
+      cp && cp.y_mm != null ? finiteNum(cp.y_mm, cutMaxY - couponSize) : cutMaxY - couponSize,
+      0.0,
+      Math.max(0.0, usH - couponSize)
+    );
     var couponZone = cp && cp.zone ? safeStr(cp.zone, "bottom_right_scrap") : couponFits ? "bottom_right_scrap" : "separate_scrap_required";
 
     var rightStrip = g.right_scrap_strip && typeof g.right_scrap_strip === "object" ? g.right_scrap_strip : null;
     var bottomStrip = g.bottom_scrap_strip && typeof g.bottom_scrap_strip === "object" ? g.bottom_scrap_strip : null;
-    var rightGrossMm = rightStrip ? finiteNum(rightStrip.width_mm, Math.max(0, workingW - placedW)) : Math.max(0, workingW - placedW);
-    var bottomGrossMm = bottomStrip ? finiteNum(bottomStrip.height_mm, Math.max(0, usH - placedH)) : Math.max(0, usH - placedH);
+    var rightGrossMm = Math.max(
+      0,
+      rightStrip ? finiteNum(rightStrip.width_mm, Math.max(0, workingW - placedW)) : Math.max(0, workingW - placedW)
+    );
+    var bottomGrossMm = Math.max(
+      0,
+      bottomStrip ? finiteNum(bottomStrip.height_mm, Math.max(0, usH - placedH)) : Math.max(0, usH - placedH)
+    );
 
     var canNest2Up =
       g.can_nest_2up != null
@@ -109,6 +123,7 @@
         : "horizontal_2x1"
       : "none";
 
+    var normLayers = clampNum(Math.round(finiteNum(g.layers, 8)), 1, 999);
     return {
       preset_id: safeStr(g.preset_id, "custom") || "custom",
       us_letter_w_mm: usW,
@@ -134,10 +149,10 @@
       coupon_zone: couponZone,
       can_nest_2up: canNest2Up,
       nest_2up_layout: nestLayout,
-      layers: Math.max(1, Math.round(finiteNum(g.layers, 8))),
-      sheets_required_1up: Math.max(1, Math.round(finiteNum(g.sheets_required_1up, finiteNum(g.layers, 8)))),
-      sheets_required_nested: Math.max(1, Math.round(finiteNum(g.sheets_required_nested, finiteNum(g.layers, 8)))),
-      sheets_saved_by_2up: Math.max(0, Math.round(finiteNum(g.sheets_saved_by_2up, 0))),
+      layers: normLayers,
+      sheets_required_1up: clampNum(Math.round(finiteNum(g.sheets_required_1up, normLayers)), 1, 999),
+      sheets_required_nested: clampNum(Math.round(finiteNum(g.sheets_required_nested, normLayers)), 1, 999),
+      sheets_saved_by_2up: clampNum(Math.round(finiteNum(g.sheets_saved_by_2up, 0)), 0, 999),
       trim_instruction: safeStr(
         g.trim_instruction,
         requiresTrim
@@ -446,8 +461,12 @@
       var finishUpper = finish.toUpperCase().replace(/_/g, " ");
       var bridgeLabel = safeStr(meta.bridge_label, "") || (effNeck.toFixed(2) + " MM " + finishUpper + " TEST BRIDGE");
       var swatchHex = sanitizeHex(meta.swatch_hex || currentPayload.swatch_hex || currentPayload.swatchHex, "#C8232C");
-      var materialSetting =
-        safeStr(meta.cricut_material_setting, "") || FINISH_MATERIAL_MAP[finish] || FINISH_MATERIAL_MAP.matte;
+      var swatchName = safeStr(meta.swatch_name || currentPayload.swatch_name || currentPayload.swatchName, "").trim();
+      var baseMaterialSetting =
+        safeStr(meta.cricut_material_setting || meta.material_preset || currentPayload.material_preset, "") ||
+        FINISH_MATERIAL_MAP[finish] ||
+        FINISH_MATERIAL_MAP.matte;
+      var materialSetting = swatchName ? baseMaterialSetting + " · " + swatchName : baseMaterialSetting;
 
       lastDiagramSvg = buildTrimDiagramSvg(g);
 

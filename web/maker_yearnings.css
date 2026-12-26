@@ -44,10 +44,63 @@
 #maker-stash-shield-mount,
 #maker-tsuri-jig-mount,
 #maker-heirloom-export-mount,
-#maker-ergonomics-bom-mount {
+#maker-ergonomics-bom-mount,
+#maker-ergonomics-drawer-mount,
+#maker-heirloom-drawer-mount {
   width: 100%;
   min-width: 0;
+  max-width: 100%;
   box-sizing: border-box;
+}
+
+/* Narrow sidebar drawer containment + adversarial long-string overflow protection */
+#maker-ergonomics-drawer-mount .vc-ergo-rituals {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+#maker-ergonomics-drawer-mount .vc-ergo-detent {
+  padding: 6px 4px;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.vc-ergo-card,
+.vc-ergo-ritual-tag,
+.vc-ergo-ritual-tag > span,
+.vc-ergo-swap-text,
+.vc-ergo-suggest-list,
+.vc-heirloom-bay,
+.vc-heirloom-motif-caption,
+.vc-heirloom-telemetry,
+.vc-stash-specs,
+.vc-stash-spec-row,
+.vc-stash-val,
+.vc-stash-sub,
+.vc-jig-spec-list {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.vc-ergo-ritual-tag {
+  flex-wrap: wrap;
+}
+
+.vc-stash-bridge-pill,
+.vc-heirloom-badge {
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vc-coupon-fallback-label {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #faf6ee;
+  text-align: center;
 }
 
 #maker-stash-shield-mount:empty,

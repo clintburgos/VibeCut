@@ -149,10 +149,15 @@
     return [rgbToCieLStar(r, g, b), 500.0 * (fx - fy), 200.0 * (fy - fz)];
   }
 
-  function pickContrastSwap(origHex, prevL, prevHex, nextL, nextHex, catalog) {
+  function pickContrastSwap(origHex, prevL, prevHex, nextL, nextHex, catalog, strictCatalogOnly) {
     const [, origA, origB] = hexToCieLab(origHex);
-    const pool =
-      Array.isArray(catalog) && catalog.length ? catalog : BUILTIN_COLORPLAN_ANCHORS;
+    const pool = strictCatalogOnly
+      ? Array.isArray(catalog)
+        ? catalog
+        : []
+      : Array.isArray(catalog) && catalog.length
+        ? catalog
+        : BUILTIN_COLORPLAN_ANCHORS;
     const forbidden = new Set([
       normalizeHex(origHex),
       normalizeHex(prevHex),
@@ -163,6 +168,7 @@
     let bestPrev = null;
     for (let i = 0; i < pool.length; i += 1) {
       const item = pool[i];
+      if (!item || typeof item !== "object") continue;
       const candHex = normalizeHex(item.hex || item.swatch_hex);
       if (forbidden.has(candHex)) continue;
       const [candL, candA, candB] = hexToCieLab(candHex);
@@ -186,6 +192,7 @@
     }
     const chosen = bestDual || bestPrev;
     if (chosen) return chosen;
+    if (strictCatalogOnly) return null;
     return prevL < 50.0
       ? { name: "Pure White", hex: "#FFFFFF", lStar: 100.0 }
       : { name: "Midnight Black", hex: "#17191C", lStar: 8.66 };
@@ -258,6 +265,36 @@
       if (!passes) muddyPairs.push(pair);
     }
 
+    const paletteLocked = Boolean(cfg.paletteLocked);
+    let candidateCatalog = cfg.swatchCatalog;
+    if (paletteLocked) {
+      const baseCatalog =
+        Array.isArray(cfg.swatchCatalog) && cfg.swatchCatalog.length
+          ? cfg.swatchCatalog
+          : BUILTIN_COLORPLAN_ANCHORS;
+      const nameByHex = {};
+      for (let k = 0; k < baseCatalog.length; k += 1) {
+        const entry = baseCatalog[k];
+        if (entry && typeof entry === "object") {
+          nameByHex[normalizeHex(entry.hex || entry.swatch_hex)] = entry.name || entry.swatch_name;
+        }
+      }
+      const rawAllowed = Array.isArray(cfg.allowedPalette)
+        ? cfg.allowedPalette.filter((x) => typeof x === "string" && x.trim())
+        : [];
+      const hexList = rawAllowed.length
+        ? rawAllowed.map((x) => normalizeHex(x))
+        : layerLuminance.map((r) => r.swatch_hex);
+      const seenLocked = new Set();
+      candidateCatalog = [];
+      for (let k = 0; k < hexList.length; k += 1) {
+        const hx = hexList[k];
+        if (seenLocked.has(hx)) continue;
+        seenLocked.add(hx);
+        candidateCatalog.push({ hex: hx, name: nameByHex[hx] || hx });
+      }
+    }
+
     const swapRecommendations = [];
     const recommendedOverrides = {};
     if (gentleActive && muddyPairs.length > 0) {
@@ -276,8 +313,10 @@
           workHex[i],
           nextL,
           nextHex,
-          cfg.swatchCatalog
+          candidateCatalog,
+          paletteLocked
         );
+        if (!cand) continue;
         const projDelta = round2(Math.abs(cand.lStar - workL[i]));
         const targetLayerIdx = layerLuminance[targetPos].layer_idx;
         swapRecommendations.push({
@@ -763,24 +802,35 @@
         : null;
 
     const activeSwatches = opts.swatches || deriveSwatchesFromContext(spec, project);
+    const rawProjLayers = project && Number(project.layers);
+    const specLayers = Number(spec.max_layers);
     const estLayers =
-      (project && Number(project.layers)) ||
-      Number(spec.max_layers) ||
-      activeSwatches.length ||
-      8;
+      rawProjLayers > 0
+        ? specLayers > 0 && (preset === "gentle_hands" || budgetMin !== null)
+          ? Math.min(rawProjLayers, specLayers)
+          : rawProjLayers
+        : specLayers || activeSwatches.length || 8;
+    const rawProjMats = project && Number(project.mats);
     const estMats =
-      (project && Number(project.mats)) ||
-      Math.max(2, Math.min(estLayers, Math.ceil(estLayers * 0.75)));
+      rawProjMats > 0
+        ? Math.min(rawProjMats, estLayers)
+        : Math.max(2, Math.min(estLayers, Math.ceil(estLayers * 0.75)));
+    const layerScale =
+      rawProjLayers > 0 && estLayers < rawProjLayers ? estLayers / rawProjLayers : 1.0;
     const estCutMin =
       project && typeof project.est_cut_min === "number" && project.est_cut_min > 0
-        ? project.est_cut_min
+        ? round1(project.est_cut_min * layerScale)
         : round1(estLayers * 1.15);
     const mpLayers =
-      project && Array.isArray(project.multipiece_layers)
-        ? project.multipiece_layers.length
-        : spec.allow_multipiece_applique && preset !== "gentle_hands"
-          ? 1
-          : 0;
+      preset === "gentle_hands"
+        ? project && Array.isArray(project.multipiece_layers) && (!spec || spec.ergonomic_preset !== "gentle_hands")
+          ? project.multipiece_layers.length
+          : 0
+        : project && Array.isArray(project.multipiece_layers)
+          ? project.multipiece_layers.length
+          : spec.allow_multipiece_applique
+            ? 1
+            : 0;
 
     const ergo =
       opts.ergonomics ||
@@ -789,6 +839,8 @@
         minNeckMm: preset === "gentle_hands" ? GENTLE_HANDS_MIN_NECK_MM : 1.25,
         multipieceCount: mpLayers,
         swatchCatalog,
+        paletteLocked: Boolean(spec.palette_locked),
+        allowedPalette: Array.isArray(spec.custom_palette) ? spec.custom_palette : null,
       });
 
     const timeReport =

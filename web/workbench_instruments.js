@@ -565,6 +565,7 @@
       couponPreviewSvg: "",
       couponPreviewMeta: null,
       couponPreviewOpen: false,
+      couponPreviewReqSeq: 0,
       heirloomDrawerPanel: null,
       heirloomExportPanel: null,
     };
@@ -1125,7 +1126,17 @@
       if (coordsEl) coordsEl.textContent = `${boxWMm} × ${boxHMm} MM`;
       if (inputEl) {
         inputEl.value = pin.comment || "";
-        inputEl.focus();
+        if (
+          !(
+            typeof window !== "undefined" &&
+            window.origin === "null" &&
+            typeof navigator !== "undefined" &&
+            navigator.userActivation &&
+            !navigator.userActivation.isActive
+          )
+        ) {
+          inputEl.focus();
+        }
       }
     }
 
@@ -1759,14 +1770,45 @@
       return p;
     }
 
+    function isSameActiveProject(proj) {
+      const cur = typeof bridge.getCurrentProject === "function" ? bridge.getCurrentProject() : null;
+      if (!proj) return !cur;
+      return Boolean(
+        cur &&
+          cur.project_id === proj.project_id &&
+          Number(cur.version || 1) === Number(proj.version || 1)
+      );
+    }
+
     function syncTsuriStressOverlay(proj) {
       const overlay = $("tsuri-heatmap-overlay");
       const img = $("preview-25d-img");
       const frame = $("stage-single-wrap");
       if (!overlay) return;
+      const squads = getSquads();
+      const clearOverlayDom = () => {
+        if (squads.tsuriJig && typeof squads.tsuriJig.renderTsuriHeatmapOverlay === "function") {
+          squads.tsuriJig.renderTsuriHeatmapOverlay(overlay, null, null);
+        } else {
+          overlay.innerHTML = "";
+          overlay.dataset.tsuriActive = "false";
+        }
+      };
+      const projKey = proj && proj.project_id ? `${proj.project_id}:v${proj.version || 1}` : "";
+      if (overlay.dataset.tsuriProjectKey !== projKey) {
+        clearOverlayDom();
+        overlay.dataset.tsuriProjectKey = projKey;
+      }
       if (
         instState.xrayLens !== "tsuri_stress" ||
         !proj ||
+        !(proj.files && proj.files.cricut_svg)
+      ) {
+        clearOverlayDom();
+        overlay.classList.add("hidden");
+        return;
+      }
+      if (
         !img ||
         !frame ||
         frame.classList.contains("hidden")
@@ -1786,7 +1828,6 @@
       overlay.style.height = `${Math.round(iRect.height)}px`;
       overlay.classList.remove("hidden");
 
-      const squads = getSquads();
       if (!squads.tsuriJig || typeof squads.tsuriJig.renderTsuriHeatmapOverlay !== "function") return;
       const ms = getCachedMakerSuite(proj);
       const heatmap = ms && ms.tsuri_heatmap;
@@ -1795,7 +1836,13 @@
       } else if (proj.files && proj.files.cricut_svg) {
         squads.tsuriJig.renderTsuriHeatmapOverlay(overlay, null, null);
         ensureMakerSuiteTelemetry(proj).then((loaded) => {
-          if (loaded && loaded.tsuri_heatmap && instState.xrayLens === "tsuri_stress") {
+          if (
+            loaded &&
+            loaded.tsuri_heatmap &&
+            instState.xrayLens === "tsuri_stress" &&
+            isSameActiveProject(proj)
+          ) {
+            overlay.dataset.tsuriProjectKey = projKey;
             squads.tsuriJig.renderTsuriHeatmapOverlay(overlay, loaded.tsuri_heatmap, instState.tsuriActiveLayerIdx);
             renderStashAndTsuriJigMounts(proj, bridge.getDraftSpec());
           }
@@ -1855,20 +1902,47 @@
         bridge.patchDraftSpec(nextPatch, "ergonomics");
       };
 
+      const projSpec = (proj && proj.spec && typeof proj.spec === "object" && proj.spec) || {};
+      const draftPreset = safeStr(sp.ergonomic_preset, "standard").trim().toLowerCase().replace(/-/g, "_") === "gentle_hands" ? "gentle_hands" : "standard";
+      const committedPreset = safeStr(projSpec.ergonomic_preset, "standard").trim().toLowerCase().replace(/-/g, "_") === "gentle_hands" ? "gentle_hands" : "standard";
+      const draftBudget = sp.time_budget_min === 30 || sp.time_budget_min === 45 || sp.time_budget_min === 60 ? sp.time_budget_min : null;
+      const committedBudget = projSpec.time_budget_min === 30 || projSpec.time_budget_min === 45 || projSpec.time_budget_min === 60 ? projSpec.time_budget_min : null;
+      const draftOverrides = sp.layer_color_overrides && typeof sp.layer_color_overrides === "object" ? sp.layer_color_overrides : {};
+      const committedOverrides = projSpec.layer_color_overrides && typeof projSpec.layer_color_overrides === "object" ? projSpec.layer_color_overrides : {};
+      const canUseCachedErgo =
+        Boolean(ms && ms.ergonomics && typeof ms.ergonomics === "object") &&
+        draftPreset === committedPreset &&
+        JSON.stringify(draftOverrides) === JSON.stringify(committedOverrides);
+      const canUseCachedTime =
+        Boolean(ms && ms.time_budget && typeof ms.time_budget === "object") &&
+        draftPreset === committedPreset &&
+        draftBudget === committedBudget &&
+        Number(sp.max_layers || projSpec.max_layers || 10) === Number(projSpec.max_layers || sp.max_layers || 10);
+
       const sharedOpts = {
         spec: sp,
         project: proj,
         swatches: swatches.length ? swatches : undefined,
         swatchCatalog: bridge.getSwatchCatalog(),
-        ergonomics: ms && ms.ergonomics && typeof ms.ergonomics === "object" ? ms.ergonomics : undefined,
-        timeBudget: ms && ms.time_budget && typeof ms.time_budget === "object" ? ms.time_budget : undefined,
+        ergonomics: canUseCachedErgo ? ms.ergonomics : undefined,
+        timeBudget: canUseCachedTime ? ms.time_budget : undefined,
         bridge,
         onPatchSpec: (patch) => applyErgoSpecPatch(patch),
         onApplyContrastSwap: (_swaps, overridesMap) => {
+          const cleanOverrides = {};
+          if (overridesMap && typeof overridesMap === "object" && !Array.isArray(overridesMap)) {
+            Object.keys(overridesMap).forEach((k) => {
+              const rawHx = safeStr(overridesMap[k]).trim().replace(/^#/, "");
+              if (/^[0-9a-fA-F]{6}$/.test(rawHx)) {
+                cleanOverrides[k] = `#${rawHx.toUpperCase()}`;
+              }
+            });
+          }
+          if (!Object.keys(cleanOverrides).length) return;
           if (proj && proj.files && proj.files.cricut_svg && typeof bridge.quickRecolorMulti === "function") {
-            bridge.quickRecolorMulti(overridesMap);
-          } else if (overridesMap && typeof overridesMap === "object") {
-            bridge.patchDraftSpec({ layer_color_overrides: overridesMap }, "palette");
+            bridge.quickRecolorMulti(cleanOverrides);
+          } else {
+            bridge.patchDraftSpec({ layer_color_overrides: cleanOverrides }, "palette");
           }
         },
       };
@@ -1923,7 +1997,7 @@
             ...statePayload,
             onChange: handleHeirloomPatch,
           });
-        } else if (typeof document === "undefined" || !instState.heirloomDrawerPanel.contains(document.activeElement)) {
+        } else {
           instState.heirloomDrawerPanel.setState(statePayload);
         }
       }
@@ -1942,7 +2016,7 @@
             ...statePayload,
             onChange: handleHeirloomPatch,
           });
-        } else if (typeof document === "undefined" || !instState.heirloomExportPanel.contains(document.activeElement)) {
+        } else {
           instState.heirloomExportPanel.setState(statePayload);
         }
         const oldBar = exportMount.querySelector(".vc-maker-inline-apply-bar");
@@ -1989,6 +2063,11 @@
       const safeSvgEl = buildSanitizedInlineSvgElement(instState.couponPreviewSvg);
       if (safeSvgEl) {
         svgBox.appendChild(safeSvgEl);
+      } else {
+        const fb = document.createElement("span");
+        fb.className = "vc-coupon-fallback-label";
+        fb.textContent = "INVALID SVG";
+        svgBox.appendChild(fb);
       }
 
       const copy = document.createElement("div");
@@ -2007,6 +2086,7 @@
       closeBtn.className = "btn btn-ghost btn-xs";
       closeBtn.textContent = "Hide Specimen";
       closeBtn.addEventListener("click", () => {
+        instState.couponPreviewReqSeq += 1;
         instState.couponPreviewOpen = false;
         renderCouponPreviewPlate(stashHost);
       });
@@ -2086,21 +2166,30 @@
           onDownloadCouponSvg: async () => {
             try {
               if (proj && proj.files && proj.files.test_cut_coupon) {
-                await bridge.downloadSvgArtifact(proj.files.test_cut_coupon, "test_cut_coupon.svg");
-                bridge.toast("Downloaded 20×20 mm sacrificial test-cut coupon SVG.", "success");
+                const ok = await bridge.downloadSvgArtifact(proj.files.test_cut_coupon, "test_cut_coupon.svg");
+                if (ok !== false) {
+                  bridge.toast("Downloaded 20×20 mm sacrificial test-cut coupon SVG.", "success");
+                } else {
+                  bridge.toast("Blocked unsafe test coupon download URL.", "error");
+                }
                 return;
               }
               const previewMs = await fetchPreviewSvgsFromDraft(sp);
               const svgTxt = previewMs && previewMs.test_coupon && previewMs.test_coupon.svg_text;
               if (svgTxt) {
-                await bridge.downloadSvgArtifact("", "test_cut_coupon.svg", svgTxt);
-                bridge.toast("Downloaded calibrated 20×20 mm test-cut coupon SVG.", "success");
+                const ok = await bridge.downloadSvgArtifact("", "test_cut_coupon.svg", svgTxt);
+                if (ok !== false) {
+                  bridge.toast("Downloaded calibrated 20×20 mm test-cut coupon SVG.", "success");
+                  return;
+                }
               }
+              bridge.toast("Blocked unsafe or unavailable test coupon download URL.", "error");
             } catch (err) {
               bridge.toast((err && err.message) || "Failed downloading test coupon SVG.", "error");
             }
           },
           onRunCouponPreview: async () => {
+            const reqSeq = ++instState.couponPreviewReqSeq;
             try {
               let svgTxt = "";
               let metaOut = couponMeta;
@@ -2113,13 +2202,17 @@
                   metaOut = previewMs.test_coupon;
                 }
               }
+              if (reqSeq !== instState.couponPreviewReqSeq || !isSameActiveProject(proj)) {
+                return;
+              }
               if (svgTxt) {
                 instState.couponPreviewSvg = svgTxt;
                 instState.couponPreviewMeta = metaOut;
                 instState.couponPreviewOpen = true;
-                renderCouponPreviewPlate(stashMount);
+                renderCouponPreviewPlate($("maker-stash-shield-mount") || stashMount);
               }
             } catch (err) {
+              if (reqSeq !== instState.couponPreviewReqSeq || !isSameActiveProject(proj)) return;
               bridge.toast((err && err.message) || "Failed loading coupon preview.", "error");
             }
           },
@@ -2146,16 +2239,24 @@
           onDownloadJig: async () => {
             try {
               if (proj && proj.files && proj.files.registration_jig) {
-                await bridge.downloadSvgArtifact(proj.files.registration_jig, "registration_jig.svg");
-                bridge.toast("Downloaded 1:1 90° corner registration stacking jig SVG.", "success");
+                const ok = await bridge.downloadSvgArtifact(proj.files.registration_jig, "registration_jig.svg");
+                if (ok !== false) {
+                  bridge.toast("Downloaded 1:1 90° corner registration stacking jig SVG.", "success");
+                } else {
+                  bridge.toast("Blocked unsafe registration jig download URL.", "error");
+                }
                 return;
               }
               const previewMs = await fetchPreviewSvgsFromDraft(sp);
               const svgTxt = previewMs && previewMs.registration_jig && previewMs.registration_jig.svg_text;
               if (svgTxt) {
-                await bridge.downloadSvgArtifact("", "registration_jig.svg", svgTxt);
-                bridge.toast("Downloaded 1:1 90° corner registration stacking jig SVG.", "success");
+                const ok = await bridge.downloadSvgArtifact("", "registration_jig.svg", svgTxt);
+                if (ok !== false) {
+                  bridge.toast("Downloaded 1:1 90° corner registration stacking jig SVG.", "success");
+                  return;
+                }
               }
+              bridge.toast("Blocked unsafe or unavailable registration jig download URL.", "error");
             } catch (err) {
               bridge.toast((err && err.message) || "Failed downloading corner registration jig SVG.", "error");
             }
@@ -2456,6 +2557,7 @@
           instState.svgCacheKey = "";
           instState.stageViewMode = "elevation";
           instState.tsuriActiveLayerIdx = null;
+          instState.couponPreviewReqSeq += 1;
           instState.couponPreviewOpen = false;
           closePinCommentPopover();
           renderComposerRegionPins();
@@ -2470,6 +2572,7 @@
           instState.benchFlippedBack = false;
           instState.dockSwapLayerIdx = null;
           instState.tsuriActiveLayerIdx = null;
+          instState.couponPreviewReqSeq += 1;
           instState.couponPreviewOpen = false;
           instState.regionPins = Array.isArray(proj.region_annotations)
             ? proj.region_annotations
@@ -2499,12 +2602,12 @@
         renderComposerRegionPins();
         renderBenchAssemblyPlayer(proj);
         ensureMakerSuiteTelemetry(proj).then((ms) => {
-          if (ms && bridge.getCurrentProject() && bridge.getCurrentProject().project_id === proj.project_id) {
+          if (ms && isSameActiveProject(proj)) {
             renderAllMakerSuitePanels(proj, bridge.getDraftSpec());
           }
         });
         ensureProjectSvgLoaded(proj).then((parsed) => {
-          if (parsed && bridge.getCurrentProject() && bridge.getCurrentProject().project_id === proj.project_id) {
+          if (parsed && isSameActiveProject(proj)) {
             if (instState.stageViewMode === "theater") renderPaperTheaterStack(proj);
             if (bridge.getActiveTab() === "blueprint") renderBenchAssemblyPlayer(proj);
           }
@@ -2583,6 +2686,15 @@
           main.classList.remove("mcp-chat-expanded");
           const mcpChatBtn = $("mcp-toggle-chat-deck-btn");
           if (mcpChatBtn) mcpChatBtn.setAttribute("aria-expanded", "false");
+          return true;
+        }
+        return false;
+      },
+      dismissInlinePanel() {
+        if (instState.couponPreviewOpen) {
+          instState.couponPreviewReqSeq += 1;
+          instState.couponPreviewOpen = false;
+          renderCouponPreviewPlate($("maker-stash-shield-mount"));
           return true;
         }
         return false;

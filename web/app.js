@@ -557,6 +557,20 @@
     }
   }
 
+  function safeFocus(el) {
+    if (!el || typeof el.focus !== "function") return;
+    if (
+      typeof window !== "undefined" &&
+      window.origin === "null" &&
+      typeof navigator !== "undefined" &&
+      navigator.userActivation &&
+      !navigator.userActivation.isActive
+    ) {
+      return;
+    }
+    el.focus();
+  }
+
   function safeStr(val, fallback = "") {
     if (typeof val === "string") return val;
     if (typeof val === "number" || typeof val === "boolean") return String(val);
@@ -1230,7 +1244,7 @@
         ta.style.opacity = "0";
       }
       document.body.appendChild(ta);
-      ta.focus();
+      safeFocus(ta);
       ta.select();
       const ok = typeof document.execCommand === "function" ? document.execCommand("copy") : false;
       ta.remove();
@@ -2898,7 +2912,7 @@
         if (els.chatInput) {
           els.chatInput.value = item.text;
           autoResizeChatInput();
-          els.chatInput.focus();
+          safeFocus(els.chatInput);
         }
       });
 
@@ -5813,7 +5827,7 @@
       instruments.onProjectRendered(null);
     }
     syncEmergentSidebar();
-    if (els.chatInput) els.chatInput.focus();
+    safeFocus(els.chatInput);
   }
 
   function autoResizeChatInput() {
@@ -6022,6 +6036,10 @@
         if (els.controlsDrawer && !els.controlsDrawer.classList.contains("hidden")) {
           openControlsDrawer(false);
           e.preventDefault();
+          return;
+        }
+        if (instruments && typeof instruments.dismissInlinePanel === "function" && instruments.dismissInlinePanel()) {
+          e.preventDefault();
         }
       });
     }
@@ -6076,7 +6094,7 @@
       els.draftSketchBtn.addEventListener("click", () => {
         if (!state.draftSpec.prompt.trim()) {
           showToast("Describe your idea in the chat first (or click a holiday starter).", "info");
-          if (els.chatInput) els.chatInput.focus();
+          safeFocus(els.chatInput);
           return;
         }
         appendUserMessage("Sketch a concept mockup");
@@ -6087,7 +6105,7 @@
       els.draftBuildBtn.addEventListener("click", () => {
         if (!state.draftSpec.prompt.trim()) {
           showToast("Describe your idea in the chat first (or click a holiday starter).", "info");
-          if (els.chatInput) els.chatInput.focus();
+          safeFocus(els.chatInput);
           return;
         }
         appendUserMessage("Build full cut-ready shadow box");
@@ -6314,6 +6332,7 @@
     if (els.generateForm) {
       els.generateForm.addEventListener("submit", handleOneShotGenerateSubmit);
       els.generateForm.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === "Enter" && e.target && e.target.tagName === "INPUT") {
           e.preventDefault();
           if (e.target === els.customHexInput) {
@@ -6393,22 +6412,23 @@
           a.click();
           a.remove();
           setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
-          return;
+          return true;
         }
         const safeUrl = sanitizeSafeUrl(url);
-        if (!safeUrl) return;
+        if (!safeUrl || !/^(?:blob:|\/(?!\/))/i.test(safeUrl)) return false;
         if (IS_MCP_APP_HOST) {
           await triggerMcpDownload(safeUrl, fallbackFilename || "vibecut_artifact.svg");
-          return;
+          return true;
         }
         const dlHref = withDownloadParam(safeUrl);
-        if (!dlHref || dlHref === "#") return;
+        if (!dlHref || dlHref === "#") return false;
         const a = document.createElement("a");
         a.href = dlHref;
         a.download = fallbackFilename || "vibecut_artifact.svg";
         document.body.appendChild(a);
         a.click();
         a.remove();
+        return true;
       },
       quickRecolorMulti: (overridesMap) => {
         if (!overridesMap || typeof overridesMap !== "object") return;

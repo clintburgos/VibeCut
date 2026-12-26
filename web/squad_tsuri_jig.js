@@ -363,6 +363,14 @@
     return fallback;
   }
 
+  function finiteClamp(val, fallback, lo = -Infinity, hi = Infinity) {
+    if (val === null || val === undefined || typeof val === "boolean" || typeof val === "object") {
+      return fallback;
+    }
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fallback;
+  }
+
   function safeFillHex(raw, fallback = "#1B2A4A") {
     const s = safeStr(raw, "").trim();
     if (/^#[0-9A-Fa-f]{6}$/.test(s) || /^#[0-9A-Fa-f]{3}$/.test(s)) return s.toUpperCase();
@@ -385,40 +393,48 @@
 
   function extractLayerPins(layer, layerIdx, targetMm) {
     if (!layer || typeof layer !== "object") return [];
-    const layerNeck = Number.isFinite(Number(layer.min_neck_mm)) ? Number(layer.min_neck_mm) : 0;
+    const layerNeck = finiteClamp(layer.min_neck_mm, 0, 0, 999);
     const code = shortLayerCode(layer.layer_id, layerIdx);
     if (Array.isArray(layer.hotspot_details) && layer.hotspot_details.length > 0) {
-      return layer.hotspot_details.slice(0, 3).map((det) => {
-        const x = Math.max(0, Math.min(1000, Number(det.x_1000 ?? (det.pt_1000 && det.pt_1000[0]) ?? 500)));
-        const y = Math.max(0, Math.min(1000, Number(det.y_1000 ?? (det.pt_1000 && det.pt_1000[1]) ?? 500)));
-        const neckMm = Number.isFinite(Number(det.neck_mm)) ? Number(det.neck_mm) : layerNeck;
-        const isConfetti = det.kind === "confetti";
-        return {
-          x1000: x,
-          y1000: y,
-          neckMm,
-          isConfetti,
-          layerCode: code,
-          tone: classifyNeckTone(neckMm, targetMm, isConfetti),
-        };
-      });
+      return layer.hotspot_details
+        .filter((det) => det && typeof det === "object")
+        .slice(0, 3)
+        .map((det) => {
+          const rawX = det.x_1000 ?? (Array.isArray(det.pt_1000) ? det.pt_1000[0] : undefined);
+          const rawY = det.y_1000 ?? (Array.isArray(det.pt_1000) ? det.pt_1000[1] : undefined);
+          const x = finiteClamp(rawX, 500, 0, 1000);
+          const y = finiteClamp(rawY, 500, 0, 1000);
+          const neckMm = finiteClamp(det.neck_mm, layerNeck, 0, 999);
+          const isConfetti = det.kind === "confetti";
+          return {
+            x1000: x,
+            y1000: y,
+            neckMm,
+            isConfetti,
+            layerCode: code,
+            tone: classifyNeckTone(neckMm, targetMm, isConfetti),
+          };
+        });
     }
     if (Array.isArray(layer.hotspots) && layer.hotspots.length > 0) {
-      return layer.hotspots.slice(0, 3).map((pt) => {
-        const isObj = pt && typeof pt === "object" && !Array.isArray(pt);
-        const x = Math.max(0, Math.min(1000, Number(isObj ? pt.x_1000 : pt && pt[0]) || 0));
-        const y = Math.max(0, Math.min(1000, Number(isObj ? pt.y_1000 : pt && pt[1]) || 0));
-        const neckMm = isObj && Number.isFinite(Number(pt.neck_mm)) ? Number(pt.neck_mm) : layerNeck;
-        const isConfetti = Boolean(isObj && pt.kind === "confetti");
-        return {
-          x1000: x,
-          y1000: y,
-          neckMm,
-          isConfetti,
-          layerCode: code,
-          tone: classifyNeckTone(neckMm, targetMm, isConfetti),
-        };
-      });
+      return layer.hotspots
+        .filter((pt) => pt !== null && pt !== undefined)
+        .slice(0, 3)
+        .map((pt) => {
+          const isObj = pt && typeof pt === "object" && !Array.isArray(pt);
+          const x = finiteClamp(isObj ? pt.x_1000 : Array.isArray(pt) ? pt[0] : undefined, 0, 0, 1000);
+          const y = finiteClamp(isObj ? pt.y_1000 : Array.isArray(pt) ? pt[1] : undefined, 0, 0, 1000);
+          const neckMm = isObj ? finiteClamp(pt.neck_mm, layerNeck, 0, 999) : layerNeck;
+          const isConfetti = Boolean(isObj && pt.kind === "confetti");
+          return {
+            x1000: x,
+            y1000: y,
+            neckMm,
+            isConfetti,
+            layerCode: code,
+            tone: classifyNeckTone(neckMm, targetMm, isConfetti),
+          };
+        });
     }
     return [];
   }
@@ -437,12 +453,14 @@
     }
     overlayEl.dataset.tsuriActive = "true";
 
-    const targetMm = Number(heatmap.target_min_neck_mm) > 0 ? Number(heatmap.target_min_neck_mm) : 1.0;
+    const targetMm = finiteClamp(heatmap.target_min_neck_mm, 1.0, 0.25, 25.0);
     const hasSingleIdx =
       typeof activeLayerIdx === "number" &&
       Number.isInteger(activeLayerIdx) &&
       activeLayerIdx >= 0 &&
-      activeLayerIdx < layers.length;
+      activeLayerIdx < layers.length &&
+      layers[activeLayerIdx] &&
+      typeof layers[activeLayerIdx] === "object";
 
     const root = document.createElement("div");
     root.className = "vc-tsuri-overlay-root";
@@ -456,8 +474,8 @@
     if (hasSingleIdx) {
       const layer = layers[activeLayerIdx];
       const code = shortLayerCode(layer.layer_id, activeLayerIdx);
-      const neckMm = Number(layer.min_neck_mm) || 0;
-      const confetti = Number(layer.confetti_count) || 0;
+      const neckMm = finiteClamp(layer.min_neck_mm, 0, 0, 999);
+      const confetti = Math.round(finiteClamp(layer.confetti_count, 0, 0, 9999));
       const singleOk = Boolean(layer.single_piece_verified);
       hudTone = classifyNeckTone(neckMm, targetMm, confetti > 0 || !singleOk);
       const mark = hudTone === "vermilion" ? "!" : "✓";
@@ -467,7 +485,7 @@
         showLayerPrefix: false,
       }));
     } else {
-      const overallNeck = Number(heatmap.overall_min_neck_mm) || 0;
+      const overallNeck = finiteClamp(heatmap.overall_min_neck_mm, 0, 0, 999);
       const zeroConfetti = Boolean(heatmap.zero_confetti_verified);
       const singlePiece = Boolean(heatmap.single_piece_verified);
       hudTone = classifyNeckTone(overallNeck, targetMm, !zeroConfetti || !singlePiece);
@@ -528,8 +546,8 @@
   }
 
   function buildJigSchematicSvg(jigMeta) {
-    const spanW = Number(jigMeta && jigMeta.arm_span_w_mm) || 122.5;
-    const spanH = Number(jigMeta && jigMeta.arm_span_h_mm) || 137.5;
+    const spanW = finiteClamp(jigMeta && jigMeta.arm_span_w_mm, 122.5, 20.0, 999.0);
+    const spanH = finiteClamp(jigMeta && jigMeta.arm_span_h_mm, 137.5, 20.0, 999.0);
     const svg = createSvgEl("svg", {
       viewBox: "0 0 180 156",
       class: "vc-jig-schematic-svg",
@@ -681,7 +699,7 @@
         (jigMeta && (jigMeta.svg_url || jigMeta.download_url || jigMeta.url)),
       ""
     ).trim();
-    if (rawUrl && /^(?:https?:\/\/|blob:|\/(?!\/))/i.test(rawUrl)) {
+    if (rawUrl && !/[\u0000-\u001F\u007F]/.test(rawUrl) && /^(?:blob:|\/(?!\/))/i.test(rawUrl)) {
       const a = document.createElement("a");
       a.href = rawUrl;
       a.download = "registration_jig.svg";
@@ -702,19 +720,19 @@
     const jm = jigMeta && typeof jigMeta === "object" ? jigMeta : {};
     const cbs = callbacks || {};
     const layers = Array.isArray(hm.layers) ? hm.layers.filter((l) => l && typeof l === "object") : [];
-    const targetMm = Number(hm.target_min_neck_mm) > 0 ? Number(hm.target_min_neck_mm) : 1.0;
-    const overallMinMm = Number.isFinite(Number(hm.overall_min_neck_mm)) ? Number(hm.overall_min_neck_mm) : 0.0;
+    const targetMm = finiteClamp(hm.target_min_neck_mm, 1.0, 0.25, 25.0);
+    const overallMinMm = finiteClamp(hm.overall_min_neck_mm, 0.0, 0.0, 999.0);
     const zeroConfetti = hm.zero_confetti_verified !== false && layers.length > 0;
     const singlePiece = hm.single_piece_verified !== false && layers.length > 0;
-    const totalConfetti = Number(hm.total_confetti_count) || 0;
+    const totalConfetti = Math.round(finiteClamp(hm.total_confetti_count, 0, 0, 9999));
     const certified = hm.anti_scam_verdict === "CERTIFIED_PHYSICAL_STRATA";
 
-    const jigWMm = Number(jm.jig_w_mm) || 140.5;
-    const jigHMm = Number(jm.jig_h_mm) || 155.5;
-    const spanWMm = Number(jm.arm_span_w_mm) || 122.5;
-    const spanHMm = Number(jm.arm_span_h_mm) || 137.5;
-    const railWMm = Number(jm.bumper_rail_w_mm) || 18.0;
-    const riserCopies = Number(jm.recommended_wall_riser_copies) || 4;
+    const jigWMm = finiteClamp(jm.jig_w_mm, 140.5, 20.0, 999.0);
+    const jigHMm = finiteClamp(jm.jig_h_mm, 155.5, 20.0, 999.0);
+    const spanWMm = finiteClamp(jm.arm_span_w_mm, 122.5, 20.0, 999.0);
+    const spanHMm = finiteClamp(jm.arm_span_h_mm, 137.5, 20.0, 999.0);
+    const railWMm = finiteClamp(jm.bumper_rail_w_mm, 18.0, 4.0, 100.0);
+    const riserCopies = Math.round(finiteClamp(jm.recommended_wall_riser_copies, 4, 1, 99));
 
     const card = document.createElement("section");
     card.className = "vc-tsuri-card";
@@ -803,9 +821,9 @@
         row.tabIndex = 0;
         row.setAttribute("role", "button");
 
-        const neckMm = Number(layer.min_neck_mm) || 0;
-        const pcCount = Number(layer.piece_count) || 0;
-        const cfCount = Number(layer.confetti_count) || 0;
+        const neckMm = finiteClamp(layer.min_neck_mm, 0, 0, 999);
+        const pcCount = Math.round(finiteClamp(layer.piece_count, 0, 0, 9999));
+        const cfCount = Math.round(finiteClamp(layer.confetti_count, 0, 0, 9999));
         const singleOk = Boolean(layer.single_piece_verified);
         const zeroCfOk = Boolean(layer.zero_confetti_verified);
         const tone = classifyNeckTone(neckMm, targetMm, !zeroCfOk || !singleOk);

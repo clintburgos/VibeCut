@@ -6,7 +6,10 @@ Targets:
      CRICUT_INSTRUCTIONS / severe banners, 3d_explorer.html, and compiled `<svg>` strata.
   3. 16-layer max-strata `contour_relief` (8x8"), tall narrow (4"x8.5"), and 0-layer/draft-only workbench stress.
   4. Multi-viewport (768x1024, 1024x768, 1280x800, 1440x900, 1920x1080) Dark & Light zero-overflow +
-     Escape / Enter / Shift+Enter / Cmd+Ctrl+Enter keyboard, focus & ARIA invariants.
+     Escape / Enter / Shift+Enter / Cmd+Ctrl+Enter keyboard, focus & ARIA invariants (including expanded Maker-Suite drawers).
+  5. 7-Yearning Maker-Suite surfaces (Stash Shield 20x20mm coupon & US Letter trim, Heirloom L00 colophon/pocket/inlay + IME,
+     Gentle-Hands & 30/45/60m evening budget + locked/unlocked ΔL* contrast swaps + requestSeq races, Tsuri heatmap & 90° jig
+     across 0/1/16 layers + mid-fetch project-switch race protection) in both Web & `<iframe sandbox="allow-scripts">` MCP mode.
 
 Usage:
     .venv/bin/python3 -u qa/fuzz_ui_and_mcp_app.py --quick
@@ -590,6 +593,152 @@ def _build_zero_layer_draft_project() -> Dict[str, Any]:
     }
 
 
+def _build_1_layer_svg() -> str:
+    # Single 1-piece 120x120mm sheet (340.1575pt) with a central 1.25mm (3.5433pt) dumbbell Tsuri bridge
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120.0000mm" height="120.0000mm" '
+        'viewBox="0 0 340.1575 340.1575">'
+        '<g id="L00_SingleTopper">'
+        '<path fill="#C8232C" d="M 28.35 56.69 L 127.56 56.69 L 127.56 168.31 L 212.60 168.31 '
+        'L 212.60 56.69 L 311.81 56.69 L 311.81 283.46 L 212.60 283.46 L 212.60 171.85 '
+        'L 127.56 171.85 L 127.56 283.46 L 28.35 283.46 Z"/>'
+        "</g></svg>"
+    )
+
+
+def _build_single_layer_project() -> Dict[str, Any]:
+    return {
+        "project_id": "proj_single1_layer",
+        "version": 1,
+        "stage": "built",
+        "spec": {
+            "prompt": "Single-layer crimson die-cut ornament topper",
+            "mode": "diecut_ornament",
+            "style_profile": "classic",
+            "zone_foam_mm": 0.8,
+            "w_mm": 120.0,
+            "h_mm": 120.0,
+            "frame_shape": "none",
+            "filigree_style": "none",
+            "pack_theme": "Custom_72_Swatch",
+            "max_layers": 6,
+            "custom_text": None,
+            "allow_multipiece_applique": False,
+            "enable_pen_accents": False,
+            "palette_locked": False,
+        },
+        "layers": 1,
+        "mats": 1,
+        "pen_layers": 0,
+        "svg_kb": 11.4,
+        "est_cut_min": 2.1,
+        "est_cost_usd": 0.85,
+        "qa_score": "10/10",
+        "qa_overall": "PASS",
+        "qa_checks": {"1_dimensions_joy_xtra": True, "2_peel_integrity": True},
+        "wasm_pass": True,
+        "compiled_w_mm": 120.0,
+        "compiled_h_mm": 120.0,
+        "ready_to_cut": True,
+        "severe_defects": [],
+        "severe_defect_count": 0,
+        "hero_objects": ["Crimson ornament"],
+        "swatches": [
+            {
+                "layer_idx": 0,
+                "swatch_hex": "#C8232C",
+                "swatch_name": "Signal Crimson",
+                "finish": "matte",
+                "bonding": "BASE_SHEET",
+                "role": "single_topper",
+                "piece_count": 1,
+            }
+        ],
+        "files": {
+            "source_img": "/api/projects/proj_single1_layer/files/source.png",
+            "adapted_img": "/api/projects/proj_single1_layer/files/adapted.png",
+            "preview_25d": "/api/projects/proj_single1_layer/files/preview_25d.png",
+            "blueprint_png": "/api/projects/proj_single1_layer/files/assembly_blueprint.png",
+            "explorer_html": "/api/projects/proj_single1_layer/files/3d_explorer.html",
+            "cricut_svg": "/api/projects/proj_single1_layer/files/cricut_joy_xtra.svg",
+            "bundle_zip": "/api/projects/proj_single1_layer/files/bundle.zip",
+            "test_cut_coupon": "/api/projects/proj_single1_layer/files/test_cut_coupon.svg",
+            "registration_jig": "/api/projects/proj_single1_layer/files/registration_jig.svg",
+            "tsuri_heatmap": "/api/projects/proj_single1_layer/files/tsuri_heatmap.json",
+        },
+    }
+
+
+def _build_muddy_contrast_project(*, locked: bool) -> Dict[str, Any]:
+    pid = "proj_locked_muddy" if locked else "proj_unlocked_muddy"
+    # All 4 swatches span L* 50.0..63.4 (max ΔL* = 13.4 < 15.0), so locked palette has 0 valid swaps while unlocked has >=1!
+    muddy_hexes = ["#6F7882", "#7C858E", "#868F98", "#929BA3"]
+    muddy_names = ["Slate Pewter", "Storm Slate", "Ash Mist", "Pewter Mist"]
+    swatches = [
+        {
+            "layer_idx": idx,
+            "swatch_hex": hx,
+            "swatch_name": nm,
+            "finish": "matte",
+            "bonding": "BASE_SHEET" if idx == 0 else "FOAM_TAPE",
+            "role": f"fog_band_{idx}",
+            "piece_count": 1,
+        }
+        for idx, (hx, nm) in enumerate(zip(muddy_hexes, muddy_names))
+    ]
+    return {
+        "project_id": pid,
+        "version": 1,
+        "stage": "built",
+        "spec": {
+            "prompt": f"Low-contrast fog hills ({'locked' if locked else 'unlocked'} palette)",
+            "mode": "shadowbox_framed",
+            "style_profile": "classic",
+            "zone_foam_mm": 0.8,
+            "w_mm": 127.0,
+            "h_mm": 177.8,
+            "frame_shape": "arch",
+            "filigree_style": "none",
+            "pack_theme": "Custom_72_Swatch",
+            "max_layers": 9,
+            "custom_text": None,
+            "allow_multipiece_applique": False,
+            "enable_pen_accents": False,
+            "palette_locked": locked,
+            "custom_palette": list(muddy_hexes) if locked else None,
+        },
+        "layers": 4,
+        "mats": 4,
+        "pen_layers": 0,
+        "svg_kb": 42.0,
+        "est_cut_min": 6.4,
+        "est_cost_usd": 2.8,
+        "qa_score": "10/10",
+        "qa_overall": "PASS",
+        "qa_checks": {"1_dimensions_joy_xtra": True, "2_peel_integrity": True},
+        "wasm_pass": True,
+        "compiled_w_mm": 127.0,
+        "compiled_h_mm": 177.8,
+        "ready_to_cut": True,
+        "severe_defects": [],
+        "severe_defect_count": 0,
+        "hero_objects": ["Misty ridge"],
+        "swatches": swatches,
+        "files": {
+            "source_img": f"/api/projects/{pid}/files/source.png",
+            "adapted_img": f"/api/projects/{pid}/files/adapted.png",
+            "preview_25d": f"/api/projects/{pid}/files/preview_25d.png",
+            "blueprint_png": f"/api/projects/{pid}/files/assembly_blueprint.png",
+            "explorer_html": f"/api/projects/{pid}/files/3d_explorer.html",
+            "cricut_svg": f"/api/projects/{pid}/files/cricut_joy_xtra.svg",
+            "bundle_zip": f"/api/projects/{pid}/files/bundle.zip",
+            "test_cut_coupon": f"/api/projects/{pid}/files/test_cut_coupon.svg",
+            "registration_jig": f"/api/projects/{pid}/files/registration_jig.svg",
+            "tsuri_heatmap": f"/api/projects/{pid}/files/tsuri_heatmap.json",
+        },
+    }
+
+
 def _build_xss_adversarial_project(payload: str, explorer_html: str) -> Dict[str, Any]:
     return {
         "project_id": "proj_xss_adversary",
@@ -675,6 +824,10 @@ MCP_HOST_HARNESS_HTML = """<!doctype html>
       rxMessages: [],
       holdToolsCall: false,
       heldRequests: [],
+      holdMakerSuite: false,
+      heldMakerRequests: [],
+      holdCouponRead: false,
+      heldCouponRequests: [],
       failNextInitialize: false,
       failNextUiMessage: false,
       failNextToolCallCode: null,
@@ -686,6 +839,7 @@ MCP_HOST_HARNESS_HTML = """<!doctype html>
       couponSvgText: "",
       jigSvgText: "",
       defaultMakerSuite: null,
+      makerSuiteByPid: {},
       explorerHtml: "<!doctype html><html><body><h3>3D Stack</h3></body></html>",
     };
 
@@ -698,6 +852,20 @@ MCP_HOST_HARNESS_HTML = """<!doctype html>
 
     window.__releaseHeldMcpRequests = (reverseOrder = false) => {
       const list = window.__hostState.heldRequests.splice(0);
+      if (reverseOrder) list.reverse();
+      for (const fn of list) fn();
+      return list.length;
+    };
+
+    window.__releaseHeldMakerRequests = (reverseOrder = false) => {
+      const list = window.__hostState.heldMakerRequests.splice(0);
+      if (reverseOrder) list.reverse();
+      for (const fn of list) fn();
+      return list.length;
+    };
+
+    window.__releaseHeldCouponRequests = (reverseOrder = false) => {
+      const list = window.__hostState.heldCouponRequests.splice(0);
       if (reverseOrder) list.reverse();
       for (const fn of list) fn();
       return list.length;
@@ -799,15 +967,36 @@ MCP_HOST_HARNESS_HTML = """<!doctype html>
                 virtual_cricut_vm: { passed: true, trust_score: 99.0, error_count: 0, warning_count: 0, cut_order_ok: true, confetti_count: 0, est_cut_min: 9.2, top_findings: [] },
               };
             } else if (act === "maker_suite") {
+              const pid = targs.project_id || "proj_mcp";
+              const foundProj = window.__hostState.projects.find((p) => p && p.project_id === pid) || window.__hostState.activeBundle;
+              const customMs = window.__hostState.makerSuiteByPid && window.__hostState.makerSuiteByPid[pid];
               sc = {
-                project_id: targs.project_id || "proj_mcp",
-                maker_suite: window.__hostState.defaultMakerSuite || {},
-                files: (window.__hostState.activeBundle && window.__hostState.activeBundle.files) || {},
+                project_id: pid,
+                maker_suite: customMs || window.__hostState.defaultMakerSuite || {},
+                files: (foundProj && foundProj.files) || {},
               };
             }
           } else if (tname === "vibecut_app_read_artifact") {
             if (targs.mode === "data_uri") {
               sc = { data_uri: window.__hostState.pngDataUri };
+            } else if (targs.mode === "base64") {
+              const fn = String(targs.filename || "artifact.svg");
+              const rawTxt =
+                fn === "test_cut_coupon.svg"
+                  ? window.__hostState.couponSvgText || window.__hostState.svgText
+                  : fn === "registration_jig.svg"
+                    ? window.__hostState.jigSvgText || window.__hostState.svgText
+                    : window.__hostState.svgText;
+              const utf8Bytes = new TextEncoder().encode(String(rawTxt || "<svg/>"));
+              let binStr = "";
+              for (let i = 0; i < utf8Bytes.length; i++) binStr += String.fromCharCode(utf8Bytes[i]);
+              sc = {
+                base64: btoa(binStr),
+                mime_type: fn.endsWith(".svg") ? "image/svg+xml" : "application/octet-stream",
+                download_name: fn,
+                has_more: false,
+                next_offset: null,
+              };
             } else if (targs.filename === "cricut_joy_xtra.svg") {
               sc = { text: window.__hostState.svgText };
             } else if (targs.filename === "test_cut_coupon.svg") {
@@ -866,7 +1055,26 @@ MCP_HOST_HARNESS_HTML = """<!doctype html>
           window.__sendToApp({ jsonrpc: "2.0", id: msg.id, result: { structuredContent: sc } });
         };
 
-        if (window.__hostState.holdToolsCall && tname === "vibecut_app_studio_action") {
+        if (
+          window.__hostState.holdMakerSuite &&
+          tname === "vibecut_app_get_state" &&
+          targs.action === "maker_suite"
+        ) {
+          window.__hostState.heldMakerRequests.push(respond);
+          return;
+        }
+        if (
+          window.__hostState.holdCouponRead &&
+          tname === "vibecut_app_read_artifact" &&
+          targs.filename === "test_cut_coupon.svg"
+        ) {
+          window.__hostState.heldCouponRequests.push(respond);
+          return;
+        }
+        if (
+          window.__hostState.holdToolsCall &&
+          (tname === "vibecut_app_studio_action" || tname === "vibecut_recolor_or_resume")
+        ) {
           window.__hostState.heldRequests.push(respond);
           return;
         }
@@ -890,9 +1098,12 @@ def _create_fuzz_app(temp_dir: Path) -> Tuple[FastAPI, Dict[str, Any]]:
 
     svg_16 = _build_16_layer_svg(576, 576)
     svg_tall = _build_16_layer_svg(288, 612)
+    svg_1 = _build_1_layer_svg()
     heatmap_16 = analyze_svg_tsuri_bridge_heatmap(svg_16, target_min_neck_mm=1.0)
+    heatmap_1 = analyze_svg_tsuri_bridge_heatmap(svg_1, target_min_neck_mm=1.0)
     coupon_svg_16, coupon_meta_16 = compile_test_cut_coupon_svg(min_neck_mm=1.35, paper_finish="glitter", swatch_hex="#C8232C")
     jig_svg_16, jig_meta_16 = compile_corner_registration_jig_svg(203.2, 203.2, layer_count=16)
+    jig_svg_1, jig_meta_1 = compile_corner_registration_jig_svg(120.0, 120.0, layer_count=1)
 
     # Generate a real 3d_explorer.html through export_interactive_html with adversarial XSS swatch names & item_id!
     xss_svg_file = temp_dir / "xss_src.svg"
@@ -921,12 +1132,18 @@ def _create_fuzz_app(temp_dir: Path) -> Tuple[FastAPI, Dict[str, Any]]:
     proj_16 = _build_16_layer_project()
     proj_tall = _build_tall_narrow_project()
     proj_zero = _build_zero_layer_draft_project()
+    proj_single1 = _build_single_layer_project()
+    proj_locked_muddy = _build_muddy_contrast_project(locked=True)
+    proj_unlocked_muddy = _build_muddy_contrast_project(locked=False)
     proj_xss = _build_xss_adversarial_project(XSS_PAYLOADS[0], xss_explorer_html)
 
     projects_db: Dict[str, Dict[str, Any]] = {
         proj_16["project_id"]: proj_16,
         proj_tall["project_id"]: proj_tall,
         proj_zero["project_id"]: proj_zero,
+        proj_single1["project_id"]: proj_single1,
+        proj_locked_muddy["project_id"]: proj_locked_muddy,
+        proj_unlocked_muddy["project_id"]: proj_unlocked_muddy,
         proj_xss["project_id"]: proj_xss,
     }
 
@@ -934,14 +1151,27 @@ def _create_fuzz_app(temp_dir: Path) -> Tuple[FastAPI, Dict[str, Any]]:
         "projects_db": projects_db,
         "svg_override": {},
         "coupon_svg_override": {},
+        "maker_suite_override": {},
         "hold_stage_stream": False,
         "stream_holding": False,
         "release_held_stream": False,
+        "hold_resume_stream": False,
+        "resume_holding": False,
+        "release_held_resume": False,
+        "hold_maker_suite": False,
+        "maker_suite_holding": False,
+        "release_held_maker_suite": False,
+        "hold_coupon_fetch": False,
+        "coupon_fetch_holding": False,
+        "release_held_coupon_fetch": False,
         "xss_trace_mode": False,
         "png_data_uri": png_data_uri,
         "svg_16": svg_16,
+        "svg_1": svg_1,
         "coupon_svg_16": coupon_svg_16,
         "jig_svg_16": jig_svg_16,
+        "heatmap_1": heatmap_1,
+        "jig_meta_1": jig_meta_1,
         "default_maker_suite_16": {
             "trim_guide": {
                 "preset_id": "8x8",
@@ -957,6 +1187,22 @@ def _create_fuzz_app(temp_dir: Path) -> Tuple[FastAPI, Dict[str, Any]]:
             "test_coupon": coupon_meta_16,
             "registration_jig": jig_meta_16,
             "tsuri_heatmap": heatmap_16,
+        },
+        "default_maker_suite_1": {
+            "trim_guide": {
+                "preset_id": "custom",
+                "card_w_mm": 120.0,
+                "card_h_mm": 120.0,
+                "placed_w_mm": 120.0,
+                "placed_h_mm": 120.0,
+                "layers": 1,
+                "requires_guillotine_trim": True,
+                "guillotine_trim_mm": 6.35,
+                "coupon_fits_in_scrap": True,
+            },
+            "test_coupon": coupon_meta_16,
+            "registration_jig": jig_meta_1,
+            "tsuri_heatmap": heatmap_1,
         },
         "xss_explorer_html": xss_explorer_html,
     }
@@ -1073,6 +1319,32 @@ def _create_fuzz_app(temp_dir: Path) -> Tuple[FastAPI, Dict[str, Any]]:
     @app.post("/api/projects/{pid}/resume/stream")
     async def resume_stream(pid: str, request: Request) -> StreamingResponse:
         body = await request.json()
+        should_hold = bool(state_box.get("hold_resume_stream"))
+        if should_hold:
+            state_box["hold_resume_stream"] = False
+            state_box["release_held_resume"] = False
+
+            async def _resume_gen() -> Any:
+                yield f"data: {json.dumps({'type': 'stage', 'stage_id': 'compile', 'status': 'active', 'message': 'Resuming Maker-Suite spec...', 'progress_pct': 45})}\n\n"
+                state_box["resume_holding"] = True
+                try:
+                    for _ in range(300):
+                        if state_box.get("release_held_resume"):
+                            break
+                        if await request.is_disconnected():
+                            return
+                        await asyncio.sleep(0.02)
+                finally:
+                    state_box["resume_holding"] = False
+                p_cur = projects_db.get(pid) or proj_16
+                upd_cur = body.get("spec_updates") or {}
+                p_next = {**p_cur, "version": int(p_cur.get("version", 1)) + 1, "spec": {**p_cur["spec"], **upd_cur}}
+                projects_db[pid] = p_next
+                clean_next = {k: v for k, v in p_next.items() if not k.startswith("_")}
+                yield f"data: {json.dumps({'type': 'complete', 'bundle': clean_next})}\n\n"
+
+            return StreamingResponse(_resume_gen(), media_type="text/event-stream")
+
         p = projects_db.get(pid) or proj_16
         upd = body.get("spec_updates") or {}
         p = {**p, "version": int(p.get("version", 1)) + 1, "spec": {**p["spec"], **upd}}
@@ -1243,6 +1515,8 @@ def _create_fuzz_app(temp_dir: Path) -> Tuple[FastAPI, Dict[str, Any]]:
                     ],
                 },
             }
+        if pid in state_box["maker_suite_override"]:
+            return state_box["maker_suite_override"][pid]
         sp_obj, _ = prod_app._normalize_draft_spec_dict(p.get("spec") if isinstance(p.get("spec"), dict) else {})
         valid_sw = [s for s in (p.get("swatches") or []) if isinstance(s, dict) and str(s.get("swatch_hex") or "").startswith("#") and len(str(s.get("swatch_hex") or "")) == 7]
         preview = build_maker_suite_preview(
@@ -1253,16 +1527,21 @@ def _create_fuzz_app(temp_dir: Path) -> Tuple[FastAPI, Dict[str, Any]]:
             include_svgs=False,
         )
         if (p.get("files") or {}).get("cricut_svg"):
-            preview["tsuri_heatmap"] = heatmap_16
-            preview["test_coupon"] = coupon_meta_16
-            preview["registration_jig"] = jig_meta_16
+            if pid == "proj_single1_layer":
+                preview["tsuri_heatmap"] = heatmap_1
+                preview["test_coupon"] = coupon_meta_16
+                preview["registration_jig"] = jig_meta_1
+            else:
+                preview["tsuri_heatmap"] = heatmap_16
+                preview["test_coupon"] = coupon_meta_16
+                preview["registration_jig"] = jig_meta_16
         return preview
 
     @app.post("/api/maker-suite/preview")
     async def maker_suite_preview_route(request: Request) -> Any:
         body = await request.json()
-        sp_obj, sp_dict = prod_app._normalize_draft_spec_dict(body.get("spec"))
         try:
+            sp_obj, sp_dict = prod_app._normalize_draft_spec_dict(body.get("spec"))
             ms = build_maker_suite_preview(
                 sp_obj,
                 swatches=body.get("swatches") if isinstance(body.get("swatches"), list) else None,
@@ -1270,15 +1549,28 @@ def _create_fuzz_app(temp_dir: Path) -> Tuple[FastAPI, Dict[str, Any]]:
                 mats=body.get("mats"),
                 include_svgs=bool(body.get("include_svgs", False)),
             )
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:
             return JSONResponse(status_code=400, content={"detail": str(exc)})
         return {"spec": sp_dict, "maker_suite": ms}
 
     @app.get("/api/projects/{pid}/maker-suite")
-    async def project_maker_suite_route(pid: str) -> Any:
+    async def project_maker_suite_route(pid: str, request: Request) -> Any:
         p = projects_db.get(pid)
         if not p:
             return JSONResponse(status_code=404, content={"detail": "Not found"})
+        if state_box.get("hold_maker_suite"):
+            state_box["hold_maker_suite"] = False
+            state_box["release_held_maker_suite"] = False
+            state_box["maker_suite_holding"] = True
+            try:
+                for _ in range(300):
+                    if state_box.get("release_held_maker_suite"):
+                        break
+                    if await request.is_disconnected():
+                        return JSONResponse(status_code=499, content={"detail": "Client closed"})
+                    await asyncio.sleep(0.02)
+            finally:
+                state_box["maker_suite_holding"] = False
         ms = _maker_suite_for_proj(pid, p)
         return {
             "project_id": pid,
@@ -1288,7 +1580,7 @@ def _create_fuzz_app(temp_dir: Path) -> Tuple[FastAPI, Dict[str, Any]]:
         }
 
     @app.get("/api/projects/{pid}/files/{fname}")
-    async def get_file(pid: str, fname: str) -> Response:
+    async def get_file(pid: str, fname: str, request: Request) -> Response:
         if fname.endswith(".png"):
             if pid == "proj_tall_4x85":
                 return Response(content=png_tall, media_type="image/png")
@@ -1307,15 +1599,33 @@ def _create_fuzz_app(temp_dir: Path) -> Tuple[FastAPI, Dict[str, Any]]:
                 return Response(content=state_box["svg_override"][pid].encode("utf-8"), media_type="image/svg+xml")
             if pid == "proj_tall_4x85":
                 return Response(content=svg_tall.encode("utf-8"), media_type="image/svg+xml")
+            if pid == "proj_single1_layer":
+                return Response(content=svg_1.encode("utf-8"), media_type="image/svg+xml")
             return Response(content=svg_16.encode("utf-8"), media_type="image/svg+xml")
         if fname == "test_cut_coupon.svg":
+            if state_box.get("hold_coupon_fetch"):
+                state_box["hold_coupon_fetch"] = False
+                state_box["release_held_coupon_fetch"] = False
+                state_box["coupon_fetch_holding"] = True
+                try:
+                    for _ in range(300):
+                        if state_box.get("release_held_coupon_fetch"):
+                            break
+                        if await request.is_disconnected():
+                            return Response(status_code=499)
+                        await asyncio.sleep(0.02)
+                finally:
+                    state_box["coupon_fetch_holding"] = False
             if pid in state_box["coupon_svg_override"]:
                 return Response(content=state_box["coupon_svg_override"][pid].encode("utf-8"), media_type="image/svg+xml")
             return Response(content=coupon_svg_16.encode("utf-8"), media_type="image/svg+xml")
         if fname == "registration_jig.svg":
+            if pid == "proj_single1_layer":
+                return Response(content=jig_svg_1.encode("utf-8"), media_type="image/svg+xml")
             return Response(content=jig_svg_16.encode("utf-8"), media_type="image/svg+xml")
         if fname == "tsuri_heatmap.json":
-            return Response(content=json.dumps(heatmap_16).encode("utf-8"), media_type="application/json")
+            hm_doc = heatmap_1 if pid == "proj_single1_layer" else heatmap_16
+            return Response(content=json.dumps(hm_doc).encode("utf-8"), media_type="application/json")
         return Response(content=b"PK\x05\x06" + b"\x00" * 18, media_type="application/zip")
 
     app.mount("/", StaticFiles(directory=str(ROOT / "web"), html=True), name="web")
@@ -1384,7 +1694,9 @@ def _launch_chrome(user_data_dir: Path) -> Tuple[subprocess.Popen[str], str]:
 def _assert_layout_and_swiss_invariants(cdp: _FuzzCdpClient, label: str, session_id: Optional[str] = None) -> None:
     audit = cdp.eval_js(
         """
-        const scrollW = document.documentElement.scrollWidth;
+        const docEl = document.documentElement;
+        const scrollW = docEl.scrollWidth;
+        const clientW = docEl.clientWidth;
         const innerW = window.innerWidth;
         const selectors = [
           'button', 'input:not([type="range"]):not([type="checkbox"]):not([type="radio"])', 'select', 'textarea',
@@ -1398,24 +1710,93 @@ def _assert_layout_and_swiss_invariants(cdp: _FuzzCdpClient, label: str, session
           '.vc-stash-bridge-pill', '.vc-stash-btn', '.vc-heirloom-bay', '.vc-heirloom-badge',
           '.vc-heirloom-motif-tile', '.vc-ergo-card', '.vc-ergo-stamp', '.vc-ergo-detent',
           '.vc-tsuri-card', '.vc-tsuri-seal', '.vc-tsuri-hud-pill', '.vc-jig-download-btn',
-          '.vc-coupon-preview-plate'
+          '.vc-coupon-preview-plate', '.vc-maker-inline-apply-bar'
         ];
+        const makerRoots = Array.from(document.querySelectorAll(
+          '#maker-stash-shield-mount, #maker-tsuri-jig-mount, #maker-heirloom-export-mount, ' +
+          '#maker-ergonomics-bom-mount, #maker-ergonomics-drawer-mount, #maker-heirloom-drawer-mount, ' +
+          '#tsuri-heatmap-overlay, #sidebar-apply-bar'
+        ));
         const seen = new Set();
         const radiusViolations = [];
+        const checkRadius = (el) => {
+          if (seen.has(el)) return;
+          seen.add(el);
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return;
+          if (r.width <= 20 && r.height <= 20 && Math.abs(r.width - r.height) <= 2) return;
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden') return;
+          for (const prop of ['borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomLeftRadius', 'borderBottomRightRadius']) {
+            const px = parseFloat(cs[prop] || '0px');
+            if (Number.isFinite(px) && px > 4.05) {
+              radiusViolations.push(`${el.tagName.toLowerCase()}#${el.id || ''}.${el.className || ''} ${prop}=${cs[prop]}`);
+              break;
+            }
+          }
+        };
         for (const sel of selectors) {
-          for (const el of document.querySelectorAll(sel)) {
-            if (seen.has(el)) continue;
-            seen.add(el);
-            const r = el.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) continue;
-            if (r.width <= 20 && r.height <= 20 && Math.abs(r.width - r.height) <= 2) continue;
+          for (const el of document.querySelectorAll(sel)) checkRadius(el);
+        }
+        // Inspect EVERY rendered descendant inside all 7 Maker-Suite surfaces for border-radius <= 4px,
+        // zero container horizontal overflow, and readable non-overlapping interactive bounding boxes.
+        const visibleRect = (el) => {
+          let r = el.getBoundingClientRect();
+          let cur = el.parentElement;
+          while (cur && cur !== document.body && cur !== docEl) {
+            const cs = getComputedStyle(cur);
+            if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {
+              const pr = cur.getBoundingClientRect();
+              const left = Math.max(r.left, pr.left);
+              const top = Math.max(r.top, pr.top);
+              const right = Math.min(r.right, pr.right);
+              const bottom = Math.min(r.bottom, pr.bottom);
+              if (right <= left || bottom <= top) return null;
+              r = { left, top, right, bottom, width: right - left, height: bottom - top };
+            }
+            cur = cur.parentElement;
+          }
+          return (r.width > 0.5 && r.height > 0.5) ? r : null;
+        };
+        const makerBoxViolations = [];
+        for (const root of makerRoots) {
+          for (const el of [root, ...root.querySelectorAll('*')]) checkRadius(el);
+          const vr = visibleRect(root);
+          if (!vr) continue;
+          const rcs = getComputedStyle(root);
+          if (
+            root.id !== 'tsuri-heatmap-overlay' &&
+            rcs.overflowX !== 'auto' &&
+            rcs.overflowX !== 'scroll' &&
+            root.scrollWidth > root.clientWidth + 2
+          ) {
+            makerBoxViolations.push(`${root.id} overflow: scrollW=${root.scrollWidth} > clientW=${root.clientWidth}`);
+          }
+          const controls = Array.from(
+            root.querySelectorAll('button, input, select, textarea, [role="radio"], [role="button"]')
+          ).filter((el) => {
+            if (el.classList.contains('sr-only')) return false;
             const cs = getComputedStyle(el);
-            if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-            for (const prop of ['borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomLeftRadius', 'borderBottomRightRadius']) {
-              const px = parseFloat(cs[prop] || '0px');
-              if (Number.isFinite(px) && px > 4.05) {
-                radiusViolations.push(`${el.tagName.toLowerCase()}#${el.id || ''} ${prop}=${cs[prop]}`);
-                break;
+            return cs.display !== 'none' && cs.visibility !== 'hidden' && visibleRect(el) !== null;
+          });
+          for (let i = 0; i < controls.length; i++) {
+            const rawA = controls[i].getBoundingClientRect();
+            const a = visibleRect(controls[i]);
+            if (!a) continue;
+            if (rawA.width < 12 || rawA.height < 12) {
+              makerBoxViolations.push(`unreadable box in ${root.id}: ${controls[i].tagName}.${controls[i].className} (${rawA.width.toFixed(1)}x${rawA.height.toFixed(1)})`);
+            }
+            if (a.left < -1.5 || a.right > innerW + 1.5) {
+              makerBoxViolations.push(`offscreen box in ${root.id}: ${controls[i].tagName}.${controls[i].className} [${a.left.toFixed(1)}..${a.right.toFixed(1)}] vs ${innerW}`);
+            }
+            for (let j = i + 1; j < controls.length; j++) {
+              if (controls[i].contains(controls[j]) || controls[j].contains(controls[i])) continue;
+              const b = visibleRect(controls[j]);
+              if (!b) continue;
+              const ix = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+              const iy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+              if (ix > 1.5 && iy > 1.5) {
+                makerBoxViolations.push(`overlap in ${root.id}: ${controls[i].tagName}.${controls[i].className} vs ${controls[j].tagName}.${controls[j].className} (${ix.toFixed(1)}x${iy.toFixed(1)})`);
               }
             }
           }
@@ -1426,15 +1807,26 @@ def _assert_layout_and_swiss_invariants(cdp: _FuzzCdpClient, label: str, session
         };
         const sendBtn = document.getElementById('chat-send-btn');
         const sendBg = sendBtn ? parseRgb(getComputedStyle(sendBtn).backgroundColor) : null;
-        return { scrollW, innerW, overflow: scrollW > innerW, radiusViolations: radiusViolations.slice(0, 8), sendBg };
+        return {
+          scrollW,
+          clientW,
+          innerW,
+          overflow: scrollW > clientW || scrollW > innerW,
+          radiusViolations: radiusViolations.slice(0, 8),
+          makerBoxViolations: makerBoxViolations.slice(0, 8),
+          sendBg,
+        };
         """,
         session_id=session_id,
     )
     assert not audit["overflow"], (
-        f"[{label}] Horizontal overflow detected: scrollWidth={audit['scrollW']} > innerWidth={audit['innerW']}"
+        f"[{label}] Horizontal overflow detected: scrollWidth={audit['scrollW']} > clientWidth={audit['clientW']} (innerWidth={audit['innerW']})"
     )
     assert not audit["radiusViolations"], (
         f"[{label}] Swiss Die-Cut border-radius > 4px violation(s): {audit['radiusViolations']}"
+    )
+    assert not audit["makerBoxViolations"], (
+        f"[{label}] Maker-Suite bounding-box / container overflow violation(s): {audit['makerBoxViolations']}"
     )
     if audit["sendBg"]:
         r_s, g_s, b_s = audit["sendBg"]
@@ -2226,13 +2618,47 @@ def _run_target_4_viewports_and_keyboard(cdp: _FuzzCdpClient, base_url: str, sta
     )
     cdp.wait_for("document.querySelectorAll('#swatch-dock-fan .dock-paper-tab').length === 16")
 
+    # Expand Maker-Suite overlays/bars (Tsuri lens, Coupon Preview plate, Pending Apply bars, and Parameter Rack drawer)
+    cdp.eval_js(
+        """
+        document.querySelector('[data-lt-lens="tsuri_stress"]')?.click();
+        document.querySelector('[data-preview-tab="bom"]').click();
+        document.querySelector('#maker-ergonomics-bom-mount [data-ergonomic-preset="gentle_hands"]')?.click();
+        document.querySelector('#maker-ergonomics-bom-mount [data-time-budget="45"]')?.click();
+        document.querySelector('[data-preview-tab="export"]').click();
+        document.querySelector('#maker-stash-shield-mount [data-vc-action="run-coupon-preview"]')?.click();
+        document.querySelectorAll('#maker-heirloom-export-mount [role="radio"]')[1]?.click();
+        if (document.getElementById('studio-controls-drawer').classList.contains('hidden')) {
+          document.getElementById('toggle-controls-btn').click();
+        }
+        if (document.getElementById('maker-heirloom-drawer-card').classList.contains('hidden')) {
+          document.getElementById('toggle-show-all-controls-btn').click();
+        }
+        return true;
+        """
+    )
+    cdp.wait_for("Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate svg'))")
+
     for vw, vh in VIEWPORTS:
         cdp.set_viewport(vw, vh)
         for theme in ("dark", "light"):
             cdp.eval_js(f"document.documentElement.dataset.theme = '{theme}';")
             for tab_id in ("25d", "bom", "blueprint", "export"):
                 cdp.eval_js(f"document.querySelector('[data-preview-tab=\"{tab_id}\"]').click();")
-                _assert_layout_and_swiss_invariants(cdp, f"Web 16L {tab_id} {vw}x{vh} {theme}")
+                _assert_layout_and_swiss_invariants(cdp, f"Web 16L+MakerDrawers {tab_id} {vw}x{vh} {theme}")
+
+    # Cleanly reset pending Maker-Suite spec edits & close Parameter Rack + Coupon Preview before 4B Escape audit
+    cdp.eval_js(
+        """
+        document.getElementById('sidebar-reset-btn')?.click();
+        if (!document.getElementById('studio-controls-drawer').classList.contains('hidden')) {
+          document.getElementById('close-controls-btn').click();
+        }
+        document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate button')?.click();
+        document.querySelector('[data-lt-lens="normal"]')?.click();
+        return true;
+        """
+    )
 
     # 4B. Keyboard Escape dismissal & ARIA invariants across popovers & drawers
     cdp.set_viewport(1440, 900)
@@ -2378,6 +2804,22 @@ def _run_target_4_viewports_and_keyboard(cdp: _FuzzCdpClient, base_url: str, sta
     )
     cdp.wait_for("document.querySelectorAll('#swatch-dock-fan .dock-paper-tab').length === 16", session_id=mcp_ctx)
 
+    # Expand Maker-Suite surfaces inside MCP sandboxed iframe (Tsuri lens, Coupon Preview, Pending Apply bars, Parameter Rack)
+    cdp.eval_js(
+        """
+        document.querySelector('[data-lt-lens="tsuri_stress"]')?.click();
+        document.querySelector('[data-preview-tab="bom"]').click();
+        document.querySelector('#maker-ergonomics-bom-mount [data-ergonomic-preset="gentle_hands"]')?.click();
+        document.querySelector('#maker-ergonomics-bom-mount [data-time-budget="30"]')?.click();
+        document.querySelector('[data-preview-tab="export"]').click();
+        document.querySelector('#maker-stash-shield-mount [data-vc-action="run-coupon-preview"]')?.click();
+        document.querySelectorAll('#maker-heirloom-export-mount [role="radio"]')[2]?.click();
+        return true;
+        """,
+        session_id=mcp_ctx,
+    )
+    cdp.wait_for("Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate svg'))", session_id=mcp_ctx)
+
     for vw, vh in VIEWPORTS:
         cdp.set_viewport(vw, vh)
         for theme in ("dark", "light"):
@@ -2385,7 +2827,24 @@ def _run_target_4_viewports_and_keyboard(cdp: _FuzzCdpClient, base_url: str, sta
                 f"window.__sendToApp({{ jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: {{ theme: '{theme}' }} }});"
             )
             cdp.wait_for(f"document.documentElement.dataset.theme === '{theme}'", session_id=mcp_ctx)
-            _assert_layout_and_swiss_invariants(cdp, f"MCP Iframe {vw}x{vh} {theme}", session_id=mcp_ctx)
+            for tab_id in ("25d", "bom", "export"):
+                cdp.eval_js(f"document.querySelector('[data-preview-tab=\"{tab_id}\"]').click();", session_id=mcp_ctx)
+                _assert_layout_and_swiss_invariants(cdp, f"MCP Iframe {tab_id} {vw}x{vh} {theme}", session_id=mcp_ctx)
+            # Open Parameter Rack with Maker Ergonomics & Heirloom cards expanded at every MCP viewport (including 768x1024 side-pane!)
+            cdp.eval_js(
+                """
+                if (document.getElementById('studio-controls-drawer').classList.contains('hidden')) {
+                  document.getElementById('toggle-controls-btn').click();
+                }
+                if (document.getElementById('maker-heirloom-drawer-card').classList.contains('hidden')) {
+                  document.getElementById('toggle-show-all-controls-btn').click();
+                }
+                return true;
+                """,
+                session_id=mcp_ctx,
+            )
+            _assert_layout_and_swiss_invariants(cdp, f"MCP Iframe MakerDrawerOpen {vw}x{vh} {theme}", session_id=mcp_ctx)
+            cdp.eval_js("document.getElementById('close-controls-btn').click();", session_id=mcp_ctx)
             if vw == 768:
                 # Toggle Prompt Deck expanded at 768px side-pane width -> verify zero horizontal overflow & Escape collapses it!
                 cdp.eval_js("document.getElementById('mcp-toggle-chat-deck-btn').click();", session_id=mcp_ctx)
@@ -2400,7 +2859,685 @@ def _run_target_4_viewports_and_keyboard(cdp: _FuzzCdpClient, base_url: str, sta
                 )
 
     cdp.assert_clean_runtime("Target 4 Multi-Viewport & Keyboard/ARIA", session_id=mcp_ctx)
-    print("[PASS] Target 4: Multi-Viewport (768..1920 Dark & Light, Web + MCP Side-Pane) & Escape/Enter/Shift+Enter/Cmd+Enter Invariants")
+    print("[PASS] Target 4: Multi-Viewport (768..1920 Dark & Light, Web + MCP Side-Pane + Maker Drawers) & Escape/Enter/Shift+Enter/Cmd+Enter Invariants")
+
+
+# ---------------------------------------------------------------------------
+# Target 5: Maker-Suite 7-Yearning Surfaces & `<iframe sandbox="allow-scripts">` Fuzzing
+# ---------------------------------------------------------------------------
+
+def _run_target_5_maker_suite_and_sandbox_fuzz(
+    cdp: _FuzzCdpClient,
+    base_url: str,
+    state_box: Dict[str, Any],
+) -> None:
+    # ---- Phase 5.1: Standalone Web Mode Maker-Suite Chaos & Race Fuzzing ----
+    cdp.set_viewport(1440, 900)
+    cdp.call("Page.navigate", {"url": base_url})
+    cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+
+    def _select_web_project(pid: str) -> None:
+        cdp.eval_js(
+            """
+            if (document.getElementById('saved-projects-strip').classList.contains('hidden')) {
+              document.getElementById('toggle-projects-btn').click();
+            }
+            """
+        )
+        cdp.wait_for("document.querySelectorAll('#saved-projects-list .project-card').length >= 6")
+        cdp.eval_js(
+            f"""
+            const cards = Array.from(document.querySelectorAll('#saved-projects-list .project-card'));
+            const match = cards.find((c) => c.title.includes({json.dumps(pid)}));
+            if (!match) throw new Error('Missing saved project card ' + {json.dumps(pid)});
+            match.click();
+            """
+        )
+
+    # 5A. Stash Shield (`squad_stash_coupon.js`):
+    #     Rapid open/close/re-fetch, Escape & backdrop dismissal, mid-fetch project-switch race,
+    #     malformed/negative/XSS payloads, and download URL safety (`blob:` / `/api/...` vs `javascript:` / `data:text/html`)
+    _select_web_project("proj_max16_contour")
+    cdp.wait_for("document.querySelectorAll('#swatch-dock-fan .dock-paper-tab').length === 16")
+    cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
+    cdp.wait_for("Boolean(document.querySelector('#maker-stash-shield-mount [data-vc-action=\"run-coupon-preview\"]'))")
+
+    # Rapid open -> close -> re-open -> drawer backdrop dismissal -> Escape dismissal
+    cdp.eval_js(
+        """
+        const prevBtn = document.querySelector('#maker-stash-shield-mount [data-vc-action="run-coupon-preview"]');
+        for (let k = 0; k < 5; k++) prevBtn.click();
+        return true;
+        """
+    )
+    cdp.wait_for("Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate svg'))")
+
+    stash_dismiss_audit = cdp.eval_js(
+        """
+        // Hide via button, re-open, open Specs drawer over it, dismiss Specs drawer via #controls-backdrop, then dismiss Coupon Preview via Escape!
+        document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate button').click();
+        const closedViaBtn = !document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate');
+        document.querySelector('#maker-stash-shield-mount [data-vc-action="run-coupon-preview"]').click();
+        return { closedViaBtn };
+        """
+    )
+    assert stash_dismiss_audit["closedViaBtn"], f"Coupon Hide Specimen failed: {stash_dismiss_audit}"
+    cdp.wait_for("Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate svg'))")
+
+    backdrop_and_esc = cdp.eval_js(
+        """
+        if (document.getElementById('studio-controls-drawer').classList.contains('hidden')) {
+          document.getElementById('toggle-controls-btn').click();
+        }
+        const drawerOpen = !document.getElementById('studio-controls-drawer').classList.contains('hidden');
+        document.getElementById('controls-backdrop').click();
+        const drawerClosedByBackdrop = document.getElementById('studio-controls-drawer').classList.contains('hidden');
+        const couponStillOpenAfterBackdrop = Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate'));
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        const couponClosedByEsc = !document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate');
+        return { drawerOpen, drawerClosedByBackdrop, couponStillOpenAfterBackdrop, couponClosedByEsc };
+        """
+    )
+    assert all(backdrop_and_esc.values()), f"Stash coupon Escape / backdrop dismissal failed: {backdrop_and_esc}"
+
+    # Mid-fetch coupon preview race: hold test_cut_coupon.svg, click preview, press Escape mid-flight, release -> must STAY closed!
+    state_box["hold_coupon_fetch"] = True
+    try:
+        cdp.eval_js("document.querySelector('#maker-stash-shield-mount [data-vc-action=\"run-coupon-preview\"]').click();")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not state_box.get("coupon_fetch_holding"):
+            time.sleep(0.02)
+        assert state_box.get("coupon_fetch_holding"), "Expected coupon fetch to hold"
+        # Switch project to proj_draft_zero0 while proj_max16_contour coupon fetch is still in flight!
+        _select_web_project("proj_draft_zero0")
+        cdp.wait_for("!document.getElementById('light-table-draft').classList.contains('hidden')")
+        state_box["release_held_coupon_fetch"] = True
+        time.sleep(0.08)
+        stale_coupon_pop = cdp.eval_js("return Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate'));")
+        assert not stale_coupon_pop, "Stale test_cut_coupon.svg response leaked onto newly selected project!"
+    finally:
+        state_box["hold_coupon_fetch"] = False
+        state_box["release_held_coupon_fetch"] = True
+
+    # Malformed / negative / NaN / Infinity / XSS trim_guide, coupon_meta, swatch_name, material_preset & download link safety
+    stash_fuzz_res = cdp.eval_js(
+        f"""
+        const api = window.VibeCutSquads && window.VibeCutSquads.stashCoupon;
+        const xss0 = {json.dumps(XSS_PAYLOADS[0])};
+        const xss1 = {json.dumps(XSS_PAYLOADS[2])};
+        const scratch = document.createElement('div');
+        document.body.appendChild(scratch);
+
+        const malCases = [
+          null,
+          undefined,
+          "primitive",
+          {{
+            trim_guide: {{
+              us_letter_w_mm: -500,
+              us_letter_h_mm: -999,
+              placed_w_mm: -40,
+              placed_h_mm: Infinity,
+              roller_margin_mm: -50,
+              trimmed_sheet_w_mm: -100,
+              guillotine_trim_mm: -60,
+              test_coupon_size_mm: -20,
+              coupon_fits_in_scrap: true,
+              coupon_placement: {{ x_mm: -999, y_mm: 99999, zone: xss0 }},
+              right_scrap_strip: {{ width_mm: -88 }},
+              bottom_scrap_strip: {{ height_mm: -44 }},
+              can_nest_2up: true,
+              nest_2up_layout: xss1,
+              layers: -99,
+              sheets_required_1up: NaN,
+              sheets_required_nested: -5,
+              sheets_saved_by_2up: -12,
+              trim_instruction: xss0,
+            }},
+            coupon_meta: {{
+              paper_finish: xss0,
+              effective_neck_mm: -5,
+              bridge_label: xss0,
+              swatch_hex: 'red;background:url(javascript:window.__xss=1)',
+              swatch_name: xss0,
+              material_preset: xss1,
+            }},
+          }},
+        ];
+        let negativeRectCount = 0;
+        for (const c of malCases) {{
+          const h = api.renderStashShieldCard(scratch, c, {{}});
+          for (const rect of scratch.querySelectorAll('svg rect')) {{
+            const w = parseFloat(rect.getAttribute('width') || '0');
+            const ht = parseFloat(rect.getAttribute('height') || '0');
+            if (!(w >= 0) || !(ht >= 0)) negativeRectCount++;
+          }}
+          if (h) h.destroy();
+        }}
+        scratch.remove();
+
+        // Intercept anchor clicks to verify download URL safety across blob:, /api/..., javascript:, data:text/html, //evil
+        const clickedHrefs = [];
+        const origClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {{
+          clickedHrefs.push(this.getAttribute('href') || '');
+        }};
+        try {{
+          if (window.VibeCutSquads && window.VibeCutSquads.tsuriJig) {{
+            const jScratch = document.createElement('div');
+            document.body.appendChild(jScratch);
+            for (const badUrl of [
+              'javascript:window.__xss=1',
+              'data:text/html,<script>window.__xss=1<\\/script>',
+              'vbscript:window.__xss=1',
+              '//evil.invalid/registration_jig.svg',
+              'https://evil.invalid/registration_jig.svg',
+            ]) {{
+              window.VibeCutSquads.tsuriJig.renderTsuriAndJigCard(jScratch, null, {{ svg_url: badUrl }}, {{}});
+              jScratch.querySelector('.vc-jig-download-btn')?.click();
+            }}
+            window.VibeCutSquads.tsuriJig.renderTsuriAndJigCard(
+              jScratch,
+              null,
+              {{ svg_url: '/api/projects/proj_max16_contour/files/registration_jig.svg' }},
+              {{}}
+            );
+            jScratch.querySelector('.vc-jig-download-btn')?.click();
+            jScratch.remove();
+          }}
+        }} finally {{
+          HTMLAnchorElement.prototype.click = origClick;
+        }}
+        return {{ negativeRectCount, clickedHrefs }};
+        """
+    )
+    assert stash_fuzz_res["negativeRectCount"] == 0, f"Stash SVG emitted negative <rect> dims: {stash_fuzz_res}"
+    assert stash_fuzz_res["clickedHrefs"] == ["/api/projects/proj_max16_contour/files/registration_jig.svg"], (
+        f"Unsafe download href was not blocked or safe /api/ href did not fire: {stash_fuzz_res}"
+    )
+
+    # Also test malformed coupon_svg XML fallback plate (`INVALID SVG`) + valid download button click
+    state_box["coupon_svg_override"]["proj_single1_layer"] = "<not-an-svg><img src=x onerror=window.__xss=1>"
+    try:
+        _select_web_project("proj_single1_layer")
+        cdp.wait_for("document.querySelectorAll('#swatch-dock-fan .dock-paper-tab').length === 1")
+        cdp.eval_js(
+            """
+            document.querySelector('[data-preview-tab="export"]').click();
+            document.querySelector('#maker-stash-shield-mount [data-vc-action="run-coupon-preview"]')?.click();
+            """
+        )
+        cdp.wait_for("Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-fallback-label'))")
+        cdp.eval_js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));")
+        assert cdp.eval_js("return !document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate');")
+    finally:
+        state_box["coupon_svg_override"].pop("proj_single1_layer", None)
+    cdp.assert_clean_runtime("Target 5A Stash Shield Fuzz")
+
+    # 5B. Heirloom & Personal Inlay (`squad_heirloom_inlay.js`):
+    #     IME isComposing guard, NFD/NFC accents, smart quotes, 500-char multiline paste, XSS strings,
+    #     keyboard Arrow radio nav, dual-mount sync, and focused-element project-switch sync!
+    heirloom_audit = cdp.eval_js(
+        f"""
+        if (document.getElementById('studio-controls-drawer').classList.contains('hidden')) {{
+          document.getElementById('toggle-controls-btn').click();
+        }}
+        if (document.getElementById('maker-heirloom-drawer-card').classList.contains('hidden')) {{
+          document.getElementById('toggle-show-all-controls-btn').click();
+        }}
+        const expMount = document.getElementById('maker-heirloom-export-mount');
+        const drwMount = document.getElementById('maker-heirloom-drawer-mount');
+        const expIn = expMount.querySelector('[data-role="dedication-input"]');
+        const drwIn = drwMount.querySelector('[data-role="dedication-input"]');
+        const pocketChk = expMount.querySelector('[data-role="pocket-toggle"]');
+
+        // 1) IME composition guard: compositionstart -> input (isComposing:true) -> Enter (isComposing:true / 229) -> compositionend
+        expIn.focus();
+        expIn.dispatchEvent(new CompositionEvent('compositionstart', {{ bubbles: true }}));
+        expIn.value = 'ちろえ preedit';
+        expIn.dispatchEvent(new InputEvent('input', {{ bubbles: true, isComposing: true }}));
+        const preeditPreserved = expIn.value === 'ちろえ preedit';
+        expIn.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', keyCode: 229, isComposing: true, bubbles: true, cancelable: true }}));
+        const focusKeptDuringImeEnter = document.activeElement === expIn;
+        expIn.value = 'For Chloé & Zoë — Dec 25';
+        expIn.dispatchEvent(new CompositionEvent('compositionend', {{ bubbles: true }}));
+        const afterImeCommit = expIn.value;
+        const drawerSyncedAfterIme = drwIn.value;
+
+        // 2) NFD decomposed accents ("CHLOE\\u0301") + smart quotes + multiline \\n/\\t + XSS + 500-char paste
+        const nfdVal = '“For Chloe\\u0301 & Rene\\u0301e”\\n\\t2026 ' + {json.dumps(XSS_PAYLOADS[0])} + ' ' + 'X'.repeat(500);
+        expIn.value = nfdVal;
+        expIn.dispatchEvent(new Event('input', {{ bubbles: true }}));
+        const sanitizedNfd = expIn.value;
+        const capped48 = sanitizedNfd.length === 48;
+
+        // 3) Rapid pocket checkbox & motif radio keyboard ArrowRight / ArrowLeft toggling
+        for (let i = 0; i < 5; i++) pocketChk.click();
+        const tiles = expMount.querySelectorAll('[role="radio"]');
+        tiles[0].click();
+        tiles[0].dispatchEvent(new KeyboardEvent('keydown', {{ key: 'ArrowRight', bubbles: true, cancelable: true }}));
+        tiles[1].dispatchEvent(new KeyboardEvent('keydown', {{ key: 'ArrowDown', bubbles: true, cancelable: true }}));
+        const activeMotifAfterArrows = expMount.querySelector('[data-role="motif-active-code"]')?.textContent;
+        const drawerMotifSynced = drwMount.querySelector('[data-role="motif-active-code"]')?.textContent;
+
+        // Keep focus INSIDE expMount radio button while we switch projects next!
+        tiles[2].focus();
+        return {{
+          preeditPreserved,
+          focusKeptDuringImeEnter,
+          afterImeCommit,
+          drawerSyncedAfterIme,
+          sanitizedNfd,
+          capped48,
+          activeMotifAfterArrows,
+          drawerMotifSynced,
+        }};
+        """
+    )
+    assert (
+        heirloom_audit["preeditPreserved"]
+        and heirloom_audit["focusKeptDuringImeEnter"]
+        and heirloom_audit["afterImeCommit"] == "For Chloe & Zoe - Dec 25"
+        and heirloom_audit["drawerSyncedAfterIme"] == "FOR CHLOE & ZOE - DEC 25"
+        and heirloom_audit["sanitizedNfd"].startswith('"For Chloe & Renee" 2026 ')
+        and heirloom_audit["capped48"]
+        and heirloom_audit["activeMotifAfterArrows"] == "CAT"
+        and heirloom_audit["drawerMotifSynced"] == "CAT"
+    ), f"Heirloom IME / NFD / XSS / sync audit failed: {heirloom_audit}"
+
+    # Switch project while focus was inside heirloom panel -> verify panel resets to NONE / empty dedication cleanly!
+    _select_web_project("proj_locked_muddy")
+    cdp.wait_for("document.getElementById('project-id-label')?.textContent?.toLowerCase()?.includes('fog')")
+    reset_after_switch = cdp.eval_js(
+        """
+        const expMount = document.getElementById('maker-heirloom-export-mount');
+        return {
+          code: expMount.querySelector('[data-role="motif-active-code"]')?.textContent,
+          ded: expMount.querySelector('[data-role="dedication-input"]')?.value,
+          pocket: expMount.querySelector('[data-role="pocket-toggle"]')?.checked,
+        };
+        """
+    )
+    assert reset_after_switch == {"code": "NONE", "ded": "", "pocket": False}, (
+        f"Focused Heirloom mount failed to sync on project switch: {reset_after_switch}"
+    )
+    cdp.assert_clean_runtime("Target 5B Heirloom & Personal Inlay Fuzz")
+
+    # 5C. Gentle-Hands Ergonomics & Evening Time Budget (`squad_ergonomics_time.js`):
+    #     palette_locked=True (recommended_swaps=[]) vs unlocked muddy swaps, rapid 30/45/60m & Gentle-Hands toggles,
+    #     and pending-apply bar (`Apply` / `Reset`) concurrent project-switch `requestSeq` race protection!
+    locked_ergo = cdp.eval_js(
+        """
+        document.querySelector('[data-preview-tab="bom"]').click();
+        document.querySelector('#maker-ergonomics-bom-mount [data-ergonomic-preset="gentle_hands"]').click();
+        for (const cap of ['30', '45', '60', 'none', '30']) {
+          document.querySelector(`#maker-ergonomics-bom-mount [data-time-budget="${cap}"]`).click();
+        }
+        const mount = document.getElementById('maker-ergonomics-bom-mount');
+        return {
+          swapBtnCount: mount.querySelectorAll('.vc-ergo-swap-btn').length,
+          has30CapReadout: mount.textContent.includes('30M'),
+          hasInlineApplyBar: Boolean(mount.querySelector('.vc-maker-inline-apply-bar')),
+          layersCappedTo7: Number(document.getElementById('layers-slider')?.value || 10) <= 7,
+        };
+        """
+    )
+    assert (
+        locked_ergo["swapBtnCount"] == 0
+        and locked_ergo["has30CapReadout"]
+        and locked_ergo["hasInlineApplyBar"]
+        and locked_ergo["layersCappedTo7"]
+    ), f"Locked-palette Gentle-Hands / 30m cap check failed: {locked_ergo}"
+
+    # Reset button clears pending Gentle-Hands / Time-Budget edits cleanly
+    cdp.eval_js("document.getElementById('sidebar-reset-btn').click();")
+    assert cdp.eval_js(
+        "return !document.querySelector('#maker-ergonomics-bom-mount .vc-maker-inline-apply-bar') && "
+        "document.getElementById('sidebar-apply-bar').classList.contains('hidden');"
+    )
+
+    # Unlocked muddy project: Gentle-Hands surfaces 1-click Colorplan contrast swap & executes recolor cleanly
+    _select_web_project("proj_unlocked_muddy")
+    cdp.wait_for("document.querySelectorAll('#swatch-dock-fan .dock-paper-tab').length === 4")
+    unlocked_swap = cdp.eval_js(
+        """
+        document.querySelector('[data-preview-tab="bom"]').click();
+        document.querySelector('#maker-ergonomics-bom-mount [data-ergonomic-preset="gentle_hands"]').click();
+        const swapBtn = document.querySelector('#maker-ergonomics-bom-mount .vc-ergo-swap-btn');
+        const hadSwapBtn = Boolean(swapBtn);
+        if (swapBtn) swapBtn.click();
+        return { hadSwapBtn };
+        """
+    )
+    assert unlocked_swap["hadSwapBtn"], "Expected 1-click CIE ΔL* contrast swap button on unlocked muddy stack"
+    cdp.wait_for(
+        "document.getElementById('chat-tool-activity').classList.contains('hidden') && "
+        "document.getElementById('project-version-badge')?.textContent === 'v2'"
+    )
+
+    # Concurrent `Apply` + project-switch `requestSeq` race protection:
+    # Dirty Gentle-Hands + 45m on proj_unlocked_muddy, hold /resume/stream, click inline Apply, switch to proj_tall_4x85 mid-flight!
+    state_box["hold_resume_stream"] = True
+    try:
+        cdp.eval_js(
+            """
+            document.querySelector('[data-preview-tab="bom"]').click();
+            document.querySelector('#maker-ergonomics-bom-mount [data-ergonomic-preset="gentle_hands"]').click();
+            document.querySelector('#maker-ergonomics-bom-mount [data-time-budget="45"]').click();
+            document.querySelector('#maker-ergonomics-bom-mount .vc-maker-inline-apply-bar button').click();
+            """
+        )
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not state_box.get("resume_holding"):
+            time.sleep(0.02)
+        assert state_box.get("resume_holding"), "Expected /resume/stream to hold for requestSeq race test"
+        _select_web_project("proj_tall_4x85")
+        cdp.wait_for("document.querySelectorAll('#swatch-dock-fan .dock-paper-tab').length === 12")
+        state_box["release_held_resume"] = True
+        time.sleep(0.1)
+        active_after_stale_resume = cdp.eval_js(
+            "return { tabs: document.querySelectorAll('#swatch-dock-fan .dock-paper-tab').length, "
+            "title: document.getElementById('project-id-label')?.title || '' };"
+        )
+        assert active_after_stale_resume["tabs"] == 12 and "proj_tall_4x85" in active_after_stale_resume["title"], (
+            f"Stale /resume/stream response overwrote newly selected project: {active_after_stale_resume}"
+        )
+    finally:
+        state_box["hold_resume_stream"] = False
+        state_box["release_held_resume"] = True
+    cdp.assert_clean_runtime("Target 5C Gentle-Hands & Time Budget Race Fuzz")
+
+    # 5D. Tsuri Bridge Stress Heatmap & 90° Corner Registration Jig (`squad_tsuri_jig.js`):
+    #     Rapid toggling across 0-layer, 1-layer, and 16-layer 8x8" projects; mat panning/tilting/zooming while pins mounted;
+    #     mid-fetch project-switch race (0 stale pin bleed!); NaN/Infinity/XSS pin & jig payloads!
+    for pid, expected_rows, expect_overlay in (
+        ("proj_draft_zero0", 0, False),
+        ("proj_single1_layer", 1, True),
+        ("proj_max16_contour", 16, True),
+    ):
+        _select_web_project(pid)
+        if expected_rows > 0:
+            cdp.wait_for(f"document.querySelectorAll('#swatch-dock-fan .dock-paper-tab').length === {expected_rows}")
+        else:
+            cdp.wait_for("!document.getElementById('light-table-draft').classList.contains('hidden')")
+        tsuri_state = cdp.eval_js(
+            """
+            document.querySelector('[data-preview-tab="export"]').click();
+            const barRows = document.querySelectorAll('#maker-tsuri-jig-mount .vc-tsuri-bar-row');
+            if (barRows[0]) {
+              barRows[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            }
+            document.querySelector('[data-preview-tab="25d"]').click();
+            for (const lens of ['tsuri_stress', 'normal', 'cut_paths', 'tsuri_stress']) {
+              document.querySelector(`[data-lt-lens="${lens}"]`)?.click();
+            }
+            // Exercise mat tilt/pan, Paper Theater Z-slider zoom, and Mat unit toggles while Tsuri lens is active
+            const bezel = document.getElementById('joy-xtra-mat-bezel');
+            if (bezel) {
+              const br = bezel.getBoundingClientRect();
+              bezel.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: br.left + 40, clientY: br.top + 40 }));
+              bezel.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: br.right - 30, clientY: br.bottom - 30 }));
+              bezel.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+            }
+            if (!document.getElementById('lt-view-mode-cluster').classList.contains('hidden')) {
+              document.querySelector('[data-lt-view="theater"]').click();
+              const zs = document.getElementById('theater-z-slider');
+              zs.value = '92';
+              zs.dispatchEvent(new Event('input', { bubbles: true }));
+              document.querySelector('[data-lt-view="elevation"]').click();
+            }
+            document.getElementById('lt-units-toggle-btn')?.click();
+            const ov = document.getElementById('tsuri-heatmap-overlay');
+            return {
+              rows: barRows.length,
+              ovVisible: Boolean(ov && !ov.classList.contains('hidden')),
+              ovActiveAttr: ov ? ov.dataset.tsuriActive : '',
+              pinCount: ov ? ov.querySelectorAll('.vc-tsuri-pin').length : 0,
+            };
+            """
+        )
+        assert tsuri_state["rows"] == expected_rows, f"Expected {expected_rows} Tsuri rows for {pid}, got {tsuri_state}"
+        if expect_overlay:
+            assert tsuri_state["ovVisible"] and tsuri_state["ovActiveAttr"] == "true" and tsuri_state["pinCount"] >= 1, (
+                f"Expected mounted Tsuri overlay pins for {pid}, got {tsuri_state}"
+            )
+        else:
+            assert not tsuri_state["ovVisible"] and tsuri_state["pinCount"] == 0, (
+                f"0-layer draft project must have 0 mounted Tsuri pins, got {tsuri_state}"
+            )
+
+    # Mid-fetch Tsuri project-switch race in Web mode:
+    # Bump proj_max16_contour to v2 (uncached makerSuiteCache key!), hold /maker-suite, load proj_max16_contour with tsuri_stress active,
+    # immediately switch to proj_draft_zero0 while proj_max16_contour /maker-suite is in flight, then release!
+    state_box["projects_db"]["proj_max16_contour"]["version"] = 2
+    state_box["hold_maker_suite"] = True
+    try:
+        _select_web_project("proj_max16_contour")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not state_box.get("maker_suite_holding"):
+            time.sleep(0.02)
+        assert state_box.get("maker_suite_holding"), "Expected /maker-suite request to hold"
+        _select_web_project("proj_draft_zero0")
+        cdp.wait_for("!document.getElementById('light-table-draft').classList.contains('hidden')")
+        state_box["release_held_maker_suite"] = True
+        time.sleep(0.1)
+        bleed_check = cdp.eval_js(
+            """
+            const ov = document.getElementById('tsuri-heatmap-overlay');
+            return {
+              ovHidden: ov.classList.contains('hidden'),
+              pinCount: ov.querySelectorAll('.vc-tsuri-pin').length,
+              hudCount: ov.querySelectorAll('.vc-tsuri-hud-pill').length,
+              exportBars: document.querySelectorAll('#maker-tsuri-jig-mount .vc-tsuri-bar-row').length,
+            };
+            """
+        )
+        assert (
+            bleed_check["ovHidden"]
+            and bleed_check["pinCount"] == 0
+            and bleed_check["hudCount"] == 0
+            and bleed_check["exportBars"] == 0
+        ), f"Stale Tsuri heatmap bled across mid-fetch project switch: {bleed_check}"
+    finally:
+        state_box["hold_maker_suite"] = False
+        state_box["release_held_maker_suite"] = True
+        state_box["projects_db"]["proj_max16_contour"]["version"] = 1
+
+    # Fuzz NaN / Infinity / negative / XSS payloads directly on VibeCutSquads.tsuriJig
+    tsuri_nan_res = cdp.eval_js(
+        f"""
+        const api = window.VibeCutSquads.tsuriJig;
+        const xss = {json.dumps(XSS_PAYLOADS[0])};
+        const ovScratch = document.createElement('div');
+        const cardScratch = document.createElement('div');
+        document.body.appendChild(ovScratch);
+        document.body.appendChild(cardScratch);
+        const badHm = {{
+          target_min_neck_mm: NaN,
+          overall_min_neck_mm: Infinity,
+          total_confetti_count: -50,
+          zero_confetti_verified: false,
+          single_piece_verified: false,
+          layers: [
+            null,
+            {{
+              layer_id: xss,
+              fill_hex: 'javascript:window.__xss=1',
+              min_neck_mm: 'NaN',
+              piece_count: Infinity,
+              confetti_count: 'bad',
+              hotspot_details: [
+                null,
+                {{ x_1000: 'NaN', y_1000: -999, neck_mm: Infinity, kind: xss }},
+              ],
+            }},
+          ],
+        }};
+        const badJig = {{
+          jig_w_mm: Infinity,
+          jig_h_mm: -100,
+          arm_span_w_mm: 'NaN',
+          arm_span_h_mm: null,
+          bumper_rail_w_mm: -5,
+          recommended_wall_riser_copies: Infinity,
+          svg_url: 'data:text/html,<script>window.__xss=1<\\/script>',
+        }};
+        api.renderTsuriHeatmapOverlay(ovScratch, badHm, null);
+        api.renderTsuriAndJigCard(cardScratch, badHm, badJig, {{}});
+        const pinStyleLeft = ovScratch.querySelector('.vc-tsuri-pin')?.style?.left || '';
+        const allTxt = ovScratch.textContent + ' ' + cardScratch.textContent;
+        ovScratch.remove();
+        cardScratch.remove();
+        return {{
+          pinStyleLeft,
+          hasNaNText: allTxt.includes('NaN') || allTxt.includes('Infinity'),
+        }};
+        """
+    )
+    assert "NaN" not in tsuri_nan_res["pinStyleLeft"] and not tsuri_nan_res["hasNaNText"], (
+        f"Tsuri NaN/Infinity coordinate sanitization failed: {tsuri_nan_res}"
+    )
+    cdp.assert_clean_runtime("Target 5D Web Tsuri & 90° Jig Fuzz")
+
+    # ---- Phase 5.2: Real `<iframe sandbox="allow-scripts">` (No `allow-forms`, OOPiF) MCP App Maker-Suite Chaos ----
+    studio_html = get_studio_app_html()
+    p16_clean = {k: v for k, v in state_box["projects_db"]["proj_max16_contour"].items() if not k.startswith("_")}
+    p1_clean = {k: v for k, v in state_box["projects_db"]["proj_single1_layer"].items() if not k.startswith("_")}
+    p0_clean = {k: v for k, v in state_box["projects_db"]["proj_draft_zero0"].items() if not k.startswith("_")}
+    plock_clean = {k: v for k, v in state_box["projects_db"]["proj_locked_muddy"].items() if not k.startswith("_")}
+    punlock_clean = {k: v for k, v in state_box["projects_db"]["proj_unlocked_muddy"].items() if not k.startswith("_")}
+
+    cdp.set_viewport(768, 1024)
+    cdp.call("Page.navigate", {"url": f"{base_url}mcp_host.html"})
+    cdp.wait_for("Boolean(window.__sendToApp)")
+    cdp.eval_js(
+        f"""
+        window.__hostState.projects = {json.dumps([p16_clean, p1_clean, p0_clean, plock_clean, punlock_clean])};
+        window.__hostState.activeBundle = {json.dumps(p16_clean)};
+        window.__hostState.pngDataUri = {json.dumps(state_box["png_data_uri"])};
+        window.__hostState.svgText = {json.dumps(state_box["svg_16"])};
+        window.__hostState.couponSvgText = {json.dumps(state_box["coupon_svg_16"])};
+        window.__hostState.jigSvgText = {json.dumps(state_box["jig_svg_16"])};
+        window.__hostState.defaultMakerSuite = {json.dumps(state_box["default_maker_suite_16"])};
+        window.__hostState.makerSuiteByPid = {{
+          proj_max16_contour: {json.dumps(state_box["default_maker_suite_16"])},
+          proj_single1_layer: {json.dumps(state_box["default_maker_suite_1"])},
+          proj_draft_zero0: {{}},
+        }};
+        document.getElementById('mcp-app-frame').srcdoc = {json.dumps(studio_html)};
+        return true;
+        """
+    )
+    mcp_ctx = cdp.find_sandboxed_iframe_session_id()
+    cdp.wait_for("!document.getElementById('chat-agent-send-btn').classList.contains('hidden')", session_id=mcp_ctx)
+
+    # Confirm iframe sandbox lacks allow-forms!
+    sandbox_attr = cdp.eval_js("return document.getElementById('mcp-app-frame').getAttribute('sandbox');")
+    assert sandbox_attr == "allow-scripts", f"Expected strict sandbox='allow-scripts' (no allow-forms), got {sandbox_attr!r}"
+
+    # Mid-fetch Tsuri project-switch race inside `<iframe sandbox="allow-scripts">` MCP mode!
+    cdp.eval_js("window.__hostState.holdMakerSuite = true; return true;")
+    cdp.eval_js("document.querySelector('[data-lt-lens=\"tsuri_stress\"]')?.click();", session_id=mcp_ctx)
+    cdp.eval_js(
+        """
+        window.__sendToApp({
+          jsonrpc: '2.0',
+          method: 'ui/notifications/tool-result',
+          params: { structuredContent: { bundle: window.__hostState.projects[0] } },
+        });
+        """
+    )
+    cdp.wait_for("window.__hostState.heldMakerRequests.length >= 1")
+    # Switch immediately to 1-layer project (with holdMakerSuite=false) BEFORE 16-layer maker_suite RPC returns!
+    cdp.eval_js(
+        """
+        window.__hostState.holdMakerSuite = false;
+        window.__sendToApp({
+          jsonrpc: '2.0',
+          method: 'ui/notifications/tool-result',
+          params: { structuredContent: { bundle: window.__hostState.projects[1] } },
+        });
+        """
+    )
+    cdp.wait_for(
+        "document.querySelectorAll('#maker-tsuri-jig-mount .vc-tsuri-bar-row').length === 1",
+        session_id=mcp_ctx,
+    )
+    # Now release the stale 16-layer maker_suite RPC response -> must NOT overwrite 1-layer project's Tsuri bars or pins!
+    cdp.eval_js("return window.__releaseHeldMakerRequests();")
+    time.sleep(0.08)
+    mcp_race_chk = cdp.eval_js(
+        """
+        return {
+          tsuriRows: document.querySelectorAll('#maker-tsuri-jig-mount .vc-tsuri-bar-row').length,
+          hudText: document.querySelector('#tsuri-heatmap-overlay .vc-tsuri-hud-pill')?.textContent || '',
+        };
+        """,
+        session_id=mcp_ctx,
+    )
+    assert mcp_race_chk["tsuriRows"] == 1, f"Stale 16L MCP maker_suite RPC bled onto 1L project: {mcp_race_chk}"
+
+    # Exercise Enter / Shift+Enter / Cmd+Enter / Ctrl+Enter / IME / clicks / downloads across ALL 4 Maker squads inside sandbox="allow-scripts"!
+    cdp.eval_js(
+        f"""
+        // 1) Open Parameter Rack (<form id="generate-form">) and hammer Enter / Shift+Enter / Cmd+Enter / Ctrl+Enter on Heirloom input + motif buttons + pocket checkbox
+        if (document.getElementById('studio-controls-drawer').classList.contains('hidden')) {{
+          document.getElementById('toggle-controls-btn').click();
+        }}
+        if (document.getElementById('maker-heirloom-drawer-card').classList.contains('hidden')) {{
+          document.getElementById('toggle-show-all-controls-btn').click();
+        }}
+        const drwIn = document.querySelector('#maker-heirloom-drawer-mount [data-role="dedication-input"]');
+        drwIn.value = '“Chloé” ' + {json.dumps(XSS_PAYLOADS[1])};
+        drwIn.dispatchEvent(new Event('input', {{ bubbles: true }}));
+        for (const kbInit of [
+          {{ key: 'Enter', bubbles: true, cancelable: true }},
+          {{ key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }},
+          {{ key: 'Enter', metaKey: true, bubbles: true, cancelable: true }},
+          {{ key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }},
+          {{ key: 'Enter', isComposing: true, keyCode: 229, bubbles: true, cancelable: true }},
+        ]) {{
+          drwIn.dispatchEvent(new KeyboardEvent('keydown', kbInit));
+        }}
+        document.querySelector('#maker-heirloom-drawer-mount [data-role="pocket-toggle"]').click();
+        document.querySelectorAll('#maker-heirloom-drawer-mount [role="radio"]')[3].click();
+
+        // 2) Gentle-Hands & 30/45/60m rockers inside <form id="generate-form"> + sidebar Reset & Apply inside sandbox="allow-scripts"
+        document.querySelector('#maker-ergonomics-drawer-mount [data-ergonomic-preset="gentle_hands"]').click();
+        for (const cap of ['30', '45', '60']) {{
+          document.querySelector(`#maker-ergonomics-drawer-mount [data-time-budget="${{cap}}"]`).click();
+        }}
+        document.getElementById('sidebar-apply-btn').click();
+        return true;
+        """,
+        session_id=mcp_ctx,
+    )
+    cdp.wait_for("document.getElementById('chat-tool-activity').classList.contains('hidden')", session_id=mcp_ctx)
+
+    # 3) Stash Shield coupon preview, Escape dismissal, coupon SVG download, and 90° jig SVG download inside sandbox="allow-scripts"
+    cdp.eval_js(
+        """
+        if (!document.getElementById('studio-controls-drawer').classList.contains('hidden')) {
+          document.getElementById('close-controls-btn').click();
+        }
+        document.querySelector('[data-preview-tab="export"]').click();
+        document.querySelector('#maker-stash-shield-mount [data-vc-action="run-coupon-preview"]').click();
+        document.querySelector('#maker-stash-shield-mount [data-vc-action="download-coupon-svg"]').click();
+        document.querySelector('#maker-tsuri-jig-mount .vc-jig-download-btn').click();
+        return true;
+        """,
+        session_id=mcp_ctx,
+    )
+    cdp.wait_for("Boolean(document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate svg'))", session_id=mcp_ctx)
+    cdp.eval_js(
+        "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));",
+        session_id=mcp_ctx,
+    )
+    assert cdp.eval_js("return !document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate');", session_id=mcp_ctx)
+
+    _assert_layout_and_swiss_invariants(cdp, "Target 5.2 MCP 768x1024 Post-Maker-Fuzz", session_id=mcp_ctx)
+    cdp.assert_clean_runtime("Target 5 Maker-Suite & MCP Sandbox Fuzz", session_id=mcp_ctx)
+    print("[PASS] Target 5: Maker-Suite 7-Yearning Surfaces & `<iframe sandbox=\"allow-scripts\">` Form/Keyboard/Race/XSS Fuzzing")
 
 
 # ---------------------------------------------------------------------------
@@ -2423,12 +3560,28 @@ def _run_randomized_soak_sequences(
     cdp.call("Page.navigate", {"url": base_url})
     cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
 
-    pids = ["proj_max16_contour", "proj_tall_4x85", "proj_draft_zero0", "proj_xss_adversary"]
+    pids = [
+        "proj_max16_contour",
+        "proj_tall_4x85",
+        "proj_draft_zero0",
+        "proj_single1_layer",
+        "proj_locked_muddy",
+        "proj_unlocked_muddy",
+        "proj_xss_adversary",
+    ]
     tabs = ["25d", "3d", "bom", "blueprint", "export"]
     illums = ["daylight", "warm_2700k", "cool_6000k"]
     lenses = ["normal", "cut_paths", "squint", "tsuri_stress"]
     ergo_presets = ["standard", "gentle_hands"]
     time_caps = ["none", "30", "45", "60"]
+    dedication_samples = [
+        "FOR MAYA - DEC 25 2026",
+        "“Chloé & Zoë”\n2026",
+        "RENEE\u0301 & NOE\u0308L",
+        XSS_PAYLOADS[0],
+        XSS_PAYLOADS[1],
+        "",
+    ]
 
     for seq_idx in range(half_web):
         vw, vh = rng.choice(VIEWPORTS)
@@ -2440,18 +3593,24 @@ def _run_randomized_soak_sequences(
         ergo_p = rng.choice(ergo_presets)
         tcap = rng.choice(time_caps)
         motif_idx = rng.randint(0, 5)
+        ded_txt = rng.choice(dedication_samples)
+        pocket_on = rng.choice([True, False])
+        click_swap = rng.choice([True, False])
+        tsuri_row_idx = rng.randint(0, 15)
         z_pct = rng.choice([0, 18, 44, 64, 88, 100])
         view_mode = rng.choice(["elevation", "theater"])
         xss_note = rng.choice(XSS_PAYLOADS)
         bench_step = rng.randint(0, 15)
-        open_drawer = rng.choice(["none", "archive", "specs", "reticle"])
+        open_drawer = rng.choice(["none", "archive", "specs", "reticle", "escape_storm"])
 
         cdp.set_viewport(vw, vh)
         cdp.eval_js(
             f"""
             document.documentElement.dataset.theme = {json.dumps(theme)};
-            if ({1 if seq_idx % 4 == 0 else 0}) {{
-              document.getElementById('toggle-projects-btn').click();
+            if ({1 if seq_idx % 3 == 0 else 0}) {{
+              if (document.getElementById('saved-projects-strip').classList.contains('hidden')) {{
+                document.getElementById('toggle-projects-btn').click();
+              }}
               const cards = Array.from(document.querySelectorAll('#saved-projects-list .project-card'));
               const match = cards.find((c) => c.title.includes({json.dumps(pid)}));
               if (match) match.click();
@@ -2463,11 +3622,28 @@ def _run_randomized_soak_sequences(
             if ({json.dumps(tab)} === 'bom') {{
               document.querySelector(`#maker-ergonomics-bom-mount [data-ergonomic-preset="${{ {json.dumps(ergo_p)} }}"]`)?.click();
               document.querySelector(`#maker-ergonomics-bom-mount [data-time-budget="${{ {json.dumps(tcap)} }}"]`)?.click();
+              if ({1 if click_swap else 0}) {{
+                document.querySelector('#maker-ergonomics-bom-mount .vc-ergo-swap-btn')?.click();
+              }}
             }} else if ({json.dumps(tab)} === 'export') {{
               const mTiles = document.querySelectorAll('#maker-heirloom-export-mount [role="radio"]');
               if (mTiles[{motif_idx}]) mTiles[{motif_idx}].click();
-              if ({1 if seq_idx % 3 == 0 else 0}) {{
+              const hDed = document.querySelector('#maker-heirloom-export-mount [data-role="dedication-input"]');
+              if (hDed) {{
+                hDed.value = {json.dumps(ded_txt)};
+                hDed.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                hDed.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', bubbles: true, cancelable: true }}));
+              }}
+              const pChk = document.querySelector('#maker-heirloom-export-mount [data-role="pocket-toggle"]');
+              if (pChk && Boolean(pChk.checked) !== { "true" if pocket_on else "false" }) pChk.click();
+              if ({1 if seq_idx % 2 == 0 else 0}) {{
                 document.querySelector('#maker-stash-shield-mount [data-vc-action="run-coupon-preview"]')?.click();
+              }} else {{
+                document.querySelector('#maker-stash-shield-mount .vc-coupon-preview-plate button')?.click();
+              }}
+              const tRows = document.querySelectorAll('#maker-tsuri-jig-mount .vc-tsuri-bar-row');
+              if (tRows.length && {1 if seq_idx % 5 == 0 else 0}) {{
+                tRows[{tsuri_row_idx} % tRows.length].click();
               }}
             }}
             const zEl = document.getElementById('theater-z-slider') || document.getElementById('draft-z-slider');
@@ -2487,9 +3663,16 @@ def _run_randomized_soak_sequences(
               document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', bubbles: true, cancelable: true }}));
             }} else if ({json.dumps(open_drawer)} === 'specs') {{
               document.getElementById('toggle-controls-btn').click();
+              if (document.getElementById('maker-heirloom-drawer-card').classList.contains('hidden')) {{
+                document.getElementById('toggle-show-all-controls-btn').click();
+              }}
+              document.querySelector(`#maker-ergonomics-drawer-mount [data-ergonomic-preset="${{ {json.dumps(ergo_p)} }}"]`)?.click();
+              if ({1 if seq_idx % 4 == 1 else 0}) document.getElementById('sidebar-reset-btn')?.click();
               document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', bubbles: true, cancelable: true }}));
             }} else if ({json.dumps(open_drawer)} === 'reticle' && {json.dumps(tab)} === '25d') {{
               document.getElementById('stage-annotate-toggle-btn')?.click();
+              document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', bubbles: true, cancelable: true }}));
+            }} else if ({json.dumps(open_drawer)} === 'escape_storm') {{
               document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', bubbles: true, cancelable: true }}));
             }}
             if ({1 if seq_idx % 6 == 0 else 0}) {{
@@ -2500,18 +3683,17 @@ def _run_randomized_soak_sequences(
             return true;
             """
         )
-        if seq_idx % 6 == 0:
+        if seq_idx % 6 == 0 or (tab == "bom" and click_swap):
             cdp.wait_for("document.getElementById('chat-tool-activity').classList.contains('hidden')")
         _assert_layout_and_swiss_invariants(cdp, f"Web Soak #{seq_idx + 1} ({vw}x{vh} {theme})")
         cdp.assert_clean_runtime(f"Web Soak #{seq_idx + 1}")
 
-    # Phase 2: Sandboxed MCP App `srcdoc` randomized postMessage + UI interaction sequences
+    # Phase 2: Sandboxed MCP App `srcdoc` randomized postMessage + Maker-Suite UI interaction sequences
     studio_html = get_studio_app_html()
-    proj_16_clean = {k: v for k, v in state_box["projects_db"]["proj_max16_contour"].items() if not k.startswith("_")}
-    proj_tall_clean = {k: v for k, v in state_box["projects_db"]["proj_tall_4x85"].items() if not k.startswith("_")}
-    proj_zero_clean = {k: v for k, v in state_box["projects_db"]["proj_draft_zero0"].items() if not k.startswith("_")}
-    proj_xss_clean = {k: v for k, v in state_box["projects_db"]["proj_xss_adversary"].items() if not k.startswith("_")}
-    mcp_bundles = [proj_16_clean, proj_tall_clean, proj_zero_clean, proj_xss_clean]
+    mcp_bundles = [
+        {k: v for k, v in state_box["projects_db"][p_key].items() if not k.startswith("_")}
+        for p_key in pids
+    ]
 
     cdp.set_viewport(1024, 768)
     cdp.call("Page.navigate", {"url": f"{base_url}mcp_host.html"})
@@ -2519,12 +3701,17 @@ def _run_randomized_soak_sequences(
     cdp.eval_js(
         f"""
         window.__hostState.projects = {json.dumps(mcp_bundles)};
-        window.__hostState.activeBundle = {json.dumps(proj_16_clean)};
+        window.__hostState.activeBundle = {json.dumps(mcp_bundles[0])};
         window.__hostState.pngDataUri = {json.dumps(state_box["png_data_uri"])};
         window.__hostState.svgText = {json.dumps(state_box["svg_16"])};
         window.__hostState.couponSvgText = {json.dumps(state_box["coupon_svg_16"])};
         window.__hostState.jigSvgText = {json.dumps(state_box["jig_svg_16"])};
         window.__hostState.defaultMakerSuite = {json.dumps(state_box["default_maker_suite_16"])};
+        window.__hostState.makerSuiteByPid = {{
+          proj_max16_contour: {json.dumps(state_box["default_maker_suite_16"])},
+          proj_single1_layer: {json.dumps(state_box["default_maker_suite_1"])},
+          proj_draft_zero0: {{}},
+        }};
         window.__hostState.explorerHtml = {json.dumps(state_box["xss_explorer_html"])};
         document.getElementById('mcp-app-frame').srcdoc = {json.dumps(studio_html)};
         return true;
@@ -2538,8 +3725,21 @@ def _run_randomized_soak_sequences(
         theme = rng.choice(["dark", "light"])
         bundle_choice = rng.choice(mcp_bundles)
         tab = rng.choice(tabs)
+        lens = rng.choice(lenses)
+        ergo_p = rng.choice(ergo_presets)
+        tcap = rng.choice(time_caps)
+        motif_idx = rng.randint(0, 5)
+        ded_txt = rng.choice(dedication_samples)
         xss_note = rng.choice(XSS_PAYLOADS)
-        fuzz_kind = rng.choice(["host_ctx", "tool_result", "malformed_storm", "queue_steer", "agent_msg", "sandbox_forms_and_controls"])
+        fuzz_kind = rng.choice([
+            "host_ctx",
+            "tool_result",
+            "malformed_storm",
+            "queue_steer",
+            "agent_msg",
+            "sandbox_forms_and_controls",
+            "maker_suite_chaos",
+        ])
 
         cdp.set_viewport(vw, vh)
         cdp.eval_js(
@@ -2561,7 +3761,8 @@ def _run_randomized_soak_sequences(
                   }},
                 }},
               }});
-            }} else if (kind === 'tool_result') {{
+            }} else if (kind === 'tool_result' || (kind === 'maker_suite_chaos' && {1 if seq_idx % 2 == 0 else 0})) {{
+              window.__hostState.activeBundle = {json.dumps(bundle_choice)};
               send({{
                 jsonrpc: '2.0',
                 method: 'ui/notifications/tool-result',
@@ -2584,6 +3785,7 @@ def _run_randomized_soak_sequences(
         cdp.eval_js(
             f"""
             document.querySelector(`[data-preview-tab="${{ {json.dumps(tab)} }}"]`)?.click();
+            document.querySelector(`[data-lt-lens="${{ {json.dumps(lens)} }}"]`)?.click();
             if ({json.dumps(fuzz_kind)} === 'queue_steer') {{
               const inp = document.getElementById('chat-input');
               inp.value = {json.dumps("MCP soak brief " + xss_note)};
@@ -2611,12 +3813,34 @@ def _run_randomized_soak_sequences(
               }}
               const hDedIn = document.querySelector('#maker-heirloom-drawer-mount input[type="text"]');
               if (hDedIn) {{
-                hDedIn.value = 'SOAK DEDICATION 2026';
+                hDedIn.value = {json.dumps(ded_txt)};
                 hDedIn.dispatchEvent(new Event('input', {{ bubbles: true }}));
                 hDedIn.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', bubbles: true, cancelable: true }}));
               }}
-              document.querySelector('#maker-ergonomics-drawer-mount [data-ergonomic-preset="gentle_hands"]')?.click();
+              document.querySelector(`#maker-ergonomics-drawer-mount [data-ergonomic-preset="${{ {json.dumps(ergo_p)} }}"]`)?.click();
+              document.querySelector(`#maker-ergonomics-drawer-mount [data-time-budget="${{ {json.dumps(tcap)} }}"]`)?.click();
               document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', bubbles: true, cancelable: true }}));
+            }} else if ({json.dumps(fuzz_kind)} === 'maker_suite_chaos') {{
+              document.querySelector('[data-preview-tab="bom"]')?.click();
+              document.querySelector(`#maker-ergonomics-bom-mount [data-ergonomic-preset="${{ {json.dumps(ergo_p)} }}"]`)?.click();
+              document.querySelector(`#maker-ergonomics-bom-mount [data-time-budget="${{ {json.dumps(tcap)} }}"]`)?.click();
+              if ({1 if seq_idx % 3 == 0 else 0}) {{
+                document.querySelector('#maker-ergonomics-bom-mount .vc-ergo-swap-btn')?.click();
+              }}
+              document.querySelector('[data-preview-tab="export"]')?.click();
+              document.querySelector('#maker-stash-shield-mount [data-vc-action="run-coupon-preview"]')?.click();
+              const tiles = document.querySelectorAll('#maker-heirloom-export-mount [role="radio"]');
+              if (tiles[{motif_idx}]) tiles[{motif_idx}].click();
+              const hIn = document.querySelector('#maker-heirloom-export-mount [data-role="dedication-input"]');
+              if (hIn) {{
+                hIn.value = {json.dumps(ded_txt)};
+                hIn.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                hIn.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', metaKey: true, bubbles: true, cancelable: true }}));
+              }}
+              document.querySelector('#maker-heirloom-export-mount [data-role="pocket-toggle"]')?.click();
+              if ({1 if seq_idx % 2 == 1 else 0}) {{
+                document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', bubbles: true, cancelable: true }}));
+              }}
             }}
             document.getElementById('lt-units-toggle-btn')?.click();
             if ({vw} === 768 && {1 if seq_idx % 3 == 0 else 0}) {{
@@ -2629,7 +3853,7 @@ def _run_randomized_soak_sequences(
         )
         if fuzz_kind == "host_ctx":
             cdp.wait_for(f"document.documentElement.dataset.theme === '{theme}'", session_id=mcp_ctx)
-        elif fuzz_kind in ("queue_steer", "sandbox_forms_and_controls"):
+        elif fuzz_kind in ("queue_steer", "sandbox_forms_and_controls", "maker_suite_chaos"):
             cdp.wait_for("document.getElementById('chat-tool-activity').classList.contains('hidden')", session_id=mcp_ctx)
 
         _assert_layout_and_swiss_invariants(cdp, f"MCP Soak #{seq_idx + 1} ({vw}x{vh} {theme})", session_id=mcp_ctx)
@@ -2691,6 +3915,7 @@ def run_fuzz_suite(*, soak: bool = False, iterations: Optional[int] = None, seed
             _run_target_2_dom_xss_fuzz(cdp, base_url, state_box)
             _run_target_3_strata_and_aspect_stress(cdp, base_url)
             _run_target_4_viewports_and_keyboard(cdp, base_url, state_box)
+            _run_target_5_maker_suite_and_sandbox_fuzz(cdp, base_url, state_box)
             _run_randomized_soak_sequences(cdp, base_url, state_box, iterations=seq_count, seed=seed)
         finally:
             cdp.close()
@@ -2705,7 +3930,7 @@ def run_fuzz_suite(*, soak: bool = False, iterations: Optional[int] = None, seed
     elapsed = time.perf_counter() - t0
     mode_lbl = f"SOAK ({seq_count} sequences)" if soak else f"QUICK ({seq_count} sequences)"
     if not soak:
-        assert elapsed < 30.0, f"--quick mode exceeded 30s budget: {elapsed:.2f}s"
+        assert elapsed < 25.0, f"--quick mode exceeded 25s budget: {elapsed:.2f}s"
     print(f"ADVERSARIAL UI & MCP APP FUZZ SUITE PASS [{mode_lbl}] in {elapsed:.2f}s.")
     return 0
 

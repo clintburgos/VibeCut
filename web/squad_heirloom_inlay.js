@@ -110,12 +110,15 @@
 
   function sanitizeDedication(raw) {
     if (raw == null || typeof raw === "object") return "";
-    return safeStr(raw, "")
+    var normalized = safeStr(raw, "")
       .replace(/[\u2018\u2019]/g, "'")
       .replace(/[\u201C\u201D]/g, '"')
       .replace(/[\u2013\u2014]/g, "-")
-      .replace(/[^\x20-\x7E]/g, "")
-      .slice(0, 48);
+      .replace(/[\t\r\n]+/g, " ");
+    if (typeof normalized.normalize === "function") {
+      normalized = normalized.normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+    }
+    return normalized.replace(/[^\x20-\x7E]/g, "").slice(0, 48);
   }
 
   function ensureStylesInjected() {
@@ -546,7 +549,18 @@
         syncView(false);
         emitChange({ personal_inlay_motif: state.personal_inlay_motif });
       }
-      if (focusBtn && tileButtons[wrapped] && typeof tileButtons[wrapped].btn.focus === "function") {
+      if (
+        focusBtn &&
+        tileButtons[wrapped] &&
+        typeof tileButtons[wrapped].btn.focus === "function" &&
+        !(
+          typeof window !== "undefined" &&
+          window.origin === "null" &&
+          typeof navigator !== "undefined" &&
+          navigator.userActivation &&
+          !navigator.userActivation.isActive
+        )
+      ) {
         tileButtons[wrapped].btn.focus();
       }
     }
@@ -621,7 +635,14 @@
       }
 
       if (syncInputValue && dedInputEl.value !== state.heirloom_dedication) {
-        dedInputEl.value = state.heirloom_dedication;
+        var activelyTypingSame =
+          typeof document !== "undefined" &&
+          document.activeElement === dedInputEl &&
+          sanitizeDedication(dedInputEl.value).trim().toUpperCase() ===
+            state.heirloom_dedication.trim().toUpperCase();
+        if (!activelyTypingSame) {
+          dedInputEl.value = state.heirloom_dedication;
+        }
       }
       var lenStr = String(state.heirloom_dedication.length);
       if (lenStr.length < 2) lenStr = "0" + lenStr;
@@ -647,14 +668,9 @@
           : "L00 · 1-PC CERT";
     }
 
-    dedInputEl.addEventListener("keydown", function (ev) {
-      if (ev && ev.key === "Enter") {
-        if (typeof ev.preventDefault === "function") ev.preventDefault();
-        if (typeof dedInputEl.blur === "function") dedInputEl.blur();
-      }
-    });
+    var isImeComposing = false;
 
-    dedInputEl.addEventListener("input", function () {
+    function commitDedicationInput() {
       var prevVal = String(dedInputEl.value || "");
       var selStart = typeof dedInputEl.selectionStart === "number" ? dedInputEl.selectionStart : null;
       var clean = sanitizeDedication(prevVal);
@@ -670,6 +686,32 @@
       syncView(false);
       var trimmed = clean.trim();
       emitChange({ heirloom_dedication: trimmed ? trimmed.toUpperCase() : null });
+    }
+
+    dedInputEl.addEventListener("compositionstart", function () {
+      isImeComposing = true;
+    });
+
+    dedInputEl.addEventListener("compositionend", function () {
+      isImeComposing = false;
+      commitDedicationInput();
+    });
+
+    dedInputEl.addEventListener("keydown", function (ev) {
+      if (ev && (ev.isComposing || ev.keyCode === 229 || isImeComposing)) {
+        return;
+      }
+      if (ev && ev.key === "Enter") {
+        if (typeof ev.preventDefault === "function") ev.preventDefault();
+        if (!ev.shiftKey && typeof dedInputEl.blur === "function") dedInputEl.blur();
+      }
+    });
+
+    dedInputEl.addEventListener("input", function (ev) {
+      if ((ev && ev.isComposing) || isImeComposing) {
+        return;
+      }
+      commitDedicationInput();
     });
 
     pocketToggleEl.addEventListener("change", function () {
