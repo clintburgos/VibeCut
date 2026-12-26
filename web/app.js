@@ -78,7 +78,6 @@
     chatScroll: $("chat-scroll"),
     chatWelcome: $("chat-welcome"),
     starterIdeaChips: $("starter-idea-chips"),
-    welcomeSamplesStrip: $("welcome-samples-strip"),
     chatMessages: $("chat-messages"),
     chatToolActivity: $("chat-tool-activity"),
     toolActivityLabel: $("tool-activity-label"),
@@ -105,13 +104,6 @@
     severeBlockerCount: $("severe-blocker-count"),
     severeBlockerList: $("severe-blocker-list"),
     btnAutofixSevere: $("btn-autofix-severe"),
-    lightTableDraft: $("light-table-draft"),
-    liveFrameSvgWrap: $("live-frame-svg-wrap"),
-    draftPromptPreview: $("draft-prompt-preview"),
-    draftSpecPills: $("draft-spec-pills"),
-    draftSwatchFan: $("draft-swatch-fan"),
-    draftSketchBtn: $("draft-sketch-btn"),
-    draftBuildBtn: $("draft-build-btn"),
     visualArtifactStage: $("visual-artifact-stage"),
     stageArtifactTitle: $("stage-artifact-title"),
     stageArtifactCaption: $("stage-artifact-caption"),
@@ -129,6 +121,8 @@
     artifactFlipStrip: $("artifact-flip-strip"),
 
     // 3D, BOM, Blueprint, Export panels
+    previewPanel3d: $("preview-panel-3d"),
+    previewLayersDisclosure: $("preview-layers-disclosure"),
     empty3dHint: $("empty-3d-hint"),
     iframe3dWrap: $("iframe-3d-wrap"),
     preview3dIframe: $("preview-3d-iframe"),
@@ -447,7 +441,7 @@
     vmChatBadgeEls: [],
     vmPreflightEls: null,
     themePref: "system",
-    lightTablePeekOpen: false,
+    loaded3dKey: "",
     toastTimer: null,
   };
 
@@ -539,7 +533,7 @@
   }
 
   function formatProjectTitle(proj, maxLen = 42) {
-    if (!proj || typeof proj !== "object") return "VIBECUT // 1:1 LIGHT TABLE";
+    if (!proj || typeof proj !== "object") return "Paper Craft Preview";
     const rawPrompt = String((proj.spec && proj.spec.prompt) || "").replace(/\s+/g, " ").trim();
     if (rawPrompt && rawPrompt.length >= 3) {
       const cleaned = rawPrompt
@@ -985,7 +979,14 @@
     if (clean === "/api/cricut/cut-state") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "cut_state" });
     if (clean === "/api/cricut/launch-bridge") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "launch_bridge", confirmed_by_user: true, ...bodyObj });
     if (clean === "/api/cricut/select-material") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "select_material", confirmed_by_user: true, ...bodyObj });
-    if (clean === "/api/cricut/mat-action") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "mat_action", confirmed_by_user: true, ...bodyObj });
+    if (clean === "/api/cricut/mat-action") {
+      return mcpCallServerTool("vibecut_export_or_send_cricut", {
+        action: "mat_action",
+        mat_action: bodyObj.action,
+        confirmed_by_user: true,
+        ...(bodyObj.port != null ? { port: bodyObj.port } : {}),
+      });
+    }
     if (clean === "/api/chat/upload" && opts && opts.body && typeof FormData !== "undefined" && opts.body instanceof FormData) {
       const f = opts.body.get("file");
       const b64 = f ? await readFileAsBase64(f) : "";
@@ -1348,27 +1349,43 @@
   }
 
   function syncWorkspaceLayout() {
+    const hasActiveProject = Boolean(state.currentProject);
     const isMinimal =
-      !IS_MCP_APP_HOST &&
-      !state.lightTablePeekOpen &&
+      !hasActiveProject &&
       state.chatHistory.length === 0 &&
-      !state.currentProject &&
       !state.showAllControls &&
       state.revealedControls.size === 0 &&
       !state.sidebarOpen;
     const sidebarVisible =
       !isMinimal && (state.showAllControls || state.sidebarOpen);
-    const stageVisible = true;
+    const stageVisible = hasActiveProject;
 
     if (els.atelierMain) {
       els.atelierMain.classList.toggle("atelier-main--minimal", isMinimal);
       els.atelierMain.classList.toggle("atelier-main--active", !isMinimal);
       els.atelierMain.classList.toggle("atelier-main--no-sidebar", !sidebarVisible);
       els.atelierMain.classList.toggle("atelier-main--no-stage", !stageVisible);
+      if (!stageVisible) {
+        els.atelierMain.classList.remove("mcp-chat-expanded");
+      }
     }
     if (els.stagePane) els.stagePane.classList.toggle("hidden", !stageVisible);
+    if (els.activeSessionPill) els.activeSessionPill.classList.toggle("hidden", !hasActiveProject);
+    if (els.newCraftBtn) els.newCraftBtn.classList.toggle("hidden", !hasActiveProject);
+    if (els.mcpToggleChatDeckBtn && !stageVisible) {
+      els.mcpToggleChatDeckBtn.setAttribute("aria-expanded", "false");
+      els.mcpToggleChatDeckBtn.textContent = "Chat";
+    }
     if (els.chatBriefStrip) els.chatBriefStrip.classList.toggle("hidden", isMinimal);
     if (els.starterInspirationRow) els.starterInspirationRow.classList.toggle("hidden", !isMinimal);
+    if (els.chatSendBtn) {
+      els.chatSendBtn.textContent = hasActiveProject ? "Send" : "Create";
+    }
+    if (els.chatInput) {
+      els.chatInput.placeholder = hasActiveProject
+        ? "Ask to refine layers, swap paper colors, or edit..."
+        : "Describe a shadow box, lit paper lantern, or cake topper...";
+    }
   }
 
   function syncEmergentSidebar() {
@@ -1387,14 +1404,14 @@
       els.sidebarAdvancedSection.classList.toggle("hidden", !state.showAllControls);
     }
     if (els.toggleShowAllControlsBtn) {
-      els.toggleShowAllControlsBtn.textContent = state.showAllControls ? "Show only active controls" : "Show all controls";
+      els.toggleShowAllControlsBtn.textContent = state.showAllControls ? "Show fewer options" : "Show all options";
     }
     if (els.sidebarControlsSubtitle) {
       els.sidebarControlsSubtitle.textContent = state.showAllControls
-        ? "All 15 VibeCut parameters unlocked."
+        ? "All craft options unlocked."
         : count > 0
-          ? `${count} active parameter${count === 1 ? "" : "s"} revealed.`
-          : "Emergent 1:1 die-cut tolerances.";
+          ? `${count} active option${count === 1 ? "" : "s"} shown.`
+          : "Tailored to your current paper craft.";
     }
     const shouldShowSidebar = state.showAllControls || state.sidebarOpen;
     if (els.controlsDrawer) {
@@ -1739,107 +1756,8 @@
     if (els.composerBriefSummary) {
       els.composerBriefSummary.textContent = formatBriefLine(state.draftSpec);
     }
-    if (!state.currentProject) {
-      renderLivePaperSpecPreview(state.draftSpec);
-    }
     if (instruments && typeof instruments.onDraftSpecUpdated === "function") {
       instruments.onDraftSpecUpdated(state.draftSpec);
-    }
-  }
-
-  function renderLivePaperSpecPreview(spec) {
-    if (!els.liveFrameSvgWrap) return;
-    const sp = spec || state.draftSpec;
-    const wMm = Number(sp.w_mm || 127.0);
-    const hMm = Number(sp.h_mm || 177.8);
-    const ratio = wMm / Math.max(hMm, 1);
-    const svgW = ratio >= 1 ? 200 : Math.round(220 * ratio);
-    const svgH = ratio >= 1 ? Math.round(200 / ratio) : 220;
-    const frame = sp.frame_shape || "none";
-    const swatches =
-      Array.isArray(sp.custom_palette) && sp.custom_palette.length >= 2
-        ? sp.custom_palette
-        : PACK_PREVIEW_SWATCHES[sp.pack_theme] || PACK_PREVIEW_SWATCHES.Custom_72_Swatch;
-    const bgHex = swatches[swatches.length - 1] || "#1B2A4A";
-    const midHex = swatches[0] || "#1B432C";
-    const accHex = swatches[1] || "#C8232C";
-    const frameHex = swatches[2] || "#F6F1E3";
-
-    let aperturePath = "";
-    const m = 18;
-    const iw = svgW - m * 2;
-    const ih = svgH - m * 2;
-    if (frame === "oval") {
-      aperturePath = `<ellipse cx="${svgW / 2}" cy="${svgH / 2}" rx="${iw * 0.45}" ry="${ih * 0.45}" fill="black" />`;
-    } else if (frame === "arch") {
-      const r = iw * 0.46;
-      const topY = m + r;
-      aperturePath = `<path d="M ${svgW / 2 - r} ${svgH - m} L ${svgW / 2 - r} ${topY} A ${r} ${r} 0 0 1 ${svgW / 2 + r} ${topY} L ${svgW / 2 + r} ${svgH - m} Z" fill="black" />`;
-    } else if (frame === "scalloped") {
-      aperturePath = `<rect x="${m + 4}" y="${m + 4}" width="${iw - 8}" height="${ih - 8}" rx="18" fill="black" />`;
-    }
-
-    const maskSvg =
-      frame !== "none"
-        ? `<defs><mask id="atelier-ap"><rect width="${svgW}" height="${svgH}" fill="white"/>${aperturePath}</mask></defs>`
-        : "";
-    const matLayer =
-      frame !== "none"
-        ? `<rect width="${svgW}" height="${svgH}" rx="7" fill="${frameHex}" mask="url(#atelier-ap)" stroke="var(--paper-border-strong)" stroke-width="1.2"/>`
-        : "";
-    const textBadge = sp.custom_text
-      ? `<g><rect x="${svgW * 0.14}" y="${svgH - 28}" width="${svgW * 0.72}" height="18" rx="4" fill="var(--paper-surface)" stroke="var(--paper-border-strong)"/><text x="${svgW / 2}" y="${svgH - 16}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--ink-primary)">${escapeHtml(sp.custom_text.slice(0, 22))}</text></g>`
-      : "";
-
-    els.liveFrameSvgWrap.innerHTML = `
-      <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="Paper craft aspect and frame preview" style="filter: drop-shadow(0 8px 18px var(--svg-shadow));">
-        ${maskSvg}
-        <rect width="${svgW}" height="${svgH}" rx="7" fill="${bgHex}" />
-        <circle cx="${svgW * 0.5}" cy="${svgH * 0.34}" r="${Math.min(svgW, svgH) * 0.2}" fill="${frameHex}" opacity="0.88" />
-        <path d="M 0 ${svgH * 0.68} Q ${svgW * 0.35} ${svgH * 0.52} ${svgW * 0.65} ${svgH * 0.62} T ${svgW} ${svgH * 0.58} L ${svgW} ${svgH} L 0 ${svgH} Z" fill="${midHex}" />
-        <path d="M ${svgW * 0.25} ${svgH * 0.85} L ${svgW * 0.5} ${svgH * 0.42} L ${svgW * 0.75} ${svgH * 0.85} Z" fill="${accHex}" opacity="0.92" />
-        ${matLayer}
-        ${textBadge}
-      </svg>
-    `;
-
-    if (els.draftPromptPreview) {
-      els.draftPromptPreview.textContent = sp.prompt && sp.prompt.trim()
-        ? `“${sp.prompt.trim().slice(0, 62)}${sp.prompt.trim().length > 62 ? "…" : ""}”`
-        : `${wMm.toFixed(1)} × ${hMm.toFixed(1)} MM · 216 GSM COLORPLAN · DRAG TO TILT`;
-    }
-
-    if (els.draftSpecPills) {
-      els.draftSpecPills.innerHTML = "";
-      const preset = sp.size_preset || sizePresetFromDims(wMm, hMm);
-      const chips = [
-        SIZE_PRESETS[preset] ? SIZE_PRESETS[preset].label : `${Math.round(wMm)}×${Math.round(hMm)} mm`,
-        frame !== "none" ? `${frame[0].toUpperCase()}${frame.slice(1)} Frame` : "Frameless",
-        `${sp.max_layers || 10} Layers`,
-        sp.enable_pen_accents ? "Joy Pen Accents" : "Cut-Only",
-      ];
-      if (sp.custom_text) chips.push(`Plaque: "${sp.custom_text}"`);
-      chips.forEach((c) => {
-        const span = document.createElement("span");
-        span.className = "spec-chip";
-        span.textContent = c;
-        els.draftSpecPills.appendChild(span);
-      });
-    }
-
-    if (els.draftSwatchFan) {
-      els.draftSwatchFan.innerHTML = "";
-      swatches.slice(0, 8).forEach((hx) => {
-        const chip = document.createElement("span");
-        chip.className = "fan-chip";
-        const dot = document.createElement("i");
-        if (dot.style) dot.style.background = hx;
-        const lbl = document.createElement("span");
-        lbl.textContent = swatchName(hx);
-        chip.appendChild(dot);
-        chip.appendChild(lbl);
-        els.draftSwatchFan.appendChild(chip);
-      });
     }
   }
 
@@ -2230,6 +2148,22 @@
 
   function ensureExportVmPreflightCard() {
     if (state.vmPreflightEls) return state.vmPreflightEls;
+    const existingCard = $("virtual-cricut-preflight-card");
+    const existingPill = $("export-vm-trust-pill");
+    const existingPillText = $("export-vm-trust-text");
+    const existingMetricsRow = $("export-vm-metrics-row");
+    const existingFindingsBox = $("export-vm-findings");
+    if (existingCard && existingPill && existingPillText && existingMetricsRow && existingFindingsBox) {
+      state.vmPreflightEls = {
+        card: existingCard,
+        pill: existingPill,
+        pillText: existingPillText,
+        metricsRow: existingMetricsRow,
+        findingsBox: existingFindingsBox,
+      };
+      return state.vmPreflightEls;
+    }
+
     const panel = els.previewPanelExport || $("preview-panel-export");
     const cricutCard = els.cricutExportCard || $("cricut-export-card");
     if (!panel && !cricutCard) return null;
@@ -2242,10 +2176,10 @@
     head.className = "workbench-card-header";
     const copy = document.createElement("div");
     const h3 = document.createElement("h3");
-    h3.textContent = "Virtual Cricut Joy Xtra Preflight";
+    h3.textContent = "Cut Simulation Check";
     const hint = document.createElement("p");
     hint.className = "field-hint";
-    hint.textContent = "Deterministic swivel-blade kinematics, cut order & sheet-physics simulation.";
+    hint.textContent = "Checks blade path order, cut budget, and sheet peel stability before cutting.";
     copy.appendChild(h3);
     copy.appendChild(hint);
 
@@ -2496,8 +2430,6 @@
   function setBusy(busy, label = "Working in studio…", detail = "") {
     state.busy = Boolean(busy);
     if (els.chatSendBtn) els.chatSendBtn.disabled = state.busy;
-    if (els.draftSketchBtn) els.draftSketchBtn.disabled = state.busy;
-    if (els.draftBuildBtn) els.draftBuildBtn.disabled = state.busy;
     if (els.generateBtn) els.generateBtn.disabled = state.busy;
     if (els.reconvertBtn) els.reconvertBtn.disabled = state.busy;
     if (els.applyEditBtn) els.applyEditBtn.disabled = state.busy;
@@ -3115,6 +3047,12 @@
         dl.className = builtSevereDefects.length > 0 ? "btn btn-secondary btn-xs" : "btn btn-primary btn-xs";
         dl.href = withDownloadParam(withCacheBust(files.bundle_zip, ver));
         dl.textContent = builtSevereDefects.length > 0 ? "Download ZIP (Inspection Only)" : "Download Bundle (ZIP)";
+        dl.addEventListener("click", (e) => {
+          if (IS_MCP_APP_HOST) {
+            e.preventDefault();
+            triggerMcpDownload(dl.href);
+          }
+        });
         actions.appendChild(dl);
       }
       const btn3d = document.createElement("button");
@@ -3181,8 +3119,8 @@
     appendUserMessage(effectiveMessage);
     setBusy(
       true,
-      activeRegions.length ? "VIBECUT // Applying Nano Banana spatial callouts…" : "VIBECUT // Analyzing relief brief…",
-      activeRegions.length ? `${activeRegions.length} spatial region callout(s) pinned` : "Consulting VibeCut 1:1 peel & Joy Xtra blade physics"
+      activeRegions.length ? "Applying highlighted region edits…" : "Reviewing your paper craft request…",
+      activeRegions.length ? `${activeRegions.length} pinned region edit(s)` : "Checking cardstock layout and cut tolerances"
     );
 
     const seq = ++state.requestSeq;
@@ -3231,7 +3169,7 @@
       const tc = resp.tool_call || { tool: "none", auto_run: false, args: {} };
       if (tc.auto_run && tc.tool && tc.tool !== "none" && tc.tool !== "inspect_cut_readiness") {
         appendAssistantMessage(resp.assistant_message, {
-          meta: resp.used_llm ? `VIBECUT DIRECTOR · ${resp.model_used}` : "VIBECUT // DIRECTOR",
+          meta: resp.used_llm ? `VibeCut Studio · ${resp.model_used}` : "VibeCut Studio",
         });
         const mergedToolArgs = { ...(tc.args || {}) };
         if (activeRegions.length && !mergedToolArgs.region_annotations) {
@@ -3267,7 +3205,7 @@
             ? resp.suggested_questions
             : resp.quick_replies;
         appendAssistantMessage(resp.assistant_message, {
-          meta: resp.used_llm ? `VIBECUT DIRECTOR · ${resp.model_used}` : "VIBECUT // DIRECTOR",
+          meta: resp.used_llm ? `VibeCut Studio · ${resp.model_used}` : "VibeCut Studio",
           briefSpec: null,
           suggestedAction: resp.suggested_action,
           quickReplies: chips,
@@ -3339,11 +3277,11 @@
     };
     const stage = args.stage || stageMap[toolName] || "source";
     const defaultLabels = {
-      source: "VIBECUT // Sketching concept mockup…",
-      adapted: "VIBECUT // Translating into flat cardstock strata…",
-      build: "VIBECUT // Compiling 1:1 cut paths & verifying Joy Xtra physics…",
+      source: "Sketching concept preview…",
+      adapted: "Arranging flat cardstock layers…",
+      build: "Building Cricut cut files & verifying peel safety…",
     };
-    setBusy(true, customLabel || defaultLabels[stage] || "VIBECUT // Compiling…", formatBriefLine(state.draftSpec));
+    setBusy(true, customLabel || defaultLabels[stage] || "Building paper craft…", formatBriefLine(state.draftSpec));
 
     const seq = ++state.requestSeq;
     const apiKey = (els.geminiKeyInput && els.geminiKeyInput.value.trim()) || null;
@@ -3468,11 +3406,11 @@
   function syncLightTableHeader(proj = state.currentProject) {
     if (!proj) {
       if (els.projectIdLabel) {
-        els.projectIdLabel.textContent = "01 // 1:1 CALIBRATED LIGHT TABLE";
+        els.projectIdLabel.textContent = "Paper Craft Preview";
         els.projectIdLabel.title = "";
       }
       if (els.stageSubtitle) {
-        els.stageSubtitle.textContent = "1:1 Joy Xtra optical mat · 6-strata 3D specimen · spatial Nano Banana reticle";
+        els.stageSubtitle.textContent = "Preview your layered paper depth, assemble foam spacers, and export cut files.";
       }
       return;
     }
@@ -3496,22 +3434,62 @@
     }
   }
 
+  function load3dExplorerIfNeeded(proj = state.currentProject) {
+    if (!proj || !els.preview3dIframe) return;
+    const files = proj.files || {};
+    if (!files.explorer_html) return;
+    const ver = proj.version || 1;
+    const key = `${proj.project_id || ""}:${ver}:${files.explorer_html}`;
+    if (state.loaded3dKey === key) return;
+    state.loaded3dKey = key;
+    load3dExplorerIntoIframe(els.preview3dIframe, withCacheBust(files.explorer_html, ver));
+  }
+
   function switchPreviewTab(tabId) {
-    state.activePreviewTab = tabId;
+    let targetTab = tabId;
+    let requestedViewMode = null;
+    let openLayersDrawer = false;
+    if (targetTab === "3d") {
+      targetTab = "25d";
+      requestedViewMode = "3d_orbit";
+    } else if (targetTab === "bom") {
+      targetTab = "25d";
+      openLayersDrawer = true;
+    }
+    if (!["25d", "blueprint", "export"].includes(targetTab)) {
+      targetTab = "25d";
+    }
+
+    state.activePreviewTab = targetTab;
     $$("[data-preview-tab]").forEach((btn) => {
-      const active = btn.dataset && btn.dataset.previewTab === tabId;
+      const active = btn.dataset && btn.dataset.previewTab === targetTab;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
     });
-    ["25d", "3d", "bom", "blueprint", "export"].forEach((id) => {
+    ["25d", "blueprint", "export"].forEach((id) => {
       const panel = $(`preview-panel-${id}`);
       if (panel) {
-        panel.classList.toggle("active", id === tabId);
-        panel.classList.toggle("hidden", id !== tabId);
+        panel.classList.toggle("active", id === targetTab);
+        panel.classList.toggle("hidden", id !== targetTab);
       }
     });
+    if (els.atelierMain) {
+      els.atelierMain.classList.remove("mcp-chat-expanded");
+    }
+    if (els.mcpToggleChatDeckBtn) {
+      els.mcpToggleChatDeckBtn.setAttribute("aria-expanded", "false");
+      els.mcpToggleChatDeckBtn.textContent = "Chat";
+    }
     syncLightTableHeader(state.currentProject);
-    if (tabId === "export") {
+    if (targetTab === "25d") {
+      if (requestedViewMode && instruments && typeof instruments.setStageViewMode === "function") {
+        instruments.setStageViewMode(requestedViewMode);
+      }
+      if (openLayersDrawer && els.previewLayersDisclosure) {
+        els.previewLayersDisclosure.open = true;
+      }
+    }
+    if (targetTab === "export") {
       refreshCricutStatus();
       if (state.currentProject && inferProjectStage(state.currentProject) === "built") {
         loadProjectReadiness(state.currentProject, state.renderNonce);
@@ -3520,7 +3498,7 @@
       }
     }
     if (instruments && typeof instruments.onTabSwitched === "function") {
-      instruments.onTabSwitched(tabId);
+      instruments.onTabSwitched(targetTab);
     }
   }
 
@@ -3656,6 +3634,7 @@
     const prevProjectId = state.currentProject ? state.currentProject.project_id : null;
     state.currentProject = bundle;
     state.renderNonce += 1;
+    state.loaded3dKey = "";
     state.pendingLayerSwaps = {};
     state.activeSwapLayerIdx = null;
 
@@ -3696,7 +3675,6 @@
 
     // Visual Stage visibility
     const hasVisual = Boolean(files.preview_25d || files.adapted_img || files.source_img);
-    if (els.lightTableDraft) els.lightTableDraft.classList.toggle("hidden", hasVisual);
     if (els.visualArtifactStage) els.visualArtifactStage.classList.toggle("hidden", !hasVisual);
     if (hasVisual) {
       const targetKey =
@@ -3712,12 +3690,12 @@
       focusStageArtifact(targetKey, targetKey === "adapted_img" && Boolean(files.source_img));
     }
 
-    // 3D Stack Explorer
+    // 3D Stack Explorer (loaded on demand when 3D view is active)
     const has3d = Boolean(files.explorer_html);
     if (els.empty3dHint) els.empty3dHint.classList.toggle("hidden", has3d);
     if (els.iframe3dWrap) els.iframe3dWrap.classList.toggle("hidden", !has3d);
-    if (els.preview3dIframe && has3d) {
-      load3dExplorerIntoIframe(els.preview3dIframe, withCacheBust(files.explorer_html, ver));
+    if (has3d && els.previewPanel3d && !els.previewPanel3d.classList.contains("hidden")) {
+      load3dExplorerIfNeeded(bundle);
     }
 
     // Foam Blueprint
@@ -4252,28 +4230,6 @@
         card.appendChild(t);
         card.addEventListener("click", () => selectSample(s));
         els.samplesGrid.appendChild(card);
-      });
-    }
-
-    if (els.welcomeSamplesStrip) {
-      els.welcomeSamplesStrip.innerHTML = "";
-      state.samples.forEach((s) => {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "welcome-sample-chip";
-        const img = document.createElement("img");
-        applyMediaUrl(img, s.thumb_url);
-        img.alt = s.title;
-        const lbl = document.createElement("span");
-        lbl.textContent = s.title;
-        chip.appendChild(img);
-        chip.appendChild(lbl);
-        chip.addEventListener("click", () => {
-          selectSample(s);
-          appendUserMessage(`Start from studio artwork: ${s.title}`);
-          executeAssistantTool("generate_concept_mockup", { stage: "source", sample_id: s.id }, s.prompt);
-        });
-        els.welcomeSamplesStrip.appendChild(chip);
       });
     }
   }
@@ -4951,7 +4907,7 @@
     state.heroObjects = [];
     state.showAllControls = false;
     state.sidebarOpen = false;
-    state.lightTablePeekOpen = false;
+    state.loaded3dKey = "";
     clearUploadedFile(false);
     clearOptimizedPrompt();
     syncControlsFromDraftSpec(state.draftSpec);
@@ -4961,7 +4917,7 @@
 
     if (els.chatMessages) els.chatMessages.innerHTML = "";
     if (els.chatWelcome) els.chatWelcome.classList.remove("hidden");
-    setSessionPill("JOB // VC-001 · SPECIMEN DESK", "VIBECUT // NEW SPECIMEN");
+    setSessionPill("Untitled Paper Craft", "Active paper craft");
     state.compareSplitMode = false;
     syncLightTableHeader(null);
     if (els.projectVersionBadge) els.projectVersionBadge.classList.add("hidden");
@@ -4977,8 +4933,11 @@
       els.cricutSendBtn.title = CRICUT_SEND_DEFAULT_TOOLTIP;
     }
     if (els.downloadZipBtn) els.downloadZipBtn.textContent = "Download Bundle (ZIP)";
-    if (els.lightTableDraft) els.lightTableDraft.classList.remove("hidden");
     if (els.visualArtifactStage) els.visualArtifactStage.classList.add("hidden");
+    if (els.preview3dIframe) {
+      els.preview3dIframe.removeAttribute("src");
+      if ("srcdoc" in els.preview3dIframe) els.preview3dIframe.srcdoc = "";
+    }
     if (els.empty3dHint) els.empty3dHint.classList.remove("hidden");
     if (els.iframe3dWrap) els.iframe3dWrap.classList.add("hidden");
     if (els.emptyBlueprintHint) els.emptyBlueprintHint.classList.remove("hidden");
@@ -4986,7 +4945,6 @@
     if (els.blueprintMediaWrap) els.blueprintMediaWrap.classList.add("hidden");
     if (els.openBlueprintFullLink) els.openBlueprintFullLink.classList.add("hidden");
     switchPreviewTab("25d");
-    renderLivePaperSpecPreview(state.draftSpec);
     if (instruments && typeof instruments.onProjectRendered === "function") {
       instruments.onProjectRendered(null);
     }
@@ -5011,6 +4969,14 @@
   function bindEvents() {
     // Topbar
     if (els.newCraftBtn) els.newCraftBtn.addEventListener("click", startNewCraftSession);
+    if (els.mcpToggleChatDeckBtn) {
+      els.mcpToggleChatDeckBtn.addEventListener("click", () => {
+        if (!els.atelierMain) return;
+        const expanded = els.atelierMain.classList.toggle("mcp-chat-expanded");
+        els.mcpToggleChatDeckBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+        els.mcpToggleChatDeckBtn.textContent = expanded ? "Stage" : "Chat";
+      });
+    }
     if (els.themeToggleBtn) {
       els.themeToggleBtn.addEventListener("click", () => {
         const nextIdx = (THEME_CYCLE.indexOf(state.themePref) + 1) % THEME_CYCLE.length;
@@ -5164,29 +5130,7 @@
       });
     }
 
-    // Light-table quick actions & Visual stage tabs
-    if (els.draftSketchBtn) {
-      els.draftSketchBtn.addEventListener("click", () => {
-        if (!state.draftSpec.prompt.trim()) {
-          showToast("Describe your idea in the chat first (or click a holiday starter).", "info");
-          if (els.chatInput) els.chatInput.focus();
-          return;
-        }
-        appendUserMessage("Sketch a concept mockup");
-        executeAssistantTool("generate_concept_mockup", { stage: "source" }, state.draftSpec.prompt);
-      });
-    }
-    if (els.draftBuildBtn) {
-      els.draftBuildBtn.addEventListener("click", () => {
-        if (!state.draftSpec.prompt.trim()) {
-          showToast("Describe your idea in the chat first (or click a holiday starter).", "info");
-          if (els.chatInput) els.chatInput.focus();
-          return;
-        }
-        appendUserMessage("Build full cut-ready shadow box");
-        executeAssistantTool("build_and_validate_shadowbox", { stage: "build" }, state.draftSpec.prompt);
-      });
-    }
+    // Visual stage tabs & compare split
     $$("[data-preview-tab]").forEach((btn) => {
       btn.addEventListener("click", () => switchPreviewTab(btn.dataset.previewTab));
     });
@@ -5477,15 +5421,11 @@
       },
       switchTab: (tabId) => switchPreviewTab(tabId),
       toast: (msg, kind) => showToast(msg, kind),
-      openLightTablePreview: () => {
-        state.lightTablePeekOpen = true;
-        renderLivePaperSpecPreview(state.draftSpec);
-        syncWorkspaceLayout();
-      },
-      toggleLightTablePeek: () => {
-        state.lightTablePeekOpen = !state.lightTablePeekOpen;
-        renderLivePaperSpecPreview(state.draftSpec);
-        syncWorkspaceLayout();
+      load3dExplorer: (proj) => load3dExplorerIfNeeded(proj || state.currentProject),
+      exitCompareSplit: () => {
+        if (state.compareSplitMode) {
+          focusStageArtifact(state.focusedArtifactKey, false);
+        }
       },
       patchDraftSpec: (patch, dirtyKey = null) => {
         const next = { ...state.draftSpec, ...(patch || {}) };
@@ -5561,7 +5501,6 @@
         document.documentElement.classList.add("is-mcp-host");
       }
       if (els.mcpToggleChatDeckBtn) els.mcpToggleChatDeckBtn.classList.remove("hidden");
-      state.lightTablePeekOpen = true;
       initMcpAppBridge().catch(() => {});
     }
     initThemeSync();
@@ -5571,6 +5510,7 @@
     bindEvents();
     syncControlsFromDraftSpec(state.draftSpec);
     syncEmergentSidebar();
+    syncWorkspaceLayout();
     loadHealth();
     loadSamples();
     loadProjects();

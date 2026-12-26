@@ -153,22 +153,21 @@
       "  display: inline-flex;",
       "  align-items: center;",
       "  gap: 6px;",
-      "  padding: 3px 8px;",
-      "  border-radius: 2px;",
+      "  padding: 3px 9px;",
+      "  border-radius: var(--radius-pill, 999px);",
       "  font-family: var(--font-mono);",
-      "  font-size: 10px;",
-      "  font-weight: 800;",
-      "  letter-spacing: 0.05em;",
-      "  text-transform: uppercase;",
+      "  font-size: 10.5px;",
+      "  font-weight: 700;",
+      "  letter-spacing: 0.03em;",
       "  white-space: nowrap;",
-      "  background: var(--pine-soft, #e3f2ec);",
-      "  color: var(--pine, #0d6e49);",
-      "  border: 1px solid var(--pine-border, rgba(13, 110, 73, 0.34));",
+      "  background: var(--pine-soft, #e4f2ec);",
+      "  color: var(--pine, #1f6e4e);",
+      "  border: 1px solid var(--pine-border, rgba(31, 110, 78, 0.32));",
       "}",
       ".vc-stash-bridge-pill--glitter {",
-      "  background: var(--brass-soft, #faf0d7);",
-      "  color: var(--brass-ink, #754e08);",
-      "  border-color: var(--brass-border, rgba(184, 125, 20, 0.38));",
+      "  background: var(--brass-soft, #faf0d8);",
+      "  color: var(--brass-ink, #6d4809);",
+      "  border-color: var(--brass-border, rgba(176, 118, 22, 0.34));",
       "}",
       ".vc-stash-grid {",
       "  display: grid;",
@@ -181,13 +180,13 @@
       "}",
       ".vc-stash-diagram-plate {",
       "  background: var(--paper-card, #ffffff);",
-      "  border: 1px solid var(--paper-border-strong, #9c917b);",
-      "  border-radius: 2px;",
+      "  border: 1px solid var(--paper-border, #ddd6c7);",
+      "  border-radius: var(--radius-sm, 6px);",
       "  padding: 8px;",
       "  display: flex;",
       "  align-items: center;",
       "  justify-content: center;",
-      "  box-shadow: var(--shadow-paper, 2px 2px 0 rgba(18,18,16,0.12));",
+      "  box-shadow: var(--shadow-paper, 0 2px 8px rgba(29, 27, 24, 0.06));",
       "}",
       ".vc-stash-diagram-plate svg {",
       "  width: 100%;",
@@ -198,45 +197,43 @@
       ".vc-stash-specs {",
       "  display: flex;",
       "  flex-direction: column;",
-      "  gap: 7px;",
+      "  gap: 8px;",
       "  justify-content: space-between;",
       "}",
       ".vc-stash-spec-row {",
       "  background: var(--paper-card, #ffffff);",
-      "  border: 1px solid var(--paper-border, #d4cab6);",
-      "  border-left: 3px solid var(--paper-border-strong, #9c917b);",
-      "  border-radius: 2px;",
-      "  padding: 6px 9px;",
+      "  border: 1px solid var(--paper-border, #ddd6c7);",
+      "  border-left: 3px solid var(--paper-border-strong, #b8af9e);",
+      "  border-radius: var(--radius-sm, 6px);",
+      "  padding: 8px 10px;",
       "}",
       ".vc-stash-spec-row--signal {",
-      "  border-left-color: var(--vc-signal, #e03400);",
+      "  border-left-color: var(--vc-signal, #c7492e);",
       "}",
       ".vc-stash-spec-row--pine {",
-      "  border-left-color: var(--pine, #0d6e49);",
+      "  border-left-color: var(--pine, #1f6e4e);",
       "}",
       ".vc-stash-spec-row--brass {",
-      "  border-left-color: var(--brass, #b87d14);",
+      "  border-left-color: var(--brass, #b07616);",
       "}",
       ".vc-stash-kicker {",
-      "  font-family: var(--font-mono);",
-      "  font-size: 9.5px;",
-      "  font-weight: 800;",
-      "  letter-spacing: 0.06em;",
-      "  text-transform: uppercase;",
-      "  color: var(--ink-muted, #6f685d);",
+      "  font-family: var(--font-sans);",
+      "  font-size: 11px;",
+      "  font-weight: 700;",
+      "  color: var(--ink-muted, #847c70);",
       "  margin-bottom: 2px;",
       "}",
       ".vc-stash-val {",
-      "  font-family: var(--font-mono);",
-      "  font-size: 11px;",
+      "  font-family: var(--font-sans);",
+      "  font-size: 12px;",
       "  font-weight: 700;",
-      "  color: var(--ink-primary, #121210);",
+      "  color: var(--ink-primary, #1d1b18);",
       "  line-height: 1.35;",
       "}",
       ".vc-stash-sub {",
-      "  font-family: var(--font-mono);",
-      "  font-size: 9.8px;",
-      "  color: var(--ink-secondary, #433f39);",
+      "  font-family: var(--font-sans);",
+      "  font-size: 11px;",
+      "  color: var(--ink-secondary, #585248);",
       "  margin-top: 2px;",
       "  line-height: 1.35;",
       "}",
@@ -244,39 +241,43 @@
       "  display: inline-block;",
       "  width: 10px;",
       "  height: 10px;",
-      "  border-radius: 2px;",
-      "  border: 1px solid var(--paper-border-strong, #9c917b);",
+      "  border-radius: 50%;",
+      "  border: 1px solid var(--hairline-ink, rgba(29, 27, 24, 0.16));",
       "  vertical-align: -1px;",
-      "  margin-right: 5px;",
+      "  margin-right: 6px;",
       "}",
       ".vc-stash-actions {",
       "  display: flex;",
       "  flex-wrap: wrap;",
       "  gap: 8px;",
-      "  margin-top: 11px;",
+      "  margin-top: 12px;",
       "}",
       ".vc-stash-btn {",
       "  flex: 1 1 160px;",
-      "  padding: 8px 11px;",
-      "  border-radius: 2px;",
-      "  font-family: var(--font-mono);",
-      "  font-size: 10.5px;",
-      "  font-weight: 800;",
-      "  letter-spacing: 0.05em;",
-      "  text-transform: uppercase;",
+      "  height: 32px;",
+      "  padding: 0 12px;",
+      "  border-radius: var(--radius-sm, 6px);",
+      "  font-family: var(--font-sans);",
+      "  font-size: 12px;",
+      "  font-weight: 600;",
       "  cursor: pointer;",
-      "  border: 1px solid var(--paper-border-strong, #9c917b);",
+      "  border: 1px solid var(--paper-border-strong, #b8af9e);",
       "  background: var(--paper-card, #ffffff);",
-      "  color: var(--ink-primary, #121210);",
-      "  box-shadow: var(--shadow-paper, 2px 2px 0 rgba(18,18,16,0.12));",
-      "}",
-      ".vc-stash-btn--signal {",
-      "  background: var(--vc-signal, #e03400);",
-      "  border-color: var(--vc-signal, #e03400);",
-      "  color: var(--vc-on-signal, #ffffff);",
+      "  color: var(--ink-primary, #1d1b18);",
+      "  transition: background 0.14s ease, border-color 0.14s ease;",
       "}",
       ".vc-stash-btn:hover {",
-      "  filter: brightness(0.97);",
+      "  background: var(--paper-elevated, #efeae0);",
+      "}",
+      ".vc-stash-btn--signal {",
+      "  background: var(--vc-signal, #c7492e);",
+      "  border-color: var(--vc-signal, #c7492e);",
+      "  color: var(--vc-on-signal, #ffffff);",
+      "  box-shadow: var(--shadow-paper, 0 2px 8px rgba(29, 27, 24, 0.06));",
+      "}",
+      ".vc-stash-btn--signal:hover {",
+      "  background: var(--vc-signal-hover, #af3b22);",
+      "  border-color: var(--vc-signal-hover, #af3b22);",
       "}"
     ].join("\n");
     document.head.appendChild(styleEl);
@@ -441,23 +442,23 @@
       lastDiagramSvg = buildTrimDiagramSvg(g);
 
       var trimHeadline = g.requires_guillotine_trim
-        ? 'TRIM 0.25" (6.35 MM) OFF RIGHT 11" EDGE -> 8.25 x 11.00"'
-        : 'FEED UNTRIMMED 8.50 x 11.00" US LETTER FLUSH LEFT';
+        ? 'Trim 0.25" (6.35 mm) off right 11" edge \u2192 8.25 \u00d7 11.00"'
+        : 'Feed untrimmed 8.50 \u00d7 11.00" US Letter flush left';
       var trimSub = g.requires_guillotine_trim
-        ? "215.90 -> 209.55 mm anti-buckle clearance past Joy Xtra star-wheel rail"
-        : "Wide cut uses full 215.90 mm sheet width; align crisp to left mat guide";
+        ? "215.90 \u2192 209.55 mm clearance past Joy Xtra star-wheel rail"
+        : "Wide cut uses full 215.90 mm sheet width; align flush to left mat guide";
 
       var scrapHeadline = g.coupon_fits_in_scrap
-        ? "20x20 MM COUPON IN FREE SCRAP // ZERO EXTRA SHEETS"
-        : "MAIN CARD FILLS SHEET // CUT 20x20 MM ON BIN SCRAP";
+        ? "20\u00d720 mm Test Swatch Fits in Scrap (0 Extra Sheets)"
+        : "Main Sheet Fills Page \u2014 Cut 20\u00d720 mm Swatch on Bin Scrap";
       var scrapSub =
         "Offcut margin: " +
         g.right_scrap_mm.toFixed(1) + ' mm (' + g.right_scrap_in.toFixed(2) + '") R / ' +
         g.bottom_scrap_mm.toFixed(1) + ' mm (' + g.bottom_scrap_in.toFixed(2) + '") B';
 
       var nestHeadline = g.can_nest_2up
-        ? '2-UP SHARED-COLOR NESTING READY (8.25 x 11.00")'
-        : "1-UP GRAIN-ALIGNED SHEET PER LAYER";
+        ? '2-Up Shared-Color Nesting Ready (8.25 \u00d7 11.00")'
+        : "1-Up Grain-Aligned Sheet per Layer";
       var nestSub = g.can_nest_2up
         ? g.sheets_saved_by_2up > 0
           ? "Saves " + g.sheets_saved_by_2up + " sheet(s): " + g.sheets_required_nested + " vs " + g.sheets_required_1up + " US Letter sheets"
@@ -468,8 +469,8 @@
       var innerMarkup =
         '<div class="workbench-card-header">' +
         "<div>" +
-        "<h3>STASH SHIELD // US LETTER TRIM &amp; 20x20 MM COUPON</h3>" +
-        '<p class="field-hint">Guillotine rail-clearance guide + sacrificial corner drag-blade gauge</p>' +
+        "<h3>US Letter Trim &amp; Test-Cut Swatch</h3>" +
+        '<p class="field-hint">Paper trim guide and 20&times;20 mm corner test cut before committing full sheets</p>' +
         "</div>" +
         '<span class="' + pillClass + '" data-testid="stash-bridge-readout">' + escapeHtml(bridgeLabel) + "</span>" +
         "</div>" +
@@ -477,30 +478,30 @@
         '<div class="vc-stash-diagram-plate" data-testid="stash-trim-diagram">' + lastDiagramSvg + "</div>" +
         '<div class="vc-stash-specs">' +
         '<div class="vc-stash-spec-row vc-stash-spec-row--signal">' +
-        '<div class="vc-stash-kicker">01 // GUILLOTINE RAIL GUIDE</div>' +
+        '<div class="vc-stash-kicker">1. Sheet Trim Guide</div>' +
         '<div class="vc-stash-val">' + escapeHtml(trimHeadline) + "</div>" +
         '<div class="vc-stash-sub">' + escapeHtml(trimSub) + "</div>" +
         "</div>" +
         '<div class="vc-stash-spec-row vc-stash-spec-row--pine">' +
-        '<div class="vc-stash-kicker">02 // OFFCUT SCRAP &amp; NESTING</div>' +
+        '<div class="vc-stash-kicker">2. Offcut Scrap &amp; Nesting</div>' +
         '<div class="vc-stash-val">' + escapeHtml(scrapHeadline) + "</div>" +
         '<div class="vc-stash-sub">' + escapeHtml(scrapSub) + " &bull; " + escapeHtml(nestHeadline) + " (" + escapeHtml(nestSub) + ")</div>" +
         "</div>" +
         '<div class="vc-stash-spec-row vc-stash-spec-row--brass">' +
-        '<div class="vc-stash-kicker">03 // SACRIFICIAL COUPON CALIBRATION</div>' +
+        '<div class="vc-stash-kicker">3. Test-Cut Swatch Calibration</div>' +
         '<div class="vc-stash-val"><span class="vc-stash-swatch-dot" style="background:' + escapeHtml(swatchHex) + ';"></span>' +
         escapeHtml(materialSetting) + "</div>" +
-        '<div class="vc-stash-sub">Tsuri bridge ' + escapeHtml(effNeck.toFixed(2)) +
-        " mm &bull; 4x 90&deg; swivel corners &bull; 2x C1 B&eacute;zier arches</div>" +
+        '<div class="vc-stash-sub">Bridge width ' + escapeHtml(effNeck.toFixed(2)) +
+        " mm &bull; 4&times; 90&deg; corners &bull; 2&times; smooth arches</div>" +
         "</div>" +
         "</div>" +
         "</div>" +
         '<div class="vc-stash-actions">' +
         '<button type="button" class="vc-stash-btn vc-stash-btn--signal" data-vc-action="download-coupon-svg">' +
-        "DOWNLOAD 20x20 MM COUPON SVG" +
+        "Download 20&times;20 mm Test Swatch (SVG)" +
         "</button>" +
         '<button type="button" class="vc-stash-btn" data-vc-action="run-coupon-preview">' +
-        "PREVIEW TEST-CUT COUPON" +
+        "Preview Test-Cut Swatch" +
         "</button>" +
         "</div>";
 

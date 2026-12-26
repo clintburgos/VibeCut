@@ -28,28 +28,26 @@
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 3px 8px;
-        border-radius: 2px;
-        background: var(--paper-card, #faf6ee);
-        border: 1px solid var(--paper-border-strong, #9c917b);
-        box-shadow: 2px 2px 0 var(--vc-caliper-shadow, rgba(20, 19, 17, 0.25));
-        font-size: 10px;
+        padding: 3px 9px;
+        border-radius: var(--radius-pill, 999px);
+        background: var(--paper-card, #ffffff);
+        border: 1px solid var(--paper-border-strong, #b8af9e);
+        box-shadow: var(--shadow-paper, 0 2px 8px rgba(29, 27, 24, 0.06));
+        font-size: 10.5px;
         font-weight: 700;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        color: var(--ink-primary, #181715);
+        color: var(--ink-primary, #1d1b18);
       }
       .vc-tsuri-hud-pill[data-tone="emerald"] {
-        border-color: var(--pine, #0d6e49);
-        color: var(--pine, #0d6e49);
+        border-color: var(--pine-border, rgba(31, 110, 78, 0.32));
+        color: var(--pine, #1f6e4e);
       }
       .vc-tsuri-hud-pill[data-tone="amber"] {
-        border-color: var(--brass, #b87d14);
-        color: var(--brass, #b87d14);
+        border-color: var(--brass-border, rgba(176, 118, 22, 0.34));
+        color: var(--brass-ink, #6d4809);
       }
       .vc-tsuri-hud-pill[data-tone="vermilion"] {
-        border-color: var(--vc-signal, #e03400);
-        color: var(--vc-signal, #e03400);
+        border-color: var(--vc-signal-border, rgba(199, 73, 46, 0.34));
+        color: var(--vc-signal, #c7492e);
       }
       .vc-tsuri-pin {
         position: absolute;
@@ -59,10 +57,10 @@
       .vc-tsuri-reticle {
         width: 16px;
         height: 16px;
-        border-radius: 2px;
+        border-radius: 50%;
         border: 1.5px solid currentColor;
-        background: rgba(20, 19, 17, 0.14);
-        box-shadow: 0 0 0 1px var(--paper-card, #faf6ee);
+        background: var(--callout-fill, rgba(199, 73, 46, 0.11));
+        box-shadow: 0 0 0 1px var(--paper-card, #ffffff);
         position: relative;
       }
       .vc-tsuri-reticle::before,
@@ -90,16 +88,13 @@
         left: 13px;
         bottom: 13px;
         white-space: nowrap;
-        padding: 2px 6px;
-        border-radius: 2px;
+        padding: 2px 7px;
+        border-radius: var(--radius-pill, 999px);
         font-size: 10px;
         font-weight: 700;
-        letter-spacing: 0.05em;
-        text-transform: uppercase;
-        background: var(--paper-card, #faf6ee);
+        background: var(--paper-card, #ffffff);
         border: 1px solid currentColor;
-        box-shadow: 2px 2px 0 var(--vc-caliper-shadow, rgba(20, 19, 17, 0.35));
-        clip-path: polygon(0 0, calc(100% - 4px) 0, 100% 4px, 100% 100%, 0 100%);
+        box-shadow: var(--shadow-paper, 0 2px 8px rgba(29, 27, 24, 0.08));
       }
       .vc-tsuri-pin.is-flip-left .vc-tsuri-pin-tag {
         left: auto;
@@ -110,24 +105,25 @@
         top: 13px;
       }
       .vc-tsuri-pin[data-tone="emerald"] {
-        color: var(--pine, #0d6e49);
+        color: var(--pine, #1f6e4e);
       }
       .vc-tsuri-pin[data-tone="amber"] {
-        color: var(--brass, #b87d14);
+        color: var(--brass, #b07616);
       }
       .vc-tsuri-pin[data-tone="vermilion"] {
-        color: var(--vc-signal, #e03400);
+        color: var(--vc-signal, #c7492e);
       }
 
       .vc-tsuri-card {
-        background: var(--paper-card, #faf6ee);
-        border: 1px solid var(--paper-border-strong, #9c917b);
-        border-radius: 2px;
-        padding: 12px;
+        background: var(--paper-surface, #fcfbf8);
+        border: 1px solid var(--paper-border, #ddd6c7);
+        border-radius: var(--radius-md, 10px);
+        padding: 14px 16px;
+        box-shadow: var(--shadow-paper, 0 2px 8px rgba(29, 27, 24, 0.06));
         display: flex;
         flex-direction: column;
-        gap: 10px;
-        color: var(--ink-primary, #181715);
+        gap: 11px;
+        color: var(--ink-primary, #1d1b18);
       }
       .vc-tsuri-card-hdr {
         display: flex;
@@ -136,85 +132,81 @@
         justify-content: space-between;
         gap: 8px;
         padding-bottom: 8px;
-        border-bottom: 1px solid var(--paper-border, #d4cab6);
+        border-bottom: 1px solid var(--paper-border, #ddd6c7);
       }
       .vc-tsuri-kicker {
-        font-family: var(--font-mono, ui-monospace, monospace);
-        font-size: 9.5px;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: var(--ink-muted, #6f685b);
+        font-family: var(--font-sans, system-ui, sans-serif);
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--ink-muted, #847c70);
       }
       .vc-tsuri-title {
         margin: 2px 0 0;
-        font-family: var(--font-sans, system-ui, sans-serif);
-        font-size: 13px;
+        font-family: var(--font-serif, Georgia, serif);
+        font-size: 15.5px;
         font-weight: 700;
         line-height: 1.25;
-        color: var(--ink-primary, #181715);
+        color: var(--ink-primary, #1d1b18);
       }
       .vc-tsuri-seal {
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        padding: 3px 8px;
-        border-radius: 2px;
+        padding: 3px 9px;
+        border-radius: var(--radius-pill, 999px);
         font-family: var(--font-mono, ui-monospace, monospace);
         font-variant-numeric: tabular-nums;
         font-size: 10px;
         font-weight: 700;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        border: 1px solid var(--pine, #0d6e49);
-        background: var(--pine-soft, rgba(13, 110, 73, 0.1));
-        color: var(--pine, #0d6e49);
-        clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 0 100%);
+        border: 1px solid var(--pine-border, rgba(31, 110, 78, 0.32));
+        background: var(--pine-soft, #e4f2ec);
+        color: var(--pine, #1f6e4e);
       }
       .vc-tsuri-seal[data-tone="amber"] {
-        border-color: var(--brass, #b87d14);
-        background: var(--brass-soft, rgba(184, 125, 20, 0.12));
-        color: var(--brass, #b87d14);
+        border-color: var(--brass-border, rgba(176, 118, 22, 0.34));
+        background: var(--brass-soft, #faf0d8);
+        color: var(--brass-ink, #6d4809);
       }
       .vc-tsuri-seal[data-tone="vermilion"] {
-        border-color: var(--vc-signal, #e03400);
-        background: var(--vc-signal-soft, rgba(224, 52, 0, 0.1));
-        color: var(--vc-signal, #e03400);
+        border-color: var(--vc-signal-border, rgba(199, 73, 46, 0.34));
+        background: var(--vc-signal-soft, rgba(199, 73, 46, 0.10));
+        color: var(--vc-signal, #c7492e);
       }
       .vc-tsuri-kpis {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 6px;
+        gap: 8px;
       }
       .vc-tsuri-kpi {
-        padding: 6px 8px;
-        border-radius: 2px;
-        border: 1px solid var(--paper-border, #d4cab6);
-        background: var(--paper-surface, #f3ede0);
-        font-family: var(--font-mono, ui-monospace, monospace);
+        padding: 8px 10px;
+        border-radius: var(--radius-sm, 6px);
+        border: 1px solid var(--paper-border, #ddd6c7);
+        background: var(--paper-card, #ffffff);
         font-variant-numeric: tabular-nums;
       }
       .vc-tsuri-kpi-lbl {
-        font-size: 9px;
-        letter-spacing: 0.07em;
-        text-transform: uppercase;
-        color: var(--ink-muted, #6f685b);
+        font-family: var(--font-sans, system-ui, sans-serif);
+        font-size: 10.5px;
+        font-weight: 600;
+        color: var(--ink-muted, #847c70);
       }
       .vc-tsuri-kpi-val {
         margin-top: 2px;
-        font-size: 12px;
+        font-family: var(--font-mono, ui-monospace, monospace);
+        font-size: 13px;
         font-weight: 700;
-        color: var(--ink-primary, #181715);
+        color: var(--ink-primary, #1d1b18);
       }
       .vc-tsuri-kpi-sub {
         margin-top: 1px;
-        font-size: 9px;
-        color: var(--ink-secondary, #474239);
+        font-family: var(--font-mono, ui-monospace, monospace);
+        font-size: 9.5px;
+        color: var(--ink-secondary, #585248);
       }
       .vc-tsuri-bars {
         display: flex;
         flex-direction: column;
-        gap: 4px;
+        gap: 5px;
         max-height: 176px;
         overflow-y: auto;
         padding-right: 2px;
@@ -224,58 +216,59 @@
         grid-template-columns: 12px 58px 1fr 56px 54px;
         align-items: center;
         gap: 6px;
-        padding: 3px 6px;
-        border-radius: 2px;
+        padding: 4px 8px;
+        border-radius: var(--radius-sm, 6px);
         border: 1px solid transparent;
-        background: var(--paper-surface, #f3ede0);
+        background: var(--paper-elevated, #efeae0);
         font-family: var(--font-mono, ui-monospace, monospace);
         font-variant-numeric: tabular-nums;
-        font-size: 10px;
+        font-size: 10.5px;
         cursor: pointer;
       }
       .vc-tsuri-bar-row:hover,
       .vc-tsuri-bar-row.is-active {
-        border-color: var(--paper-border-strong, #9c917b);
+        border-color: var(--paper-border-strong, #b8af9e);
+        background: var(--paper-card, #ffffff);
       }
       .vc-tsuri-swatch {
         width: 10px;
         height: 10px;
-        border-radius: 2px;
-        border: 1px solid var(--paper-border-strong, #9c917b);
+        border-radius: 50%;
+        border: 1px solid var(--hairline-ink, rgba(29, 27, 24, 0.16));
       }
       .vc-tsuri-layer-code {
         font-weight: 700;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        color: var(--ink-primary, #181715);
+        color: var(--ink-primary, #1d1b18);
       }
       .vc-tsuri-track {
         position: relative;
         height: 7px;
-        border-radius: 2px;
-        background: var(--paper-bg-deep, #e6decb);
-        border: 1px solid var(--paper-border, #d4cab6);
+        border-radius: var(--radius-pill, 999px);
+        background: var(--paper-bg-deep, #eae4d7);
+        border: 1px solid var(--paper-border, #ddd6c7);
         overflow: hidden;
       }
       .vc-tsuri-fill {
         height: 100%;
-        border-radius: 1px;
-        background: var(--pine, #0d6e49);
+        border-radius: var(--radius-pill, 999px);
+        background: var(--pine, #1f6e4e);
       }
       .vc-tsuri-fill[data-tone="amber"] {
-        background: var(--brass, #b87d14);
+        background: var(--brass, #b07616);
       }
       .vc-tsuri-fill[data-tone="vermilion"] {
-        background: var(--vc-signal, #e03400);
+        background: var(--vc-signal, #c7492e);
       }
       .vc-tsuri-floor-tick {
         position: absolute;
         top: 0;
         bottom: 0;
         width: 1px;
-        background: var(--ink-primary, #181715);
-        opacity: 0.65;
+        background: var(--ink-primary, #1d1b18);
+        opacity: 0.55;
       }
       .vc-tsuri-val {
         text-align: right;
@@ -284,26 +277,26 @@
       .vc-tsuri-pc {
         text-align: right;
         font-size: 9.5px;
-        color: var(--pine, #0d6e49);
+        color: var(--pine, #1f6e4e);
       }
       .vc-tsuri-pc[data-alert="true"] {
-        color: var(--vc-signal, #e03400);
+        color: var(--vc-signal, #c7492e);
         font-weight: 700;
       }
       .vc-jig-panel {
         display: grid;
         grid-template-columns: 126px minmax(0, 1fr);
-        gap: 10px;
+        gap: 12px;
         align-items: center;
-        padding: 8px;
-        border-radius: 2px;
-        border: 1px solid var(--paper-border-strong, #9c917b);
-        background: var(--paper-surface, #f3ede0);
+        padding: 10px;
+        border-radius: var(--radius-sm, 6px);
+        border: 1px solid var(--paper-border, #ddd6c7);
+        background: var(--paper-elevated, #efeae0);
       }
       .vc-jig-schematic-wrap {
-        border-radius: 2px;
-        border: 1px solid var(--paper-border-strong, #9c917b);
-        background: var(--mat-surface, #123528);
+        border-radius: var(--radius-sm, 6px);
+        border: 1px solid var(--paper-border-strong, #b8af9e);
+        background: #181c20;
         padding: 4px;
       }
       .vc-jig-schematic-svg {
@@ -315,18 +308,16 @@
         display: flex;
         flex-direction: column;
         gap: 4px;
-        font-family: var(--font-mono, ui-monospace, monospace);
+        font-family: var(--font-sans, system-ui, sans-serif);
         font-variant-numeric: tabular-nums;
-        font-size: 10px;
+        font-size: 11px;
       }
       .vc-jig-spec-title {
         font-weight: 700;
-        letter-spacing: 0.05em;
-        text-transform: uppercase;
-        color: var(--ink-primary, #181715);
+        color: var(--ink-primary, #1d1b18);
       }
       .vc-jig-spec-line {
-        color: var(--ink-secondary, #474239);
+        color: var(--ink-secondary, #585248);
         line-height: 1.35;
       }
       .vc-jig-download-btn {
@@ -335,23 +326,22 @@
         align-items: center;
         justify-content: center;
         gap: 6px;
-        padding: 8px 12px;
-        border: none;
-        border-radius: 2px;
+        height: 34px;
+        padding: 0 14px;
+        border: 1px solid var(--vc-signal, #c7492e);
+        border-radius: var(--radius-sm, 6px);
         cursor: pointer;
-        font-family: var(--font-mono, ui-monospace, monospace);
+        font-family: var(--font-sans, system-ui, sans-serif);
         font-variant-numeric: tabular-nums;
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        background: var(--vc-signal, #e03400);
+        font-size: 12.5px;
+        font-weight: 600;
+        background: var(--vc-signal, #c7492e);
         color: var(--vc-on-signal, #ffffff);
-        clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
-        filter: drop-shadow(2px 2px 0 var(--vc-caliper-shadow, #141311));
+        box-shadow: var(--shadow-paper, 0 2px 8px rgba(29, 27, 24, 0.06));
       }
       .vc-jig-download-btn:hover {
-        background: var(--vc-signal-hover, #c92e00);
+        background: var(--vc-signal-hover, #af3b22);
+        border-color: var(--vc-signal-hover, #af3b22);
       }
     `;
     document.head.appendChild(styleEl);
@@ -460,7 +450,7 @@
       const singlePiece = Boolean(heatmap.single_piece_verified);
       hudTone = classifyNeckTone(overallNeck, targetMm, !zeroConfetti || !singlePiece);
       const mark = hudTone === "vermilion" ? "!" : "✓";
-      hudText = `TSURI MIN ${overallNeck.toFixed(2)} MM ${mark} · ${zeroConfetti ? "0 CONFETTI" : "CONFETTI !"}`;
+      hudText = `Bridge min ${overallNeck.toFixed(2)} mm ${mark} · ${zeroConfetti ? "0 Confetti" : "Confetti !"}`;
       const allPins = [];
       layers.forEach((layer, idx) => {
         extractLayerPins(layer, idx, targetMm).forEach((p) => {
@@ -714,10 +704,10 @@
     const titleWrap = document.createElement("div");
     const kicker = document.createElement("div");
     kicker.className = "vc-tsuri-kicker";
-    kicker.textContent = "ANTI-SCAM STRATA & 1:1 FIXTURE";
+    kicker.textContent = "Structural Bridge Check & Alignment Jig";
     const title = document.createElement("h4");
     title.className = "vc-tsuri-title";
-    title.textContent = "Anti-Confetti Tsuri Bridge Proof & 90° Hands-Free Stacking Jig";
+    title.textContent = "Bridge Strength Check & 90° Corner Stacking Jig";
     titleWrap.appendChild(kicker);
     titleWrap.appendChild(title);
     hdr.appendChild(titleWrap);
@@ -737,24 +727,24 @@
     hdr.appendChild(seal);
     card.appendChild(hdr);
 
-    // 3-Column Swiss Caliper KPI Strip
+    // 3-Column Bridge & Jig Summary Strip
     const kpiGrid = document.createElement("div");
     kpiGrid.className = "vc-tsuri-kpis";
     const kpiSpecs = [
       {
-        lbl: "MIN TSURI NECK",
-        val: layers.length ? `${overallMinMm.toFixed(2)} MM` : "—",
-        sub: `FLOOR ${targetMm.toFixed(2)} MM`,
+        lbl: "Min Bridge Neck",
+        val: layers.length ? `${overallMinMm.toFixed(2)} mm` : "—",
+        sub: `Floor ${targetMm.toFixed(2)} mm`,
       },
       {
-        lbl: "STRATA VERDICT",
-        val: certified ? "CERTIFIED" : "REINFORCE",
-        sub: `${layers.length} CUT LAYERS`,
+        lbl: "Sheet Integrity",
+        val: certified ? "Verified" : "Reinforce",
+        sub: `${layers.length} cut layers`,
       },
       {
-        lbl: "90° JIG ENVELOPE",
-        val: `${jigWMm.toFixed(1)}×${jigHMm.toFixed(1)}`,
-        sub: "0.000 MM WASM",
+        lbl: "90° Jig Size",
+        val: `${jigWMm.toFixed(1)}×${jigHMm.toFixed(1)} mm`,
+        sub: "1:1 Scale",
       },
     ];
     kpiSpecs.forEach((item) => {
@@ -871,13 +861,13 @@
 
     const specTitle = document.createElement("div");
     specTitle.className = "vc-jig-spec-title";
-    specTitle.textContent = `90° L-BRACKET TRAY · ${spanWMm.toFixed(1)}×${spanHMm.toFixed(1)} MM`;
+    specTitle.textContent = `90° Corner Tray · ${spanWMm.toFixed(1)}×${spanHMm.toFixed(1)} mm`;
     specList.appendChild(specTitle);
 
     const lines = [
-      `L00 BASE APRON + THUMB-LIFT SCOOP`,
-      `L01 ${railWMm.toFixed(0)} MM FENCE (${riserCopies}× RISERS) + APEX RELIEF`,
-      `L02 2.0 MM FUNNEL CAP · 5× Ø2.2 MM PINHOLES`,
+      `Base apron with thumb-lift notch`,
+      `${railWMm.toFixed(0)} mm corner rail (${riserCopies}× spacers) + corner relief`,
+      `2.0 mm top guide · 5× alignment pinholes`,
     ];
     lines.forEach((txt) => {
       const lineEl = document.createElement("div");

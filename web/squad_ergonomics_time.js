@@ -430,14 +430,14 @@
     style.textContent = `
       .vc-ergo-card {
         background: var(--paper-card, #ffffff);
-        border: 1px solid var(--paper-border-strong, #9c917b);
-        border-radius: 2px;
+        border: 1px solid var(--paper-border, #ddd6c7);
+        border-radius: var(--radius-md, 10px);
         padding: 12px 13px;
-        box-shadow: 2px 2px 0 rgba(18, 18, 16, 0.12);
+        box-shadow: var(--shadow-paper, 0 2px 8px rgba(29, 27, 24, 0.06));
         display: flex;
         flex-direction: column;
         gap: 10px;
-        color: var(--ink-primary, #121210);
+        color: var(--ink-primary, #1d1b18);
       }
       .vc-ergo-head {
         display: flex;
@@ -445,56 +445,51 @@
         justify-content: space-between;
         gap: 8px;
         flex-wrap: wrap;
-        border-bottom: 1px solid var(--paper-border, #d4cab6);
-        padding-bottom: 7px;
+        border-bottom: 1px solid var(--paper-border, #ddd6c7);
+        padding-bottom: 8px;
       }
       .vc-ergo-kicker {
-        font-family: var(--font-mono, monospace);
-        font-size: 9.5px;
-        font-weight: 800;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: var(--ink-secondary, #433f39);
+        font-family: var(--font-sans, sans-serif);
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--ink-primary, #1d1b18);
       }
       .vc-ergo-stamp {
         font-family: var(--font-mono, monospace);
         font-size: 10px;
-        font-weight: 800;
-        letter-spacing: 0.07em;
-        text-transform: uppercase;
+        font-weight: 700;
+        letter-spacing: 0.03em;
         font-variant-numeric: tabular-nums;
-        padding: 2px 7px;
-        border-radius: 2px;
-        border: 1px solid var(--pine-border, rgba(13, 110, 73, 0.34));
-        background: var(--pine-soft, #e3f2ec);
-        color: var(--pine, #0d6e49);
+        padding: 2px 8px;
+        border-radius: var(--radius-pill, 999px);
+        border: 1px solid var(--pine-border, rgba(31, 110, 78, 0.32));
+        background: var(--pine-soft, #e4f2ec);
+        color: var(--pine, #1f6e4e);
       }
       .vc-ergo-stamp--warn {
-        border-color: var(--brass-border, rgba(184, 125, 20, 0.38));
-        background: var(--brass-soft, #faf0d7);
-        color: var(--brass-ink, #754e08);
+        border-color: var(--brass-border, rgba(176, 118, 22, 0.34));
+        background: var(--brass-soft, #faf0d8);
+        color: var(--brass-ink, #6d4809);
       }
       .vc-ergo-stamp--signal {
-        border-color: var(--vc-signal-border, rgba(224, 52, 0, 0.38));
-        background: var(--vc-signal-soft, #fff0eb);
-        color: var(--vc-signal, #e03400);
+        border-color: var(--vc-signal-border, rgba(199, 73, 46, 0.34));
+        background: var(--vc-signal-soft, rgba(199, 73, 46, 0.10));
+        color: var(--vc-signal, #c7492e);
       }
       .vc-ergo-section-lbl {
-        font-family: var(--font-mono, monospace);
-        font-size: 9px;
-        font-weight: 800;
-        letter-spacing: 0.07em;
-        text-transform: uppercase;
-        color: var(--ink-muted, #6f685d);
-        margin-bottom: 4px;
+        font-family: var(--font-sans, sans-serif);
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--ink-secondary, #585248);
+        margin-bottom: 5px;
       }
       .vc-ergo-rocker,
       .vc-ergo-clock {
         display: grid;
         gap: 4px;
-        background: var(--paper-elevated, #f3ede1);
-        border: 1px solid var(--paper-border-strong, #9c917b);
-        border-radius: 2px;
+        background: var(--paper-elevated, #efeae0);
+        border: 1px solid var(--paper-border, #ddd6c7);
+        border-radius: var(--radius-sm, 6px);
         padding: 3px;
       }
       .vc-ergo-rocker {
@@ -506,42 +501,42 @@
       .vc-ergo-detent {
         appearance: none;
         border: 1px solid transparent;
-        border-radius: 2px;
+        border-radius: 4px;
         background: transparent;
-        color: var(--ink-secondary, #433f39);
-        font-family: var(--font-mono, monospace);
-        font-size: 9.5px;
-        font-weight: 800;
-        letter-spacing: 0.05em;
-        text-transform: uppercase;
+        color: var(--ink-secondary, #585248);
+        font-family: var(--font-sans, sans-serif);
+        font-size: 10.5px;
+        font-weight: 700;
         font-variant-numeric: tabular-nums;
         padding: 6px 7px;
         cursor: pointer;
         text-align: center;
         line-height: 1.25;
+        transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
       }
       .vc-ergo-detent:hover {
         background: var(--paper-card, #ffffff);
-        border-color: var(--paper-border, #d4cab6);
+        color: var(--ink-primary, #1d1b18);
       }
       .vc-ergo-detent.is-active {
         background: var(--paper-card, #ffffff);
-        color: var(--ink-primary, #121210);
-        border-color: var(--vc-signal, #e03400);
-        box-shadow: 1px 1px 0 var(--vc-caliper-shadow, #141311);
+        color: var(--ink-primary, #1d1b18);
+        border-color: var(--paper-border-strong, #b8af9e);
+        box-shadow: var(--shadow-paper, 0 2px 8px rgba(29, 27, 24, 0.06));
       }
       .vc-ergo-detent--gentle.is-active {
-        background: var(--vc-signal-soft, #fff0eb);
-        color: var(--vc-signal, #e03400);
+        background: var(--vc-signal-soft, rgba(199, 73, 46, 0.10));
+        border-color: var(--vc-signal-border, rgba(199, 73, 46, 0.34));
+        color: var(--vc-signal, #c7492e);
       }
       .vc-ergo-meter-wrap {
         display: flex;
         flex-direction: column;
-        gap: 5px;
-        padding: 8px 9px;
-        background: var(--paper-surface, #faf7f0);
-        border: 1px solid var(--paper-border, #d4cab6);
-        border-radius: 2px;
+        gap: 6px;
+        padding: 9px 10px;
+        background: var(--paper-surface, #fcfbf8);
+        border: 1px solid var(--paper-border, #ddd6c7);
+        border-radius: var(--radius-sm, 6px);
       }
       .vc-ergo-meter-top {
         display: flex;
@@ -549,18 +544,18 @@
         justify-content: space-between;
         gap: 8px;
         font-family: var(--font-mono, monospace);
-        font-size: 10px;
-        font-weight: 800;
+        font-size: 10.5px;
+        font-weight: 700;
         font-variant-numeric: tabular-nums;
       }
       .vc-ergo-bar-track {
         position: relative;
-        height: 14px;
+        height: 12px;
         display: flex;
         width: 100%;
-        background: var(--paper-elevated, #f3ede1);
-        border: 1px solid var(--paper-border-strong, #9c917b);
-        border-radius: 2px;
+        background: var(--paper-elevated, #efeae0);
+        border: 1px solid var(--paper-border, #ddd6c7);
+        border-radius: var(--radius-pill, 999px);
         overflow: hidden;
       }
       .vc-ergo-bar-seg {
@@ -568,20 +563,20 @@
         transition: width 140ms ease;
       }
       .vc-ergo-bar-seg--setup {
-        background: var(--brass, #b87d14);
+        background: var(--brass, #b07616);
       }
       .vc-ergo-bar-seg--cut {
-        background: var(--pine, #0d6e49);
+        background: var(--pine, #1f6e4e);
       }
       .vc-ergo-bar-seg--foam {
-        background: var(--vc-signal, #e03400);
+        background: var(--vc-signal, #c7492e);
       }
       .vc-ergo-cap-line {
         position: absolute;
         top: 0;
         bottom: 0;
         width: 2px;
-        background: var(--ink-primary, #121210);
+        background: var(--ink-primary, #1d1b18);
         pointer-events: none;
       }
       .vc-ergo-legend {
@@ -589,18 +584,16 @@
         flex-wrap: wrap;
         gap: 10px;
         font-family: var(--font-mono, monospace);
-        font-size: 9px;
-        font-weight: 700;
-        letter-spacing: 0.04em;
-        text-transform: uppercase;
+        font-size: 9.5px;
+        font-weight: 600;
         font-variant-numeric: tabular-nums;
-        color: var(--ink-secondary, #433f39);
+        color: var(--ink-secondary, #585248);
       }
       .vc-ergo-pip {
         display: inline-block;
-        width: 7px;
-        height: 7px;
-        border-radius: 1px;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
         margin-right: 4px;
         vertical-align: middle;
       }
@@ -610,17 +603,17 @@
         justify-content: space-between;
         gap: 8px;
         flex-wrap: wrap;
-        padding: 7px 9px;
-        border-radius: 2px;
-        border: 1px solid var(--brass-border, rgba(184, 125, 20, 0.38));
-        background: var(--brass-soft, #faf0d7);
+        padding: 8px 10px;
+        border-radius: var(--radius-sm, 6px);
+        border: 1px solid var(--brass-border, rgba(176, 118, 22, 0.34));
+        background: var(--brass-soft, #faf0d8);
       }
       .vc-ergo-swap-text {
         font-family: var(--font-mono, monospace);
-        font-size: 9.5px;
+        font-size: 10px;
         font-weight: 700;
         font-variant-numeric: tabular-nums;
-        color: var(--ink-primary, #121210);
+        color: var(--ink-primary, #1d1b18);
         display: flex;
         align-items: center;
         gap: 6px;
@@ -630,23 +623,24 @@
         display: inline-block;
         width: 11px;
         height: 11px;
-        border-radius: 2px;
-        border: 1px solid var(--paper-border-strong, #9c917b);
+        border-radius: 50%;
+        border: 1px solid var(--hairline-ink, rgba(29, 27, 24, 0.16));
         vertical-align: middle;
       }
       .vc-ergo-swap-btn {
         appearance: none;
-        border: none;
-        background: var(--vc-signal, #e03400);
-        color: #ffffff;
-        font-family: var(--font-mono, monospace);
-        font-size: 9.5px;
-        font-weight: 800;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
+        border: 1px solid var(--vc-signal, #c7492e);
+        border-radius: var(--radius-sm, 6px);
+        background: var(--vc-signal, #c7492e);
+        color: var(--vc-on-signal, #ffffff);
+        font-family: var(--font-sans, sans-serif);
+        font-size: 11px;
+        font-weight: 700;
         padding: 5px 10px;
         cursor: pointer;
-        clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 5px 100%, 0 calc(100% - 5px));
+      }
+      .vc-ergo-swap-btn:hover {
+        background: var(--vc-signal-hover, #af3b22);
       }
       .vc-ergo-rituals {
         display: grid;
@@ -654,17 +648,15 @@
         gap: 5px;
       }
       .vc-ergo-ritual-tag {
-        font-family: var(--font-mono, monospace);
-        font-size: 8.8px;
-        font-weight: 700;
-        letter-spacing: 0.04em;
-        text-transform: uppercase;
+        font-family: var(--font-sans, sans-serif);
+        font-size: 10px;
+        font-weight: 600;
         font-variant-numeric: tabular-nums;
-        padding: 4px 6px;
-        border-radius: 2px;
-        border: 1px solid var(--paper-border, #d4cab6);
-        background: var(--paper-surface, #faf7f0);
-        color: var(--ink-secondary, #433f39);
+        padding: 5px 7px;
+        border-radius: var(--radius-sm, 6px);
+        border: 1px solid var(--paper-border, #ddd6c7);
+        background: var(--paper-surface, #fcfbf8);
+        color: var(--ink-secondary, #585248);
         display: flex;
         justify-content: space-between;
         gap: 4px;
@@ -675,7 +667,7 @@
         font-family: var(--font-sans, sans-serif);
         font-size: 11px;
         line-height: 1.35;
-        color: var(--vc-signal, #e03400);
+        color: var(--vc-signal, #c7492e);
       }
     `;
     document.head.appendChild(style);
@@ -803,7 +795,7 @@
     head.className = "vc-ergo-head";
     const kicker = document.createElement("span");
     kicker.className = "vc-ergo-kicker";
-    kicker.textContent = "ACCESSIBILITY & EVENING CLOCK // GENTLE-HANDS + TIME CAP";
+    kicker.textContent = "Comfort Mode & Evening Time Budget";
 
     const stamp = document.createElement("span");
     const score = Number(ergo.ergonomic_score || 0);
@@ -819,14 +811,14 @@
     const rockerGroup = document.createElement("div");
     const rockerLbl = document.createElement("div");
     rockerLbl.className = "vc-ergo-section-lbl";
-    rockerLbl.textContent = "HAND & VISION PRESET // DETENTED ROCKER";
+    rockerLbl.textContent = "Hand & Vision Comfort";
     const rocker = document.createElement("div");
     rocker.className = "vc-ergo-rocker";
     rocker.setAttribute("role", "radiogroup");
 
     [
       { id: "standard", label: "STANDARD PRECISION" },
-      { id: "gentle_hands", label: "GENTLE HANDS (≥1.6MM · ZERO-TWEEZER · HIGH ΔL*)" },
+      { id: "gentle_hands", label: "GENTLE HANDS (≥1.6mm · 1-Piece · High Contrast)" },
     ].forEach((opt) => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -857,7 +849,7 @@
     const clockGroup = document.createElement("div");
     const clockLbl = document.createElement("div");
     clockLbl.className = "vc-ergo-section-lbl";
-    clockLbl.textContent = "KITCHEN-TABLE EVENING CLOCK // SESSION BUDGET";
+    clockLbl.textContent = "Evening Session Target";
     const clock = document.createElement("div");
     clock.className = "vc-ergo-clock";
     clock.setAttribute("role", "radiogroup");
