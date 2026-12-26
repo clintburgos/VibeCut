@@ -352,6 +352,26 @@ def _ensure_punctuation_dot_separation(
             and min(dot_w_mm, dot_h_mm) >= 1.55
         ):
             return arr
+        if dot_top > int(st[stem_lbl, cv2.CC_STAT_TOP]) + 1 and float(st[stem_lbl, cv2.CC_STAT_HEIGHT]) >= 1.15 * float(st[dot_lbl, cv2.CC_STAT_HEIGHT]):
+            # Preserve the entire detached '?' hook / '!' stem intact and only replace/re-space the separate lower dot!
+            arr[cc_lab == dot_lbl] = False
+            ys_s, xs_s = np.where(arr)
+            if len(ys_s) > 0:
+                g0 = int(ys_s.max()) + 1
+                g1 = g0 + gap_px
+                dot_r = max(1.0, 1.02 * ppm_f)
+                need_h = g1 + int(math.ceil(2.0 * dot_r)) + 2
+                if need_h > arr.shape[0]:
+                    arr = np.pad(arr, ((0, need_h - arr.shape[0]), (0, 0)), mode="constant", constant_values=False)
+                bot_stem_xs = np.where(arr[max(int(ys_s.min()), g0 - max(2, int(round(1.0 * ppm_f)))):g0, :])[1]
+                s_cx = 0.5 * float(int(xs_s.min()) + int(xs_s.max()))
+                b_cx = float(bot_stem_xs.mean()) if len(bot_stem_xs) > 0 else s_cx
+                cx_dot = int(round((0.55 * s_cx + 0.45 * b_cx) if ch == "?" else (0.65 * s_cx + 0.35 * b_cx)))
+                cx_dot = max(int(math.ceil(dot_r)) + 1, min(arr.shape[1] - 2 - int(math.ceil(dot_r)), cx_dot))
+                cy_dot = g1 + int(math.ceil(dot_r))
+                yy_d, xx_d = np.ogrid[:arr.shape[0], :arr.shape[1]]
+                arr[(xx_d - cx_dot) ** 2 + (yy_d - cy_dot) ** 2 <= dot_r ** 2] = True
+                return arr
     sr_a = y0 + max(2, int(round(0.58 * gh)))
     sr_b = y0 + min(gh - min_dot_px - 1, int(round(0.84 * gh)))
     if sr_b <= sr_a:
@@ -359,7 +379,7 @@ def _ensure_punctuation_dot_separation(
         sr_b = max(sr_a + 1, y1 - min_dot_px)
     row_widths = [int(arr[r, :].sum()) for r in range(sr_a, sr_b + 1)]
     mid_row = sr_a + int(np.argmin(row_widths)) if row_widths else (y1 - min_dot_px - gap_px // 2)
-    min_stem_px = max(int(round(0.58 * gh)), int(round(3.0 * ppm_f))) if ch == "!" else max(2, int(round(0.55 * gh)))
+    min_stem_px = max(int(round(0.58 * gh)), int(round(3.0 * ppm_f))) if ch == "!" else max(int(round(0.58 * gh)), int(round(2.65 * ppm_f)))
     g0 = max(y0 + min_stem_px, mid_row - gap_px // 2)
     g1 = g0 + gap_px
     dot_r = max(1.0, 1.02 * ppm_f)
@@ -429,7 +449,9 @@ def _upsize_punctuation_dots(
     dot_targets = []
     dot_lbls = set()
     for idx_i, (lbl, area_mm2, x0_i, y0_i, x1_i, y1_i, w_mm, h_mm, cx_i, cy_i) in enumerate(comp_meta):
-        if area_mm2 < 0.35 or area_mm2 >= 7.5:
+        if area_mm2 < 0.35 or area_mm2 >= max(float(min_non_dot_area_mm2), 4.2):
+            continue
+        if max(w_mm, h_mm) >= max(eff_diam_mm + 0.55, 2.70):
             continue
         aspect = w_mm / max(h_mm, 1e-6)
         if not (0.55 <= aspect <= 1.80):
@@ -452,9 +474,13 @@ def _upsize_punctuation_dots(
             if not ((x0_j - 0.70) <= cx_i <= (x1_j + 0.70)):
                 continue
             if y1_j <= y0_i + 0.35:
+                if area_mm2 > 1.85 * _aj or h_mm > 1.75 * _hj:
+                    continue  # idx_i is an 'i'/'j' stem below a tiny tittle, never a dot
                 vgap = max(0.0, y0_i - y1_j)
                 away_dir = 1.0  # stem is above -> nudge downward
             elif y0_j >= y1_i - 0.35:
+                if area_mm2 > 1.40 * _aj or h_mm > 1.35 * _hj:
+                    continue  # idx_i is a '?' hook or '!' stem above a tiny dot, never a dot
                 vgap = max(0.0, y0_j - y1_i)
                 away_dir = -1.0  # stem is below -> nudge upward
             else:

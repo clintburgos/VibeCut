@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy.ndimage import binary_fill_holes, distance_transform_edt
 from shapely.geometry import Polygon
+from shapely.ops import unary_union
 
 from contracts import (
     CARDSTOCK_72_SWATCHES,
@@ -2441,6 +2442,65 @@ def _vectorize_cut_letters_16ppm(
                     if (needs_loop_relief or (is_loose_vec and cur_hp.area < 4.5))
                     else _apply_local_acute_crotch_relief(cur_hp, max_angle_deg=38.0, relief_mm=0.16)
                 )
+                if not is_loose_vec and not rel_hp.is_empty and rel_hp.geom_type == "Polygon":
+                    # Widen <1.10 mm pinched negative-space cardstock bay mouths (e.g. retro_rounded bulbous 'E'/'&' bars)
+                    # by shaving <=0.38 mm strictly at the pinch mouth so 1.00 mm (or 1.35 mm glitter) peel opening stays 1-CC.
+                    try:
+                        is_glit_vec = float(min_neck_mm) >= 1.34
+                        probe_radii = (0.58, 0.63, 0.68, 0.72) if is_glit_vec else (0.46, 0.49, 0.52, 0.55)
+                        step_radii = (0.10, 0.18, 0.26, 0.34, 0.42, 0.48) if is_glit_vec else (0.08, 0.14, 0.20, 0.26, 0.32, 0.38)
+                        for r_chk in probe_radii:
+                            neg_chk = primary_ext.difference(rel_hp)
+                            er_chk = neg_chk.buffer(-r_chk, quad_segs=4)
+                            er_parts = [
+                                g for g in (er_chk.geoms if er_chk.geom_type == "MultiPolygon" else [er_chk])
+                                if not g.is_empty
+                            ]
+                            if len(er_parts) <= 1:
+                                continue
+                            op_chk = unary_union(er_parts).buffer(r_chk, quad_segs=4)
+                            op_lobes = [
+                                g for g in (op_chk.geoms if op_chk.geom_type == "MultiPolygon" else [op_chk])
+                                if not g.is_empty
+                            ]
+                            diff_chk = neg_chk.difference(op_chk)
+                            d_parts = [
+                                g for g in (diff_chk.geoms if hasattr(diff_chk, "geoms") else [diff_chk])
+                                if isinstance(g, Polygon) and not g.is_empty and g.area >= 0.002
+                            ]
+                            pinch_segs = [
+                                g for g in d_parts
+                                if sum(1 for lb in op_lobes if g.buffer(0.10, quad_segs=3).intersects(lb)) >= 2
+                            ]
+                            if not pinch_segs:
+                                continue
+                            for step_mm in step_radii:
+                                add_g = unary_union([sg.buffer(step_mm, quad_segs=4) for sg in pinch_segs])
+                                c_hp = rel_hp.difference(add_g).buffer(0).simplify(0.03, preserve_topology=True)
+                                if (
+                                    c_hp.is_empty
+                                    or c_hp.geom_type != "Polygon"
+                                    or len(c_hp.interiors) != len(rel_hp.interiors)
+                                    or c_hp.area < max(min_h_mm2, 0.78 * rel_hp.area)
+                                    or c_hp.buffer(-0.22).is_empty
+                                ):
+                                    continue
+                                ok_all = True
+                                neg_cand = primary_ext.difference(c_hp)
+                                for rr in probe_radii:
+                                    er_rr = neg_cand.buffer(-rr, quad_segs=4)
+                                    n_rr = sum(
+                                        1 for g in (er_rr.geoms if er_rr.geom_type == "MultiPolygon" else [er_rr])
+                                        if not g.is_empty
+                                    )
+                                    if n_rr > 1:
+                                        ok_all = False
+                                        break
+                                if ok_all:
+                                    rel_hp = c_hp
+                                    break
+                    except Exception:
+                        pass
                 if (
                     not rel_hp.is_empty
                     and rel_hp.geom_type == "Polygon"

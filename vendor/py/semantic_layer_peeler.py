@@ -1806,31 +1806,51 @@ def _refine_hero_silhouette(
                 own_full_cc |= c_m
         if own_full_cc.any():
             own_in_poly_init = own_full_cc
-    # Also exclude flat-painted high-contrast lower midground/background bays (crop_z < target_z, L* >= 32 or bg_set,
-    # Delta-E >= 24 from target_z) that open outside binary_fill_holes(own_in_poly_init) (e.g. trees/snow visible
-    # between a four-legged animal's open legs or midnight sky inside bow V-notches/spokes) so eroded_core never fuses them!
+    # Also exclude flat-painted high-contrast lower midground/background concavity bays (crop_z < target_z, L* >= 32 or
+    # non-shadow-colliding bg_set, Delta-E >= 24 from target_z) that sit inside convexHull(own_in_poly_init) outside
+    # binary_fill_holes(own_in_poly_init) (e.g. trees/snow between open legs or sky inside bow V-notches/spokes) so
+    # eroded_core never fuses them, without amputating two-tone shaded hero walls/domes outside own_in_poly_init's hull!
     if pal_lab is not None and 0 <= int(target_z) < len(pal_lab) and int(own_in_poly_init.sum()) >= 24:
         own_filled_init = binary_fill_holes(own_in_poly_init)
-        crop_lab_init = rgb_to_true_lab(crop_rgb).astype(np.float32)
-        d_tgt_init = np.linalg.norm(crop_lab_init - pal_lab[int(target_z)][None, None, :], axis=2)
-        open_contrast_cand = np.zeros((ch, cw), dtype=bool)
-        for lo_z in range(0, int(target_z)):
-            de_lo_tgt = float(np.linalg.norm(pal_lab[lo_z] - pal_lab[int(target_z)]))
-            is_dark_sky_bg = bool((lo_z == 0 or lo_z in bg_set) and de_lo_tgt >= 28.0)
-            if float(pal_lab[lo_z, 0]) < 32.0 and not is_dark_sky_bg:
-                continue
-            if de_lo_tgt < 24.0:
-                continue
-            cz_m = crop_poly & (~own_filled_init) & (crop_z == lo_z) & (~crop_void)
-            if not cz_m.any():
-                continue
-            d_lo = np.linalg.norm(crop_lab_init - pal_lab[lo_z][None, None, :], axis=2)
-            open_contrast_cand |= cz_m & (d_lo <= 14.0) & (d_tgt_init >= d_lo + 14.0)
-        if open_contrast_cand.any():
-            n_oc, oclbl, ocst, _ = cv2.connectedComponentsWithStats(open_contrast_cand.astype(np.uint8), connectivity=8)
-            for ocid in range(1, n_oc):
-                if int(ocst[ocid, cv2.CC_STAT_AREA]) >= 20:
-                    clear_open_bg |= (oclbl == ocid)
+        own_hull_u8 = np.zeros((ch, cw), dtype=np.uint8)
+        ys_own, xs_own = np.nonzero(own_in_poly_init)
+        if ys_own.size >= 3:
+            pts_own = np.column_stack((xs_own, ys_own)).astype(np.int32)
+            hull_pts = cv2.convexHull(pts_own)
+            if hull_pts is not None and len(hull_pts) >= 3:
+                cv2.fillConvexPoly(own_hull_u8, hull_pts[:, 0, :], 1)
+        own_concavity = (own_hull_u8 > 0) & (~own_filled_init)
+        if own_concavity.any():
+            fg_ids_lo = [kz for kz in range(int(target_z), len(pal_lab))]
+            crop_lab_init = rgb_to_true_lab(crop_rgb).astype(np.float32)
+            d_tgt_init = np.linalg.norm(crop_lab_init - pal_lab[int(target_z)][None, None, :], axis=2)
+            open_contrast_cand = np.zeros((ch, cw), dtype=bool)
+            for lo_z in range(0, int(target_z)):
+                de_lo_tgt = float(np.linalg.norm(pal_lab[lo_z] - pal_lab[int(target_z)]))
+                min_fg_de_lo = min(
+                    (float(np.linalg.norm(pal_lab[lo_z] - pal_lab[f])) for f in fg_ids_lo),
+                    default=de_lo_tgt,
+                )
+                lo_l = float(pal_lab[lo_z, 0])
+                is_dark_sky_bg = bool((lo_z == 0 or (lo_z in bg_set and lo_l >= 18.0)) and min_fg_de_lo >= 28.0)
+                if lo_l < 32.0 and not is_dark_sky_bg:
+                    continue
+                if de_lo_tgt < 24.0:
+                    continue
+                cz_m = crop_poly & (~own_filled_init) & (crop_z == lo_z) & (~crop_void)
+                if not cz_m.any():
+                    continue
+                d_lo = np.linalg.norm(crop_lab_init - pal_lab[lo_z][None, None, :], axis=2)
+                open_contrast_cand |= cz_m & (d_lo <= 14.0) & (d_tgt_init >= d_lo + 14.0)
+            if open_contrast_cand.any():
+                n_oc, oclbl, ocst, _ = cv2.connectedComponentsWithStats(open_contrast_cand.astype(np.uint8), connectivity=8)
+                for ocid in range(1, n_oc):
+                    oc_area = int(ocst[ocid, cv2.CC_STAT_AREA])
+                    if oc_area < 20:
+                        continue
+                    oc_comp = oclbl == ocid
+                    if int((oc_comp & own_concavity).sum()) >= max(8, int(0.25 * float(oc_area))):
+                        clear_open_bg |= oc_comp
     # Detect large deliberate enclosed interior cutouts inside ornamental medallions/baubles (e.g. 4-point star
     # cutout in a gold ornament) or recessed firebox/hearth archways enclosing a z=0 luminous fire so GrabCut's
     # eroded_core force-fill never seals them solid!

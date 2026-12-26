@@ -3038,15 +3038,15 @@ def _condition_peel_necks_mm(
         if _safe_diff_mm(sl, opened_corner_buf).is_empty:
             kept_features.append(sl)
             continue
-        # Sharp convex outer apices (e.g. 40-55 deg pine or botanical tips) protrude up to ~2.1*r past opening
-        # while seating on a single broad >=1.15mm base on opened (never a thin dangling whisker).
-        min_tip_er_mm = 0.69 if float(min_neck_mm) >= 1.34 else 0.34
+        # Sharp convex outer apices (e.g. 38-51 deg pine or botanical tips) protrude up to ~2.1*r past opening
+        # with crescent-cap inradius r*(1-sin(a))/(1+sin(a)) >= 0.39*r while seating on a single broad base on opened.
+        min_tip_er_mm = 0.69 if float(min_neck_mm) >= 1.34 else max(0.18, 0.36 * half_neck)
         if sl.area <= 18.0 and _safe_diff_mm(sl, opened_tip_buf).is_empty:
             contact = sl.buffer(0.10, quad_segs=2).intersection(opened.boundary)
             if (
                 contact is not None
                 and not contact.is_empty
-                and float(contact.length) >= max(1.30, float(min_neck_mm) + 0.12)
+                and float(contact.length) >= max(1.25, float(min_neck_mm) + 0.10)
                 and not sl.buffer(-min_tip_er_mm, quad_segs=3).is_empty
             ):
                 kept_features.append(sl)
