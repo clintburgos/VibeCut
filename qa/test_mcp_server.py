@@ -324,8 +324,29 @@ def test_stdio_mcp_roundtrip_and_guards() -> None:
             assert art_img["structuredContent"]["data_uri"].startswith("data:image/"), art_img
             art_3d = rpc("tools/call", {"name": "vibecut_app_read_artifact", "arguments": {"project_id": pid, "filename": "3d_explorer.html", "mode": "text"}})
             assert "<html" in art_3d["structuredContent"]["text"].lower()
-            pref_res = rpc("tools/call", {"name": "vibecut_app_save_ui_prefs", "arguments": {"theme_pref": "dark"}})
+            pref_res = rpc("tools/call", {"name": "vibecut_app_save_ui_prefs", "arguments": {"theme_pref": "dark", "illumination_mode": "warm_2700k", "mat_units": "in"}})
             assert pref_res["structuredContent"]["theme_pref"] == "dark"
+            assert pref_res["structuredContent"]["illumination_mode"] == "warm_2700k"
+            assert pref_res["structuredContent"]["mat_units"] == "in"
+
+            # Spatial Region Highlight & Callout over stdio MCP
+            ann_res = rpc("tools/call", {
+                "name": "vibecut_app_studio_action",
+                "arguments": {
+                    "action": "save_annotations",
+                    "project_id": pid,
+                    "payload": {
+                        "target_artifact": "source_img",
+                        "region_annotations": [
+                            {"bbox_1000": [150, 260, 420, 740], "comment": "Add golden crescent moon"}
+                        ],
+                    },
+                },
+            })
+            assert not ann_res.get("isError"), ann_res
+            assert Path(ann_res["structuredContent"]["artifacts"]["region_callout_path"]).is_file()
+            art_co = rpc("tools/call", {"name": "vibecut_app_read_artifact", "arguments": {"project_id": pid, "filename": "region_callout.png", "mode": "data_uri"}})
+            assert art_co["structuredContent"]["data_uri"].startswith("data:image/")
 
             # 5. vibecut_recolor_or_resume
             rec_res = rpc("tools/call", {

@@ -39,6 +39,7 @@
     topbar: typeof document !== "undefined" && typeof document.querySelector === "function" ? document.querySelector(".topbar") : null,
     activeSessionPill: $("active-session-pill"),
     activeSessionPillText: $("active-session-pill-text"),
+    mcpToggleChatDeckBtn: $("mcp-toggle-chat-deck-btn"),
     newCraftBtn: $("new-craft-btn"),
     toggleProjectsBtn: $("toggle-projects-btn"),
     projectsCountBadge: $("projects-count-badge"),
@@ -428,6 +429,7 @@
     messageQueue: [],
     nextQueueId: 1,
     immediateSteerMessage: null,
+    immediateSteerRegions: null,
     queueDrainTimer: null,
     activeTrace: null,
     traceExpanded: true,
@@ -443,8 +445,11 @@
     vmChatBadgeEls: [],
     vmPreflightEls: null,
     themePref: "system",
+    lightTablePeekOpen: false,
     toastTimer: null,
   };
+
+  let instruments = null;
 
   /* ------------------------------------------------------------------
    * System-Default + Toggleable Archival Dark Mode
@@ -532,7 +537,7 @@
   }
 
   function formatProjectTitle(proj, maxLen = 42) {
-    if (!proj || typeof proj !== "object") return "Studio Light Table";
+    if (!proj || typeof proj !== "object") return "VIBECUT // 1:1 LIGHT TABLE";
     const rawPrompt = String((proj.spec && proj.spec.prompt) || "").replace(/\s+/g, " ").trim();
     if (rawPrompt && rawPrompt.length >= 3) {
       const cleaned = rawPrompt
@@ -738,8 +743,13 @@
     if (Array.isArray(sc.converters)) {
       state.converters = sc.converters;
     }
-    if (sc.ui_prefs && (sc.ui_prefs.theme_pref === "dark" || sc.ui_prefs.theme_pref === "light" || sc.ui_prefs.theme_pref === "system")) {
-      applyThemePref(sc.ui_prefs.theme_pref, false);
+    if (sc.ui_prefs) {
+      if (sc.ui_prefs.theme_pref === "dark" || sc.ui_prefs.theme_pref === "light" || sc.ui_prefs.theme_pref === "system") {
+        applyThemePref(sc.ui_prefs.theme_pref, false);
+      }
+      if (instruments && typeof instruments.applySavedUiPrefs === "function") {
+        instruments.applySavedUiPrefs(sc.ui_prefs);
+      }
     }
     const proj = sc.project || sc.bundle;
     if (proj && typeof proj === "object" && proj.project_id) {
@@ -792,7 +802,7 @@
 
     mcpBridge.initPromise = mcpRequest("ui/initialize", {
       protocolVersion: "2026-01-26",
-      appInfo: { name: "VibeCut Cardstock Studio", version: "1.0.0" },
+      appInfo: { name: "VibeCut", version: "1.0.0" },
       appCapabilities: {},
     }).then((res) => {
       mcpBridge.initialized = true;
@@ -1023,8 +1033,14 @@
     if (mSend) return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "send_to_design_space", project_id: decodeURIComponent(mSend[1]), confirmed_by_user: true, ...bodyObj });
     const mExp = clean.match(/^\/api\/projects\/([^/]+)\/export-local$/);
     if (mExp) return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "export_local", project_id: decodeURIComponent(mExp[1]), ...bodyObj });
+    const mAnn = clean.match(/^\/api\/projects\/([^/]+)\/annotations$/);
+    if (mAnn) return mcpCallServerTool("vibecut_app_studio_action", { action: "save_annotations", project_id: decodeURIComponent(mAnn[1]), payload: bodyObj });
     const mTrace = clean.match(/^\/api\/projects\/([^/]+)\/files\/([^/]+)$/);
-    if (mTrace) return mcpCallServerTool("vibecut_app_read_artifact", { project_id: decodeURIComponent(mTrace[1]), filename: decodeURIComponent(mTrace[2]), mode: "json" });
+    if (mTrace) {
+      const fn = decodeURIComponent(mTrace[2]);
+      const readMode = /\.(?:svg|html|txt)$/i.test(fn) ? "text" : "json";
+      return mcpCallServerTool("vibecut_app_read_artifact", { project_id: decodeURIComponent(mTrace[1]), filename: fn, mode: readMode });
+    }
     const mRes = clean.match(/^\/api\/projects\/([^/]+)\/resume(?:\/stream)?$/);
     if (mRes) return mcpCallServerTool("vibecut_recolor_or_resume", { project_id: decodeURIComponent(mRes[1]), ...bodyObj });
     const mRec = clean.match(/^\/api\/projects\/([^/]+)\/recolor-layers(?:\/stream)?$/);
@@ -1057,6 +1073,19 @@
       throw err;
     }
     return data;
+  }
+
+  async function fetchArtifactText(url, version = 1) {
+    const targetUrl = withCacheBust(url, version);
+    if (IS_MCP_APP_HOST) {
+      const res = await mcpApiFetch(targetUrl);
+      return (res && typeof res.text === "string" ? res.text : "") || "";
+    }
+    const resp = await fetch(targetUrl);
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status} loading ${url}`);
+    }
+    return await resp.text();
   }
 
   async function copyToClipboard(text) {
@@ -1297,6 +1326,8 @@
 
   function syncWorkspaceLayout() {
     const isMinimal =
+      !IS_MCP_APP_HOST &&
+      !state.lightTablePeekOpen &&
       state.chatHistory.length === 0 &&
       !state.currentProject &&
       !state.showAllControls &&
@@ -1304,7 +1335,7 @@
       !state.sidebarOpen;
     const sidebarVisible =
       !isMinimal && (state.showAllControls || state.sidebarOpen);
-    const stageVisible = Boolean(state.currentProject);
+    const stageVisible = true;
 
     if (els.atelierMain) {
       els.atelierMain.classList.toggle("atelier-main--minimal", isMinimal);
@@ -1337,10 +1368,10 @@
     }
     if (els.sidebarControlsSubtitle) {
       els.sidebarControlsSubtitle.textContent = state.showAllControls
-        ? "All studio parameters visible."
+        ? "All 13 VibeCut parameters unlocked."
         : count > 0
           ? `${count} active parameter${count === 1 ? "" : "s"} revealed.`
-          : "Controls appear as you discuss them.";
+          : "Emergent 1:1 die-cut tolerances.";
     }
     const shouldShowSidebar = state.showAllControls || state.sidebarOpen;
     if (els.controlsDrawer) {
@@ -1357,26 +1388,36 @@
     syncWorkspaceLayout();
   }
 
+  function isWideDesktopViewport() {
+    return typeof window === "undefined" || !window.innerWidth || window.innerWidth > 1100;
+  }
+
   function revealControls(keys, { openSidebar = true } = {}) {
     if (!Array.isArray(keys) || !keys.length) {
       syncEmergentSidebar();
       return;
     }
+    const freezeAnim =
+      typeof document !== "undefined" &&
+      typeof document.getElementById === "function" &&
+      Boolean(document.getElementById("__cs_freeze_css"));
     const newlyAdded = [];
     keys.forEach((rawKey) => {
       const k = String(rawKey || "").trim();
       if (!CONTROL_REGISTRY[k]) return;
       if (!state.revealedControls.has(k)) {
         state.revealedControls.add(k);
-        state.justAddedControls.add(k);
+        if (!freezeAnim) {
+          state.justAddedControls.add(k);
+        }
         newlyAdded.push(k);
       }
     });
-    if (newlyAdded.length && openSidebar) {
+    if (newlyAdded.length && openSidebar && isWideDesktopViewport()) {
       state.sidebarOpen = true;
     }
     syncEmergentSidebar();
-    if (newlyAdded.length) {
+    if (newlyAdded.length && !freezeAnim) {
       setTimeout(() => {
         newlyAdded.forEach((k) => state.justAddedControls.delete(k));
         $$(".emergent-control-card[data-control-key]").forEach((card) => {
@@ -1515,12 +1556,25 @@
   function openControlsDrawer(open) {
     const isOpen = Boolean(open);
     state.sidebarOpen = isOpen;
+    state.sidebarPinnedManual = isOpen;
     if (!isOpen) {
       state.showAllControls = false;
     } else if (state.revealedControls.size === 0 && !state.showAllControls) {
       state.showAllControls = true;
     }
     syncEmergentSidebar();
+  }
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("resize", () => {
+      if (!isWideDesktopViewport() && state.sidebarOpen && !state.sidebarPinnedManual && !state.showAllControls) {
+        state.sidebarOpen = false;
+        syncEmergentSidebar();
+      } else if (isWideDesktopViewport() && !state.sidebarOpen && state.revealedControls.size > 0 && !state.sidebarPinnedManual) {
+        state.sidebarOpen = true;
+        syncEmergentSidebar();
+      }
+    });
   }
 
   function syncSizeSelectForSpec(wMm, hMm) {
@@ -1660,6 +1714,9 @@
     if (!state.currentProject) {
       renderLivePaperSpecPreview(state.draftSpec);
     }
+    if (instruments && typeof instruments.onDraftSpecUpdated === "function") {
+      instruments.onDraftSpecUpdated(state.draftSpec);
+    }
   }
 
   function renderLivePaperSpecPreview(spec) {
@@ -1720,8 +1777,8 @@
 
     if (els.draftPromptPreview) {
       els.draftPromptPreview.textContent = sp.prompt && sp.prompt.trim()
-        ? `“${sp.prompt.trim()}”`
-        : "Describe your idea in the chat to see your shadow box dimensions, frame aperture, and cardstock swatches take shape.";
+        ? `“${sp.prompt.trim().slice(0, 62)}${sp.prompt.trim().length > 62 ? "…" : ""}”`
+        : `${wMm.toFixed(1)} × ${hMm.toFixed(1)} MM · 216 GSM COLORPLAN · DRAG TO TILT`;
     }
 
     if (els.draftSpecPills) {
@@ -2678,7 +2735,7 @@
       nowBtn.textContent = "Send Now";
       nowBtn.title = "Interrupt current step and run this instruction immediately";
       nowBtn.addEventListener("click", () => {
-        sendImmediatelyAndSteer(item.text, { fromQueueId: item.id });
+        sendImmediatelyAndSteer(item.text, { fromQueueId: item.id, explicitRegions: item.regions || null });
       });
 
       const editBtn = document.createElement("button");
@@ -2722,8 +2779,8 @@
         els.chatSendBtn.textContent = state.messageQueue.length ? `Queue (${state.messageQueue.length + 1})` : "Queue";
         els.chatSendBtn.title = "Add to message queue — runs automatically after current step (Enter)";
       } else {
-        els.chatSendBtn.textContent = "Send";
-        els.chatSendBtn.title = "Send message (Enter)";
+        els.chatSendBtn.textContent = "Cut Brief \u21B5";
+        els.chatSendBtn.title = "Submit VibeCut relief brief (Enter)";
       }
     }
     if (els.chatSendNowBtn) {
@@ -2735,17 +2792,42 @@
     }
   }
 
-  function enqueueUserMessage(rawText) {
-    const text = String(rawText != null ? rawText : (els.chatInput ? els.chatInput.value : "")).trim();
+  function snapshotRegionsList(regions) {
+    if (!Array.isArray(regions) || !regions.length) return null;
+    return regions.map((p) => ({
+      ...p,
+      bbox_1000: Array.isArray(p.bbox_1000) ? [...p.bbox_1000] : [250, 250, 550, 550],
+    }));
+  }
+
+  function enqueueUserMessage(rawText, explicitRegions = null) {
+    const rawMsg = String(rawText != null ? rawText : (els.chatInput ? els.chatInput.value : "")).trim();
+    const activeRegions = Array.isArray(explicitRegions)
+      ? explicitRegions
+      : instruments && typeof instruments.getActiveRegionAnnotations === "function"
+        ? instruments.getActiveRegionAnnotations()
+        : [];
+    const fallbackRegMsg =
+      !rawMsg && activeRegions.length
+        ? activeRegions
+            .map((r) => `Region #${r.id} (${r.label}): ${r.comment || "refine highlighted area"}`)
+            .join("; ")
+        : "";
+    const text = rawMsg || fallbackRegMsg;
     if (!text) return null;
     if (els.chatInput && rawText == null) {
       els.chatInput.value = "";
       autoResizeChatInput();
     }
+    const regionsSnap = snapshotRegionsList(activeRegions);
+    if (regionsSnap && instruments && typeof instruments.clearRegionAnnotations === "function") {
+      instruments.clearRegionAnnotations();
+    }
     hideWelcome();
     const item = {
       id: state.nextQueueId++,
       text,
+      regions: regionsSnap,
       createdAt: Date.now(),
     };
     state.messageQueue.push(item);
@@ -2792,33 +2874,62 @@
     }
   }
 
-  function sendImmediatelyAndSteer(rawText = null, { fromQueueId = null } = {}) {
+  function sendImmediatelyAndSteer(rawText = null, { fromQueueId = null, explicitRegions = null } = {}) {
     let text = "";
+    let regions = snapshotRegionsList(explicitRegions);
     if (fromQueueId != null) {
       const removed = removeQueuedMessage(fromQueueId);
       text = String(rawText != null ? rawText : (removed ? removed.text : "")).trim();
+      if (!regions && removed && removed.regions) {
+        regions = snapshotRegionsList(removed.regions);
+      }
     } else if (rawText != null) {
       text = String(rawText).trim();
     } else {
       const typed = els.chatInput ? String(els.chatInput.value || "").trim() : "";
-      if (typed) {
-        text = typed;
-        els.chatInput.value = "";
-        autoResizeChatInput();
+      const liveRegions =
+        !regions && instruments && typeof instruments.getActiveRegionAnnotations === "function"
+          ? instruments.getActiveRegionAnnotations()
+          : [];
+      if (typed || liveRegions.length) {
+        const fallbackRegMsg =
+          !typed && liveRegions.length
+            ? liveRegions
+                .map((r) => `Region #${r.id} (${r.label}): ${r.comment || "refine highlighted area"}`)
+                .join("; ")
+            : "";
+        text = typed || fallbackRegMsg;
+        if (liveRegions.length) {
+          regions = snapshotRegionsList(liveRegions);
+          if (instruments && typeof instruments.clearRegionAnnotations === "function") {
+            instruments.clearRegionAnnotations();
+          }
+        }
+        if (els.chatInput) {
+          els.chatInput.value = "";
+          autoResizeChatInput();
+        }
       } else if (state.messageQueue.length > 0) {
         const first = state.messageQueue.shift();
         renderMessageQueueTray();
         text = first ? first.text : "";
+        regions = first && first.regions ? snapshotRegionsList(first.regions) : null;
       }
     }
     if (!text) return;
 
+    if (state.queueDrainTimer) {
+      clearTimeout(state.queueDrainTimer);
+      state.queueDrainTimer = null;
+    }
+
     if (!state.busy) {
-      handleChatSend(text);
+      handleChatSend(text, regions);
       return;
     }
 
     state.immediateSteerMessage = text;
+    state.immediateSteerRegions = regions;
     abortActiveInFlightWork(`Interrupted active run to apply immediate instruction: "${text.slice(0, 72)}"`);
     const interruptedTrace = consumeActiveTraceSnapshot();
     if (interruptedTrace && els.chatMessages) {
@@ -2869,8 +2980,10 @@
       if (state.busy) return;
       if (state.immediateSteerMessage) {
         const msg = state.immediateSteerMessage;
+        const regs = state.immediateSteerRegions;
         state.immediateSteerMessage = null;
-        handleChatSend(msg);
+        state.immediateSteerRegions = null;
+        handleChatSend(msg, regs);
         return;
       }
       if (state.messageQueue.length > 0) {
@@ -2878,7 +2991,7 @@
         renderMessageQueueTray();
         syncComposerBusyAndQueueUi();
         if (nextItem && nextItem.text) {
-          handleChatSend(nextItem.text);
+          handleChatSend(nextItem.text, nextItem.regions || null);
         }
       }
     }, 10);
@@ -3634,11 +3747,23 @@
    * Assistant Turn + Studio Tool Execution
    * ------------------------------------------------------------------ */
 
-  async function handleChatSend(rawMessage) {
+  async function handleChatSend(rawMessage, explicitRegions = null) {
     const message = String(rawMessage != null ? rawMessage : (els.chatInput ? els.chatInput.value : "")).trim();
-    if (!message) return;
+    const activeRegions = Array.isArray(explicitRegions)
+      ? explicitRegions
+      : instruments && typeof instruments.getActiveRegionAnnotations === "function"
+        ? instruments.getActiveRegionAnnotations()
+        : [];
+    const fallbackRegMsg =
+      !message && activeRegions.length
+        ? activeRegions
+            .map((r) => `Region #${r.id} (${r.label}): ${r.comment || "refine highlighted area"}`)
+            .join("; ")
+        : "";
+    const effectiveMessage = message || fallbackRegMsg;
+    if (!effectiveMessage) return;
     if (state.busy) {
-      enqueueUserMessage(message);
+      enqueueUserMessage(effectiveMessage, activeRegions);
       if (els.chatInput && rawMessage == null) {
         els.chatInput.value = "";
         autoResizeChatInput();
@@ -3650,29 +3775,40 @@
       autoResizeChatInput();
     }
 
-    appendUserMessage(message);
-    setBusy(true, "Thinking through your craft brief…", "Consulting paper-craft & Cricut Joy Xtra studio rules");
+    appendUserMessage(effectiveMessage);
+    setBusy(
+      true,
+      activeRegions.length ? "VIBECUT // Applying Nano Banana spatial callouts…" : "VIBECUT // Analyzing relief brief…",
+      activeRegions.length ? `${activeRegions.length} spatial region callout(s) pinned` : "Consulting VibeCut 1:1 peel & Joy Xtra blade physics"
+    );
     upsertTraceStage("brief", "Brief", "active");
+    if (activeRegions.length) {
+      recordTraceStep("Reticle", `Pinned ${activeRegions.length} spatial Nano Banana callout(s)`);
+    }
 
     const seq = ++state.requestSeq;
     const turnController = typeof AbortController === "function" ? new AbortController() : null;
     state.chatTurnAbortController = turnController;
     const apiKey = (els.geminiKeyInput && els.geminiKeyInput.value.trim()) || null;
     try {
+      const turnBody = {
+        message: effectiveMessage,
+        project_id: state.currentProject ? state.currentProject.project_id : null,
+        draft_spec: state.draftSpec,
+        history: state.chatHistory.slice(-8),
+        sample_id: state.selectedSampleId,
+        api_key: apiKey,
+        dirty_controls: Array.from(state.dirtyControls),
+        revealed_controls: Array.from(state.revealedControls),
+      };
+      if (activeRegions.length) {
+        turnBody.region_annotations = activeRegions;
+      }
       const resp = await apiFetch("/api/chat/turn", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         ...(turnController ? { signal: turnController.signal } : {}),
-        body: JSON.stringify({
-          message,
-          project_id: state.currentProject ? state.currentProject.project_id : null,
-          draft_spec: state.draftSpec,
-          history: state.chatHistory.slice(-8),
-          sample_id: state.selectedSampleId,
-          api_key: apiKey,
-          dirty_controls: Array.from(state.dirtyControls),
-          revealed_controls: Array.from(state.revealedControls),
-        }),
+        body: JSON.stringify(turnBody),
       });
       if (state.chatTurnAbortController === turnController) state.chatTurnAbortController = null;
       if (seq !== state.requestSeq) return;
@@ -3709,9 +3845,16 @@
       if (tc.auto_run && tc.tool && tc.tool !== "none" && tc.tool !== "inspect_cut_readiness") {
         recordTraceStep(routerLabel, `Auto-dispatching procedure: ${tc.tool}`);
         appendAssistantMessage(resp.assistant_message, {
-          meta: resp.used_llm ? `Studio Director · ${resp.model_used}` : "Studio Assistant",
+          meta: resp.used_llm ? `VIBECUT DIRECTOR · ${resp.model_used}` : "VIBECUT // DIRECTOR",
         });
-        await executeAssistantTool(tc.tool, tc.args || {}, message, tc.label);
+        const mergedToolArgs = { ...(tc.args || {}) };
+        if (activeRegions.length && !mergedToolArgs.region_annotations) {
+          mergedToolArgs.region_annotations = activeRegions;
+        }
+        const completedOk = await executeAssistantTool(tc.tool, mergedToolArgs, effectiveMessage, tc.label);
+        if (completedOk && activeRegions.length && instruments && typeof instruments.clearRegionAnnotations === "function") {
+          instruments.clearRegionAnnotations();
+        }
       } else {
         recordTraceStep(routerLabel, tc.tool && tc.tool !== "none" ? `Completed ${tc.tool}` : "Clarifying craft intent before generating geometry");
         const completedTrace = consumeActiveTraceSnapshot();
@@ -3740,7 +3883,7 @@
             ? resp.suggested_questions
             : resp.quick_replies;
         appendAssistantMessage(resp.assistant_message, {
-          meta: resp.used_llm ? `Studio Director · ${resp.model_used}` : "Studio Assistant",
+          meta: resp.used_llm ? `VIBECUT DIRECTOR · ${resp.model_used}` : "VIBECUT // DIRECTOR",
           briefSpec: null,
           suggestedAction: resp.suggested_action,
           quickReplies: chips,
@@ -3816,11 +3959,11 @@
     };
     const stage = args.stage || stageMap[toolName] || "source";
     const defaultLabels = {
-      source: "Sketching concept mockup…",
-      adapted: "Translating into flat cardstock layers…",
-      build: "Building cut-ready shadow box & verifying Joy Xtra physics…",
+      source: "VIBECUT // Sketching concept mockup…",
+      adapted: "VIBECUT // Translating into flat cardstock strata…",
+      build: "VIBECUT // Compiling 1:1 cut paths & verifying Joy Xtra physics…",
     };
-    setBusy(true, customLabel || defaultLabels[stage] || "Working in studio…", formatBriefLine(state.draftSpec));
+    setBusy(true, customLabel || defaultLabels[stage] || "VIBECUT // Compiling…", formatBriefLine(state.draftSpec));
 
     const seq = ++state.requestSeq;
     const apiKey = (els.geminiKeyInput && els.geminiKeyInput.value.trim()) || null;
@@ -3838,6 +3981,9 @@
       api_key: apiKey,
       force_regenerate: Boolean(args.force_regenerate),
     };
+    if (Array.isArray(args.region_annotations) && args.region_annotations.length) {
+      payload.region_annotations = args.region_annotations;
+    }
 
     try {
       const done = await streamSseRequest(
@@ -3849,7 +3995,7 @@
         },
         { onEvent: handleStreamActivityEvent }
       );
-      if (seq !== state.requestSeq) return;
+      if (seq !== state.requestSeq) return false;
       const proj = done.project || done.bundle;
       const stageTrace = consumeActiveTraceSnapshot(proj);
       setBusy(false);
@@ -3866,12 +4012,13 @@
         });
         loadProjects();
       }
+      return true;
     } catch (err) {
-      if (seq !== state.requestSeq) return;
+      if (seq !== state.requestSeq) return false;
       setBusy(false);
       if (err && err.name === "AbortError") {
         showToast("Cancelled in-progress studio job.", "info");
-        return;
+        return false;
       }
       if (err && err.payload && Array.isArray(err.payload.severe_defects) && err.payload.severe_defects.length) {
         const failedBundle = err.payload.project || err.payload.bundle;
@@ -3944,11 +4091,11 @@
   function syncLightTableHeader(proj = state.currentProject) {
     if (!proj) {
       if (els.projectIdLabel) {
-        els.projectIdLabel.textContent = "Studio Light Table";
+        els.projectIdLabel.textContent = "01 // 1:1 CALIBRATED LIGHT TABLE";
         els.projectIdLabel.title = "";
       }
       if (els.stageSubtitle) {
-        els.stageSubtitle.textContent = "Live cardstock preview & physical inspection surface";
+        els.stageSubtitle.textContent = "1:1 Joy Xtra optical mat · 6-strata 3D specimen · spatial Nano Banana reticle";
       }
       return;
     }
@@ -3994,6 +4141,9 @@
       } else {
         renderExportVmPreflight(null, "Virtual Cricut: Pending");
       }
+    }
+    if (instruments && typeof instruments.onTabSwitched === "function") {
+      instruments.onTabSwitched(tabId);
     }
   }
 
@@ -4091,6 +4241,9 @@
     }
 
     renderArtifactFlipStrip(proj);
+    if (instruments && typeof instruments.onArtifactFocused === "function") {
+      instruments.onArtifactFocused();
+    }
   }
 
   function renderArtifactFlipStrip(proj) {
@@ -4250,6 +4403,9 @@
       renderExportVmPreflight(null, "Virtual Cricut: Pending");
     }
     renderSavedProjectsList();
+    if (instruments && typeof instruments.onProjectRendered === "function") {
+      instruments.onProjectRendered(bundle, { prevProjectId });
+    }
   }
 
   function renderQaChecks(bundle) {
@@ -4834,7 +4990,7 @@
         els.serverStatusPill.classList.add("status-pill--ok");
       }
       if (els.serverStatusText) {
-        els.serverStatusText.textContent = state.hasGeminiKey ? "Studio Ready · Gemini Live" : "Studio Ready · Offline";
+        els.serverStatusText.textContent = state.hasGeminiKey ? "Studio Ready · Gemini" : "Studio Ready · Local";
       }
       if (els.geminiKeyHint) {
         els.geminiKeyHint.textContent = state.hasGeminiKey
@@ -5399,8 +5555,13 @@
 
   function startNewCraftSession() {
     if (state.busy) return;
+    if (state.queueDrainTimer) {
+      clearTimeout(state.queueDrainTimer);
+      state.queueDrainTimer = null;
+    }
     clearMessageQueue();
     state.immediateSteerMessage = null;
+    state.immediateSteerRegions = null;
     state.activeTrace = null;
     state.currentProject = null;
     state.selectedSampleId = null;
@@ -5416,6 +5577,7 @@
     state.heroObjects = [];
     state.showAllControls = false;
     state.sidebarOpen = false;
+    state.lightTablePeekOpen = false;
     clearUploadedFile(false);
     clearOptimizedPrompt();
     syncControlsFromDraftSpec(state.draftSpec);
@@ -5425,7 +5587,7 @@
 
     if (els.chatMessages) els.chatMessages.innerHTML = "";
     if (els.chatWelcome) els.chatWelcome.classList.remove("hidden");
-    setSessionPill("New Craft Session", "New Craft Session");
+    setSessionPill("JOB // VC-001 · SPECIMEN DESK", "VIBECUT // NEW SPECIMEN");
     state.compareSplitMode = false;
     syncLightTableHeader(null);
     if (els.projectVersionBadge) els.projectVersionBadge.classList.add("hidden");
@@ -5451,6 +5613,9 @@
     if (els.openBlueprintFullLink) els.openBlueprintFullLink.classList.add("hidden");
     switchPreviewTab("25d");
     renderLivePaperSpecPreview(state.draftSpec);
+    if (instruments && typeof instruments.onProjectRendered === "function") {
+      instruments.onProjectRendered(null);
+    }
     syncEmergentSidebar();
     if (els.chatInput) els.chatInput.focus();
   }
@@ -5922,13 +6087,110 @@
    * Boot
    * ------------------------------------------------------------------ */
 
+  function initWorkbenchInstruments() {
+    const mod = typeof window !== "undefined" ? window.VibeCutInstruments : null;
+    if (!mod || typeof mod.createController !== "function") return;
+    instruments = mod.createController({
+      getCurrentProject: () => state.currentProject,
+      getDraftSpec: () => state.draftSpec,
+      getSwatchCatalog: () => state.swatchCatalog || [],
+      getFocusedArtifactKey: () => state.focusedArtifactKey,
+      getActiveTab: () => state.activePreviewTab,
+      isCompareSplit: () => Boolean(state.compareSplitMode),
+      fetchArtifactText: (url, ver) => fetchArtifactText(url, ver),
+      switchTab: (tabId) => switchPreviewTab(tabId),
+      toast: (msg, kind) => showToast(msg, kind),
+      openLightTablePreview: () => {
+        state.lightTablePeekOpen = true;
+        renderLivePaperSpecPreview(state.draftSpec);
+        syncWorkspaceLayout();
+      },
+      toggleLightTablePeek: () => {
+        state.lightTablePeekOpen = !state.lightTablePeekOpen;
+        renderLivePaperSpecPreview(state.draftSpec);
+        syncWorkspaceLayout();
+      },
+      patchDraftSpec: (patch, dirtyKey = null) => {
+        const next = { ...state.draftSpec, ...(patch || {}) };
+        if (patch && patch.size_preset && SIZE_PRESETS[patch.size_preset]) {
+          next.w_mm = SIZE_PRESETS[patch.size_preset].w;
+          next.h_mm = SIZE_PRESETS[patch.size_preset].h;
+        }
+        state.draftSpec = next;
+        clearOptimizedPrompt();
+        syncControlsFromDraftSpec(state.draftSpec);
+        if (dirtyKey) recomputeDirtyControls(dirtyKey);
+        if (IS_MCP_APP_HOST) {
+          mcpUpdateModelContext([
+            {
+              type: "text",
+              text: `Updated VibeCut Light-Table CraftSpec: ${formatBriefLine(state.draftSpec)}`,
+              _meta: { "com.google.antigravity/ui": { label: formatBriefLine(state.draftSpec) } },
+            },
+          ]).catch(() => {});
+        }
+      },
+      quickRecolorLayer: (layerIdx, hexColor) => {
+        state.pendingLayerSwaps = { [layerIdx]: hexColor };
+        applyPendingLayerSwaps(false);
+      },
+      saveRegionAnnotations: (projectId, pins, targetArtifact) =>
+        apiFetch(`/api/projects/${encodeURIComponent(projectId)}/annotations`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ region_annotations: pins, target_artifact: targetArtifact }),
+        }),
+      syncHostContextForRegions: (pins, calloutUrl) => {
+        if (!IS_MCP_APP_HOST) return;
+        if (!Array.isArray(pins) || !pins.length) {
+          mcpUpdateModelContext([]).catch(() => {});
+          return;
+        }
+        const pid = state.currentProject && state.currentProject.project_id;
+        const summary = pins
+          .map((p) => `#${p.id} ${p.label} bbox_1000=[${p.bbox_1000.join(",")}]: "${p.comment || "highlighted"}"`)
+          .join("; ");
+        mcpUpdateModelContext([
+          {
+            type: "text",
+            text: `VibeCut Spatial Region Highlights on ${pid || "draft"} (${calloutUrl || "region_callout.png"}): ${summary}. Pass both source.png and region_callout.png to Nano Banana (image-generator) for localized editing.`,
+            _meta: {
+              "com.google.antigravity/ui": {
+                label: `${pins.length} Mockup Highlight${pins.length === 1 ? "" : "s"}`,
+                description: summary,
+              },
+            },
+          },
+        ]).catch(() => {});
+      },
+      applyHighlightedRegionsWithNanoBanana: async (commentedPins) => {
+        const msg = commentedPins
+          .map((p) => `Highlighted Region #${p.id} (${p.label}): ${p.comment}`)
+          .join(" · ");
+        await handleChatSend(msg, commentedPins);
+      },
+      saveUiPrefs: (prefs) => {
+        if (IS_MCP_APP_HOST) {
+          mcpCallServerTool("vibecut_app_save_ui_prefs", prefs || {}).catch(() => {});
+        }
+      },
+    });
+    instruments.init();
+  }
+
   function init() {
     if (IS_MCP_APP_HOST) {
+      if (typeof document !== "undefined" && document.documentElement && document.documentElement.classList) {
+        document.documentElement.classList.add("is-mcp-host");
+      }
+      if (els.mcpToggleChatDeckBtn) els.mcpToggleChatDeckBtn.classList.remove("hidden");
+      state.lightTablePeekOpen = true;
       initMcpAppBridge().catch(() => {});
     }
     initThemeSync();
     initTopbarResizeSync();
     ensureExportVmPreflightCard();
+    initWorkbenchInstruments();
     bindEvents();
     syncControlsFromDraftSpec(state.draftSpec);
     syncEmergentSidebar();

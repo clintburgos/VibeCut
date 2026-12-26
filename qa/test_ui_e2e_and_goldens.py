@@ -261,16 +261,22 @@ def _create_deterministic_mock_app() -> Tuple[FastAPI, Dict[str, Any]]:
         "resume_calls": [],
         "cricut_send_calls": [],
         "stage_calls": [],
+        "annotation_calls": [],
+        "recolor_calls": [],
     }
 
     png_source = _make_stub_png((27, 42, 74), (246, 241, 227), (200, 35, 44), "source")
     png_adapted = _make_stub_png((27, 67, 44), (212, 150, 42), (246, 241, 227), "adapted")
     png_25d = _make_stub_png((32, 26, 22), (200, 35, 44), (27, 67, 44), "preview_25d")
     png_bp = _make_stub_png((245, 240, 230), (30, 77, 59), (179, 131, 43), "blueprint")
+    png_callout = _make_stub_png((20, 30, 54), (255, 45, 85), (255, 214, 10), "callout")
     svg_stub = (
         '<svg xmlns="http://www.w3.org/2000/svg" width="127.00mm" height="177.80mm" viewBox="0 0 360 504">'
         '<g id="L00_Base"><path fill="#1B2A4A" d="M 0 0 L 360 0 L 360 504 L 0 504 Z"/></g>'
-        '<g id="L01_Tree"><path fill="#1B432C" d="M 40 40 L 320 40 L 320 464 L 40 464 Z"/></g></svg>'
+        '<g id="L01_Garland"><path fill="#1B432C" d="M 28 54 L 332 54 L 332 470 L 28 470 Z M 90 120 L 270 120 L 270 420 L 90 420 Z" fill-rule="evenodd"/></g>'
+        '<g id="L02_Stockings"><path fill="#C8232C" d="M 105 240 L 165 240 L 165 360 L 105 360 Z M 205 240 L 265 240 L 265 360 L 205 360 Z"/></g>'
+        '<g id="L03_Frame"><path fill="#F6F1E3" d="M 0 0 L 360 0 L 360 504 L 0 504 Z M 46 86 L 314 86 L 314 452 L 46 452 Z" fill-rule="evenodd"/></g>'
+        "</svg>"
     ).encode("utf-8")
 
     passing_proj: Dict[str, Any] = {
@@ -486,7 +492,50 @@ def _create_deterministic_mock_app() -> Tuple[FastAPI, Dict[str, Any]]:
             body.get("sample_id"),
             dirty_controls=body.get("dirty_controls"),
             revealed_controls=body.get("revealed_controls"),
+            region_annotations=body.get("region_annotations"),
         )
+
+    @app.post("/api/projects/{pid}/annotations")
+    async def save_annotations(pid: str, request: Request) -> Any:
+        body = await request.json()
+        pins = prod_app.normalize_region_annotations(body.get("region_annotations"))
+        state_box["annotation_calls"].append({"project_id": pid, "region_annotations": pins})
+        p = projects_db.get(pid)
+        if not p:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        files = dict(p.get("files") or {})
+        if pins:
+            files["region_callout"] = f"/api/projects/{pid}/files/region_callout.png"
+        else:
+            files.pop("region_callout", None)
+        p = {**p, "region_annotations": pins, "files": files}
+        projects_db[pid] = p
+        return {
+            "project_id": pid,
+            "region_annotations": pins,
+            "region_callout_url": files.get("region_callout"),
+            "project": p,
+        }
+
+    @app.post("/api/projects/{pid}/recolor-layers/stream")
+    async def recolor_stream(pid: str, request: Request) -> StreamingResponse:
+        body = await request.json()
+        state_box["recolor_calls"].append({"project_id": pid, **body})
+        p = projects_db.get(pid)
+        if p:
+            ov = body.get("layer_color_overrides") or {}
+            next_sw = []
+            for sw in p.get("swatches") or []:
+                lidx_str = str(sw.get("layer_idx"))
+                if lidx_str in ov and ov[lidx_str]:
+                    hx = str(ov[lidx_str]).upper()
+                    next_sw.append({**sw, "swatch_hex": hx, "swatch_name": prod_app.swatch_name_for_hex(hx) or hx})
+                else:
+                    next_sw.append(sw)
+            p = {**p, "version": int(p.get("version", 1)) + 1, "swatches": next_sw}
+            projects_db[pid] = p
+        ev = json.dumps({"type": "complete", "bundle": p})
+        return StreamingResponse(iter([f"data: {ev}\n\n"]), media_type="text/event-stream")
 
     @app.post("/api/projects/stage/stream")
     async def stage_stream(request: Request) -> StreamingResponse:
@@ -620,6 +669,8 @@ def _create_deterministic_mock_app() -> Tuple[FastAPI, Dict[str, Any]]:
             return Response(content=png_25d, media_type="image/png")
         if fname == "assembly_blueprint.png":
             return Response(content=png_bp, media_type="image/png")
+        if fname == "region_callout.png":
+            return Response(content=png_callout, media_type="image/png")
         if fname == "3d_explorer.html":
             return Response(content=_make_stub_3d_html(pid), media_type="text/html")
         if fname == "cricut_joy_xtra.svg":
@@ -666,6 +717,66 @@ def _assert_or_update_golden(name: str, png_bytes: bytes, update_goldens: bool) 
             f"Saved diagnostics under {DIFFS_DIR.relative_to(ROOT)}/"
         )
     print(f"  [GOLDEN OK] {name} (diff={diff_frac * 100:.3f}%, mae={mae:.3f})")
+
+
+def _assert_swiss_industrial_css_invariants(cdp: _CdpClient, label: str) -> None:
+    """Enforce Swiss Die-Cut Industrialism CSS invariants: border-radius <= 4px, zero 999px pills, and Vermilion vs Emerald chromatic separation."""
+    audit = cdp.eval_js("""
+        const selectors = [
+          'button', 'input:not([type="range"]):not([type="checkbox"]):not([type="radio"])', 'select', 'textarea',
+          '.session-pill', '.status-pill', '.count-badge', '.version-badge', '.qa-pill',
+          '.trust-badge', '.hero-obj-pill', '.spec-chip', '.meta-pill', '.msg-bubble',
+          '.quick-reply-pill', '.tool-activity-card', '.tool-progress-track', '.tool-stage-pill',
+          '.tool-trace-tag', '.tool-live-preview-img', '.thinking-trace-details',
+          '.chat-queue-tray', '.chat-queue-item', '.chat-queue-badge', '.composer-send-now-btn',
+          '.workbench-card', '.mockup-card', '.stage-tab', '.lt-pill-btn', '.lt-annotate-btn',
+          '.region-pin-chip', '.region-comment-popover', '.mat-queue-item', '.bench-ritual-card',
+          '.tactile-spec-token', '.idea-card', '.palette-chip', '.finish-badge', '.qa-check-item'
+        ];
+        const seen = new Set();
+        const radiusViolations = [];
+        for (const sel of selectors) {
+          for (const el of document.querySelectorAll(sel)) {
+            if (seen.has(el)) continue;
+            seen.add(el);
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            // Skip tiny 1:1 pinhole circles (<= 20x20px)
+            if (r.width <= 20 && r.height <= 20 && Math.abs(r.width - r.height) <= 2) continue;
+            const cs = getComputedStyle(el);
+            if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+            for (const prop of ['borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomLeftRadius', 'borderBottomRightRadius']) {
+              const raw = cs[prop] || '0px';
+              const px = parseFloat(raw);
+              if (Number.isFinite(px) && px > 4.05) {
+                radiusViolations.push(`${el.tagName.toLowerCase()}#${el.id || ''}.${(el.className && String(el.className).split(' ')[0]) || ''} ${prop}=${raw}`);
+                break;
+              }
+            }
+          }
+        }
+        const parseRgb = (s) => {
+          const m = String(s || '').match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
+          return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+        };
+        const sendBtn = document.getElementById('chat-send-btn');
+        const sendBg = sendBtn ? parseRgb(getComputedStyle(sendBtn).backgroundColor) : null;
+        const okDot = document.querySelector('#server-status-pill.status-pill--ok .status-dot');
+        const dotBg = okDot ? parseRgb(getComputedStyle(okDot).backgroundColor) : null;
+        return {
+          checkedCount: seen.size,
+          radiusViolations: radiusViolations.slice(0, 12),
+          sendBg,
+          dotBg,
+        };
+    """)
+    assert not audit["radiusViolations"], f"[{label}] Swiss Die-Cut border-radius > 4px violation(s): {audit['radiusViolations']}"
+    if audit["sendBg"]:
+        r_s, g_s, b_s = audit["sendBg"]
+        assert r_s >= 190 and r_s > g_s + 110 and g_s >= b_s, f"[{label}] Primary CTA must use Signal Vermilion, got rgb={audit['sendBg']}"
+    if audit["dotBg"]:
+        r_d, g_d, _b_d = audit["dotBg"]
+        assert g_d > r_d + 40, f"[{label}] Ready status indicator must use Calibration Emerald, got rgb={audit['dotBg']}"
 
 
 # ---------------------------------------------------------------------------
@@ -797,19 +908,32 @@ def run_suite(update_goldens: bool = False) -> int:
                 const sb = document.getElementById('studio-controls-drawer');
                 const st = document.getElementById('stage-pane');
                 const imgs = document.querySelectorAll('#chat-pane img').length;
+                const allImgs = Array.from(document.querySelectorAll('img'));
+                const visibleImgs = allImgs.filter(im => {
+                  const r = im.getBoundingClientRect();
+                  return r.width > 0 && r.height > 0 && getComputedStyle(im).display !== 'none';
+                }).length;
+                const eagerSrcImgs = allImgs.filter(im => Boolean(im.getAttribute('src'))).length;
                 return {
                   minimal: main.classList.contains('atelier-main--minimal'),
                   sbHidden: sb.classList.contains('hidden'),
                   stHidden: st.classList.contains('hidden'),
                   imgs,
+                  visibleImgs,
+                  eagerSrcImgs,
+                  strataPlanes: document.querySelectorAll('#boot-3d-rig .boot-strata-plane').length,
+                  specimenSvgs: document.querySelectorAll('.idea-card .idea-specimen-svg').length,
+                  brandHasVibecut: (document.querySelector('.brand-wordmark')?.textContent || '').includes('VIBECUT'),
                   overflow: document.documentElement.scrollWidth > window.innerWidth,
                   theme: document.documentElement.dataset.theme,
                 };
             """)
-            assert j1["minimal"] and j1["sbHidden"] and j1["stHidden"], f"Journey 1 blank canvas failed: {j1}"
-            assert j1["imgs"] == 0, f"Journey 1 eager thumbnail spam detected: {j1['imgs']} images"
+            assert j1["minimal"] and j1["sbHidden"] and not j1["stHidden"], f"Journey 1 Always-Alive VibeCut cutting table failed: {j1}"
+            assert j1["strataPlanes"] == 6 and j1["specimenSvgs"] == 4 and j1["brandHasVibecut"], f"Journey 1 3D strata / VibeCut brand missing: {j1}"
+            assert j1["imgs"] == 0 and j1["visibleImgs"] == 0 and j1["eagerSrcImgs"] == 0, f"Journey 1 eager raster image detected on blank boot: {j1}"
             assert not j1["overflow"], f"Journey 1 horizontal overflow at 1440x900: {j1}"
             assert j1["theme"] == "dark"
+            _assert_swiss_industrial_css_invariants(cdp, "Journey 1 Boot Dark")
             _assert_or_update_golden("01_minimal_entry_1440_dark.png", cdp.screenshot_png(), update_goldens)
 
             # Light mode 1440x900
@@ -822,15 +946,26 @@ def run_suite(update_goldens: bool = False) -> int:
             cdp.eval_js("location.reload();")
             cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
             assert cdp.eval_js("return document.documentElement.dataset.theme === 'light';")
+            _assert_swiss_industrial_css_invariants(cdp, "Journey 1 Boot Light")
             _assert_or_update_golden("02_minimal_entry_1440_light.png", cdp.screenshot_png(), update_goldens)
 
-            # 1024x768 Dark mode
+            # 1024x768 Dark & Light mode
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
             cdp.set_viewport(1024, 768)
             cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
             assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            assert cdp.eval_js("return document.querySelectorAll('#welcome-tactile-tokens .tactile-spec-token').length >= 5;")
+            assert cdp.eval_js("return document.querySelectorAll('.idea-card .idea-swatch-fan').length === 4;")
             _assert_or_update_golden("03_minimal_entry_1024_dark.png", cdp.screenshot_png(), update_goldens)
-            print("[PASS] Journey 1: Minimal Blank-Canvas Entry (1440 Dark, 1440 Light, 1024 Dark)")
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("03b_minimal_entry_1024_light.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            print("[PASS] Journey 1: Minimal Drafting-Desk Entry & Tactile Spec Tokens (1440 & 1024 Dark + Light)")
 
             # ---------------------------------------------------------------
             # Journey 2: Open-Ended Prompt -> Clarify -> Progressive Control Emergence
@@ -856,7 +991,7 @@ def run_suite(update_goldens: bool = False) -> int:
                 };
             """)
             assert not j2["sbHidden"], "Emergent sidebar should appear once clarifying controls are revealed"
-            assert j2["stHidden"], "Light Table should stay hidden during clarify turn before mockup"
+            assert not j2["stHidden"], "VibeCut 1:1 Cutting Mat & 3D Specimen stage stays alive during clarify turn"
             assert set(["size", "frame_shape", "palette"]).issubset(set(j2["visKeys"])), f"Expected core clarified controls, got {j2['visKeys']}"
             assert "enable_pen_accents" not in j2["visKeys"] and "allow_multipiece_applique" not in j2["visKeys"], f"Unrelated controls leaked: {j2['visKeys']}"
             assert not j2["overflow"]
@@ -1083,8 +1218,171 @@ def run_suite(update_goldens: bool = False) -> int:
             print("[PASS] Journey 7: Limited Palette & Paper Finish Indicators (Dark & Light)")
 
             # ---------------------------------------------------------------
-            # Journey 8: Message Queue, Send Now (Steer) & Live Thinking Traces
+            # Journey 8: Spatial Region Highlight & Nano Banana Visual Callout Flow (Dark & Light)
             # ---------------------------------------------------------------
+            cdp.set_viewport(1440, 900)
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            cdp.eval_js("""
+                const inp = document.getElementById('chat-input');
+                inp.value = 'A cozy arched winter fireplace shadow box with stockings, pine garland, and warm hearth glow';
+                document.getElementById('chat-send-btn').click();
+            """)
+            cdp.wait_for("!document.getElementById('visual-artifact-stage').classList.contains('hidden') && (document.getElementById('preview-25d-img')?.naturalWidth || 0) > 0")
+
+            # Toggle Highlight & Comment, pin Upper-Center region [160, 260, 440, 740], and capture Dark & Light goldens
+            j8_pin = cdp.eval_js("""
+                document.getElementById('stage-annotate-toggle-btn').click();
+                const layer = document.getElementById('region-annotator-layer');
+                const r = layer.getBoundingClientRect();
+                const x0 = r.left + r.width * 0.26;
+                const y0 = r.top + r.height * 0.16;
+                const x1 = r.left + r.width * 0.74;
+                const y1 = r.top + r.height * 0.44;
+                layer.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x0, clientY: y0, button: 0 }));
+                window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x1, clientY: y1 }));
+                window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x1, clientY: y1, button: 0 }));
+                const popIn = document.getElementById('region-popover-input');
+                popIn.value = 'Replace top wreath with a glowing golden crescent moon';
+                return {
+                  annotating: document.getElementById('stage-annotate-toggle-btn').classList.contains('active'),
+                  pinCount: document.querySelectorAll('#region-annotator-layer .region-box-pin').length,
+                  popoverVisible: !document.getElementById('region-comment-popover').classList.contains('hidden'),
+                  title: document.getElementById('region-popover-title').textContent,
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert j8_pin["annotating"] and j8_pin["pinCount"] == 1 and j8_pin["popoverVisible"], f"Journey 8 pin failed: {j8_pin}"
+            assert "Region #1" in j8_pin["title"] and "Upper-Center" in j8_pin["title"] and not j8_pin["overflow"]
+            _assert_swiss_industrial_css_invariants(cdp, "Journey 8 Region Reticle Dark")
+            _assert_or_update_golden("12_region_highlight_comment_1440_dark.png", cdp.screenshot_png(), update_goldens)
+
+            # Switch to Light mode while region callout & popover are active
+            cdp.eval_js("document.getElementById('theme-toggle-btn').click();")
+            cdp.wait_for("document.documentElement.dataset.theme === 'light'")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_swiss_industrial_css_invariants(cdp, "Journey 8 Region Reticle Light")
+            _assert_or_update_golden("13_region_highlight_comment_1440_light.png", cdp.screenshot_png(), update_goldens)
+
+            # Save pin -> verify composer pin chip & backend /annotations persistence, then click Apply with Nano Banana ->
+            prev_stage_calls = len(mock_state["stage_calls"])
+            cdp.eval_js("document.getElementById('region-popover-save-btn').click();")
+            cdp.wait_for("document.querySelectorAll('#composer-region-pins .region-pin-chip').length === 1")
+            assert len(mock_state["annotation_calls"]) >= 1, "Expected POST /api/projects/{id}/annotations"
+            cdp.eval_js("""
+                document.querySelector('#region-annotator-layer .region-box-pin').click();
+                document.getElementById('region-popover-apply-btn').click();
+            """)
+            cdp.wait_for("document.getElementById('composer-region-pins').classList.contains('hidden')")
+            assert len(mock_state["stage_calls"]) > prev_stage_calls
+            last_stage_call = mock_state["stage_calls"][-1]
+            assert isinstance(last_stage_call.get("region_annotations"), list) and len(last_stage_call["region_annotations"]) == 1, (
+                f"Expected region_annotations forwarded to Nano Banana stage stream, got: {last_stage_call}"
+            )
+            print("[PASS] Journey 8: Spatial Region Highlight & Nano Banana Visual Callout Flow (Dark & Light)")
+
+            # ---------------------------------------------------------------
+            # Journey 9: Optical 2700K Light-Table & CSS-3D SVG Paper-Theater + 1024x768 (Dark & Light)
+            # ---------------------------------------------------------------
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
+            cdp.set_viewport(1440, 900)
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+            cdp.eval_js("document.getElementById('toggle-projects-btn').click();")
+            cdp.wait_for("document.querySelectorAll('#saved-projects-list .project-card').length >= 2")
+            cdp.eval_js("document.querySelectorAll('#saved-projects-list .project-card')[0].click();")
+            cdp.wait_for("document.getElementById('qa-certified-pill')?.textContent?.includes('PASS')")
+
+            cdp.eval_js("""
+                document.querySelector('[data-lt-illum="warm_2700k"]').click();
+                document.querySelector('[data-lt-view="theater"]').click();
+            """)
+            cdp.wait_for("document.querySelectorAll('#paper-theater-stack svg.paper-theater-plane').length === 4")
+            j9_info = cdp.eval_js("""
+                return {
+                  illum: document.getElementById('joy-xtra-mat-bezel').dataset.illumination,
+                  planes: document.querySelectorAll('#paper-theater-stack svg.paper-theater-plane').length,
+                  dockTabs: document.querySelectorAll('#swatch-dock-fan .dock-paper-tab').length,
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert j9_info["illum"] == "warm_2700k" and j9_info["planes"] == 4 and j9_info["dockTabs"] == 4 and not j9_info["overflow"], j9_info
+            _assert_or_update_golden("14_paper_theater_2700k_1440_dark.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("document.getElementById('theme-toggle-btn').click();")
+            cdp.wait_for("document.documentElement.dataset.theme === 'light'")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("15_paper_theater_2700k_1440_light.png", cdp.screenshot_png(), update_goldens)
+
+            # Verify 1024x768 Light & Dark on active Paper-Theater Light-Table
+            cdp.set_viewport(1024, 768)
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("16_paper_theater_2700k_1024_light.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); document.documentElement.dataset.theme = 'dark';")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("17_paper_theater_2700k_1024_dark.png", cdp.screenshot_png(), update_goldens)
+            print("[PASS] Journey 9: Optical 2700K Light-Table & CSS-3D SVG Paper-Theater (1440 & 1024 Dark + Light)")
+
+            # ---------------------------------------------------------------
+            # Journey 10: Bench Assembly Choreographer + Face-Down Foam Flip + Z-Rebate/Squint/Mat Queue
+            # ---------------------------------------------------------------
+            cdp.set_viewport(1440, 900)
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"bom\"]').click();")
+            j10_bom = cdp.eval_js("""
+                return {
+                  zRebateVisible: !document.getElementById('z-rebate-gauge-card').classList.contains('hidden'),
+                  zRebateText: document.getElementById('z-rebate-gauge-card').textContent,
+                  squintVisible: !document.getElementById('squint-contrast-strip').classList.contains('hidden'),
+                  squintPairs: document.querySelectorAll('#squint-contrast-strip .squint-pair-chip').length,
+                };
+            """)
+            assert j10_bom["zRebateVisible"] and "SANNAHED" in j10_bom["zRebateText"] and j10_bom["squintVisible"] and j10_bom["squintPairs"] == 3, j10_bom
+            _assert_swiss_industrial_css_invariants(cdp, "Journey 10 Stash & QA")
+
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"export\"]').click();")
+            assert cdp.eval_js("return !document.getElementById('cricut-mat-queue-card').classList.contains('hidden') && document.querySelectorAll('#cricut-mat-queue-grid .mat-queue-item').length === 4;")
+
+            cdp.eval_js("document.querySelector('[data-preview-tab=\"blueprint\"]').click();")
+            cdp.wait_for("!document.getElementById('bench-assembly-player').classList.contains('hidden')")
+            cdp.eval_js("""
+                document.getElementById('bench-next-btn').click();
+                document.getElementById('bench-flip-toggle-btn').click();
+            """)
+            j10_bench = cdp.eval_js("""
+                return {
+                  stepText: document.querySelector('.bench-step-kicker')?.textContent || '',
+                  mirrored: document.getElementById('bench-sheet-canvas')?.classList.contains('mirrored'),
+                  bannerText: document.getElementById('bench-flip-banner')?.textContent || '',
+                  hasFoamRim: Boolean(document.querySelector('.bench-foam-rim-overlay')),
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                };
+            """)
+            assert "Step 2 of 4" in j10_bench["stepText"] and j10_bench["mirrored"] and "MIRRORED" in j10_bench["bannerText"] and j10_bench["hasFoamRim"] and not j10_bench["overflow"], j10_bench
+            _assert_swiss_industrial_css_invariants(cdp, "Journey 10 Bench Assembly Dark")
+            _assert_or_update_golden("18_bench_assembly_flipped_1440_dark.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'light'); document.documentElement.dataset.theme = 'light';")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_swiss_industrial_css_invariants(cdp, "Journey 10 Bench Assembly Light")
+            _assert_or_update_golden("19_bench_assembly_flipped_1440_light.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.set_viewport(1024, 768)
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("20_bench_assembly_flipped_1024_light.png", cdp.screenshot_png(), update_goldens)
+
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); document.documentElement.dataset.theme = 'dark';")
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_or_update_golden("21_bench_assembly_flipped_1024_dark.png", cdp.screenshot_png(), update_goldens)
+
+            # Verify toggling to Printable Full Blueprint PNG still works cleanly
+            cdp.eval_js("document.querySelector('[data-bench-mode=\"sheet\"]').click();")
+            assert cdp.eval_js("return !document.getElementById('blueprint-stage-wrap').classList.contains('hidden');")
+            print("[PASS] Journey 10: Bench Assembly Choreographer + Face-Down Foam Flip + Z-Rebate/Squint/Mat Queue (1440 & 1024 Dark + Light)")
+
+            # ---------------------------------------------------------------
+            # Journey 11: Agentic Message Queue, Send Now Immediate Steer & Live/Persisted Thinking Traces (Dark & Light)
+            # ---------------------------------------------------------------
+            cdp.set_viewport(1440, 900)
             cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
             cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
             mock_state["hold_stage_stream"] = True
@@ -1119,7 +1417,7 @@ def run_suite(update_goldens: bool = False) -> int:
                 });
             """)
 
-            j8_live = cdp.eval_js("""
+            j11_live = cdp.eval_js("""
                 return {
                   sendBtnText: document.getElementById('chat-send-btn').textContent.trim(),
                   sendBtnDisabled: document.getElementById('chat-send-btn').disabled,
@@ -1133,16 +1431,31 @@ def run_suite(update_goldens: bool = False) -> int:
                   overflow: document.documentElement.scrollWidth > window.innerWidth,
                 };
             """)
-            assert not j8_live["sendBtnDisabled"] and j8_live["sendBtnText"] == "Queue (3)", f"Expected enabled Queue (3) button, got {j8_live}"
-            assert j8_live["sendNowVisible"], f"Expected Send Now button while busy: {j8_live}"
-            assert j8_live["queueTitle"] == "Queued (2)" and j8_live["queueCount"] == 2, f"Queue tray mismatch: {j8_live}"
-            assert len(j8_live["stagePills"]) >= 5 and any("Director Plan" in s for s in j8_live["stagePills"]), f"Missing stage pills: {j8_live}"
-            assert "Hero reindeer silhouette" in j8_live["traceText"] and "crimson glitter" in j8_live["traceText"], f"Missing Director thoughts: {j8_live}"
-            assert j8_live["livePreviewVisible"] and "3 foam Z-levels" in j8_live["physicsText"], f"Missing live preview or physics: {j8_live}"
-            assert not j8_live["overflow"]
-            _assert_or_update_golden("12_queue_and_live_thinking_trace_1440_dark.png", cdp.screenshot_png(), update_goldens)
+            assert not j11_live["sendBtnDisabled"] and j11_live["sendBtnText"] == "Queue (3)", f"Expected enabled Queue (3) button, got {j11_live}"
+            assert j11_live["sendNowVisible"], f"Expected Send Now button while busy: {j11_live}"
+            assert j11_live["queueTitle"] == "Queued (2)" and j11_live["queueCount"] == 2, f"Queue tray mismatch: {j11_live}"
+            assert len(j11_live["stagePills"]) >= 5 and any("Director Plan" in s for s in j11_live["stagePills"]), f"Missing stage pills: {j11_live}"
+            assert "Hero reindeer silhouette" in j11_live["traceText"] and "crimson glitter" in j11_live["traceText"], f"Missing Director thoughts: {j11_live}"
+            assert j11_live["livePreviewVisible"] and "3 foam Z-levels" in j11_live["physicsText"], f"Missing live preview or physics: {j11_live}"
+            assert not j11_live["overflow"]
+            _assert_swiss_industrial_css_invariants(cdp, "Journey 11 Queue & Trace Dark")
+            _assert_or_update_golden("22_queue_and_live_thinking_trace_1440_dark.png", cdp.screenshot_png(), update_goldens)
 
-            # Remove item #2 from queue, then release stream and verify item #1 auto-drains & runs!
+            # Verify Light Mode Queue & Live Thinking Trace Swiss geometry + golden
+            cdp.eval_js("document.getElementById('theme-toggle-btn').click();")
+            cdp.wait_for("document.documentElement.dataset.theme === 'light'")
+            cdp.eval_js("""
+                document.getElementById('tool-activity-elapsed').textContent = '1s';
+                document.querySelectorAll('#tool-trace-log .tool-trace-time').forEach((el, idx) => {
+                  el.textContent = `+0.${idx + 1}s`;
+                });
+            """)
+            assert not cdp.eval_js("return document.documentElement.scrollWidth > window.innerWidth;")
+            _assert_swiss_industrial_css_invariants(cdp, "Journey 11 Queue & Trace Light")
+            _assert_or_update_golden("23_queue_and_live_thinking_trace_1440_light.png", cdp.screenshot_png(), update_goldens)
+
+            # Switch back to Dark, remove item #2 from queue, release stream and verify item #1 auto-drains & runs!
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); document.documentElement.dataset.theme = 'dark';")
             cdp.eval_js("document.querySelectorAll('#chat-queue-list .chat-queue-item')[1].querySelector('button[aria-label^=\"Remove\"]').click();")
             assert cdp.eval_js("return document.querySelectorAll('#chat-queue-list .chat-queue-item').length === 1;")
             mock_state["release_held_stream"] = True
@@ -1152,7 +1465,7 @@ def run_suite(update_goldens: bool = False) -> int:
                 "Array.from(document.querySelectorAll('.msg-bubble--user')).some(el => el.textContent.includes('Add MERRY CHRISTMAS stencil plaque'))"
             )
 
-            # Now test immediate steering ("Send Now") interrupting an in-flight stream
+            # Test immediate steering ("Send Now") interrupting an in-flight stream
             mock_state["hold_stage_stream"] = True
             cdp.eval_js("""
                 const inp = document.getElementById('chat-input');
@@ -1173,7 +1486,7 @@ def run_suite(update_goldens: bool = False) -> int:
                 "Array.from(document.querySelectorAll('.thinking-trace-summary')).some(el => el.textContent.includes('Steered Mid-Run')) && "
                 "Array.from(document.querySelectorAll('.msg-bubble--user')).some(el => el.textContent.includes('What size options work best for a card?'))"
             )
-            j8_done = cdp.eval_js("""
+            j11_done = cdp.eval_js("""
                 const traces = Array.from(document.querySelectorAll('.thinking-trace-details'));
                 if (traces.length) traces[traces.length - 1].open = true;
                 return {
@@ -1184,9 +1497,145 @@ def run_suite(update_goldens: bool = False) -> int:
                   sendNowHiddenIdle: document.getElementById('chat-send-now-btn').classList.contains('hidden'),
                 };
             """)
-            assert j8_done["traceDisclosures"] >= 3 and j8_done["hasSteeredSummary"] and j8_done["lastTraceRows"] >= 2, f"Persisted trace check failed: {j8_done}"
-            assert j8_done["sendBtnIdleText"] == "Send" and j8_done["sendNowHiddenIdle"], f"Idle composer reset failed: {j8_done}"
-            print("[PASS] Journey 8: Message Queue Auto-Drain, Send Now Immediate Steer & Live/Persisted Thinking Traces")
+            assert j11_done["traceDisclosures"] >= 3 and j11_done["hasSteeredSummary"] and j11_done["lastTraceRows"] >= 2, f"Persisted trace check failed: {j11_done}"
+            assert j11_done["sendBtnIdleText"] == "Cut Brief \u21B5" and j11_done["sendNowHiddenIdle"], f"Idle composer reset failed: {j11_done}"
+            print("[PASS] Journey 11: Agentic Message Queue Auto-Drain, Send Now Immediate Steer & Live/Persisted Thinking Traces (Dark & Light)")
+
+            # ---------------------------------------------------------------
+            # Journey 12: Browser UI Chaos / Monkey Fuzz Stress Journey
+            # ---------------------------------------------------------------
+            cdp.set_viewport(1440, 900)
+            cdp.eval_js("localStorage.setItem('cardstock_theme', 'dark'); location.reload();")
+            cdp.wait_for("document.querySelector('#server-status-text')?.textContent?.includes('Studio Ready')")
+
+            # Phase A: Load built craft & fuzz Optical Rangefinder (0px, 1px, reverse-drag, out-of-bounds, mid-drag abort, >8-pin burst)
+            cdp.eval_js("document.getElementById('toggle-projects-btn').click();")
+            cdp.wait_for("document.querySelectorAll('#saved-projects-list .project-card').length >= 2")
+            cdp.eval_js("document.querySelectorAll('#saved-projects-list .project-card')[0].click();")
+            cdp.wait_for("document.getElementById('qa-certified-pill')?.textContent?.includes('PASS') && (document.getElementById('preview-25d-img')?.naturalWidth || 0) > 0")
+
+            fuzz_reticle = cdp.eval_js("""
+                const annBtn = document.getElementById('stage-annotate-toggle-btn');
+                annBtn.click(); // enable annotating
+                const layer = document.getElementById('region-annotator-layer');
+                const r = layer.getBoundingClientRect();
+                const drag = (ax, ay, bx, by) => {
+                  layer.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: ax, clientY: ay, button: 0 }));
+                  window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: bx, clientY: by }));
+                  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: bx, clientY: by, button: 0 }));
+                };
+                // 1) 0px degenerate click
+                drag(r.left + r.width * 0.5, r.top + r.height * 0.5, r.left + r.width * 0.5, r.top + r.height * 0.5);
+                // 2) 1px micro-drag
+                drag(r.left + 30, r.top + 30, r.left + 31, r.top + 31);
+                // 3) Reverse-drag (bottom-right -> top-left)
+                drag(r.left + r.width * 0.85, r.top + r.height * 0.82, r.left + r.width * 0.18, r.top + r.height * 0.22);
+                // 4) Out-of-bounds drag (-300 .. +2500)
+                drag(r.left - 300, r.top - 250, r.right + 1200, r.bottom + 900);
+                const countBeforeAbort = document.querySelectorAll('#region-annotator-layer .region-box-pin').length;
+                // 5) Mid-drag mode abort -> mouseup after exiting annotating mode must spawn ZERO phantom pin!
+                layer.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: r.left + 40, clientY: r.top + 40, button: 0 }));
+                window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: r.left + 150, clientY: r.top + 160 }));
+                annBtn.click(); // disable annotating mid-drag!
+                window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: r.left + 150, clientY: r.top + 160, button: 0 }));
+                const countAfterAbort = document.querySelectorAll('#region-annotator-layer .region-box-pin').length;
+
+                // 6) Burst 10 more pins -> must cap cleanly at MAX_REGION_ANNOTATIONS (8)
+                annBtn.click();
+                for (let k = 0; k < 10; k++) {
+                  drag(r.left + 12 + k * 8, r.top + 12 + k * 8, r.left + 80 + k * 8, r.top + 90 + k * 8);
+                }
+                const cappedCount = document.querySelectorAll('#region-annotator-layer .region-box-pin').length;
+                const chipCount = document.querySelectorAll('#composer-region-pins .region-pin-chip').length;
+                annBtn.click();
+                return { countBeforeAbort, countAfterAbort, cappedCount, chipCount };
+            """)
+            assert fuzz_reticle["countBeforeAbort"] == 4 and fuzz_reticle["countAfterAbort"] == 4, f"Phantom pin spawned after mid-drag abort: {fuzz_reticle}"
+            assert fuzz_reticle["cappedCount"] == 8 and fuzz_reticle["chipCount"] == 8, f"Expected region pin cap at 8, got: {fuzz_reticle}"
+
+            # Clear pins, then test rapid monkey-toggling of illumination, lenses, units, Z-caliper, Paper Theater, tabs, Bench flip-back & themes
+            cdp.eval_js("""
+                while (document.querySelector('#composer-region-pins .region-pin-rm')) {
+                  document.querySelector('#composer-region-pins .region-pin-rm').click();
+                }
+                const illums = ['daylight', 'warm_2700k', 'cool_6000k'];
+                const lenses = ['normal', 'cut_paths', 'squint'];
+                const tabs = ['25d', '3d', 'bom', 'blueprint', 'export'];
+                for (let i = 0; i < 18; i++) {
+                  document.querySelector(`[data-lt-illum="${illums[i % 3]}"]`)?.click();
+                  document.querySelector(`[data-lt-lens="${lenses[(i + 1) % 3]}"]`)?.click();
+                  document.getElementById('lt-units-toggle-btn')?.click();
+                  document.querySelector(`[data-lt-view="${i % 2 === 0 ? 'theater' : 'elevation'}"]`)?.click();
+                  const z = document.getElementById('theater-z-slider');
+                  if (z) {
+                    z.value = String((i * 19) % 100);
+                    z.dispatchEvent(new Event('input', { bubbles: true }));
+                  }
+                  document.querySelector(`[data-preview-tab="${tabs[i % tabs.length]}"]`)?.click();
+                  if (tabs[i % tabs.length] === 'blueprint') {
+                    document.getElementById('bench-next-btn')?.click();
+                    document.getElementById('bench-flip-toggle-btn')?.click();
+                    document.getElementById('bench-spot-diff-btn')?.click();
+                    document.getElementById('bench-prev-btn')?.click();
+                  }
+                  document.getElementById('theme-toggle-btn')?.click();
+                }
+                document.querySelector('[data-preview-tab="25d"]')?.click();
+                document.querySelector('[data-lt-view="elevation"]')?.click();
+                document.querySelector('[data-lt-illum="daylight"]')?.click();
+                document.querySelector('[data-lt-lens="normal"]')?.click();
+            """)
+
+            # Phase B: Rapid concurrent Queue + Edit/Delete + Cmd+Enter / Send Now aborts + Region-pin steer
+            mock_state["hold_stage_stream"] = True
+            cdp.eval_js("""
+                const inp = document.getElementById('chat-input');
+                inp.value = 'Fuzz stream alpha: winter pine cathedral shadow box with warm candles';
+                document.getElementById('chat-send-btn').click();
+            """)
+            deadline_fuzz1 = time.monotonic() + 8.0
+            while time.monotonic() < deadline_fuzz1 and not mock_state.get("stream_holding"):
+                time.sleep(0.03)
+            assert mock_state.get("stream_holding"), "Expected fuzz stream alpha to hold"
+
+            cdp.eval_js("""
+                const inp = document.getElementById('chat-input');
+                for (let k = 1; k <= 5; k++) {
+                  inp.value = `Queued fuzz note #${k}`;
+                  document.getElementById('chat-send-btn').click();
+                }
+                // Click Edit on item #2 (loads back into input & removes from queue), then clear remaining queue
+                const items = document.querySelectorAll('#chat-queue-list .chat-queue-item');
+                if (items[1]) {
+                  const btns = items[1].querySelectorAll('button');
+                  btns[1]?.click(); // Edit
+                }
+                document.getElementById('chat-queue-clear-btn').click();
+                // Trigger Cmd+Enter immediate steer while stream is holding!
+                inp.value = 'What frame shapes are available?';
+                inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, ctrlKey: true, bubbles: true, cancelable: true }));
+            """)
+            cdp.wait_for(
+                "document.getElementById('chat-tool-activity').classList.contains('hidden') && "
+                "document.getElementById('chat-queue-tray').classList.contains('hidden') && "
+                "Array.from(document.querySelectorAll('.msg-bubble--user')).some(el => el.textContent.includes('What frame shapes are available?'))"
+            )
+
+            # Verify zero overflow & Swiss CSS invariants at both 1440x900 and 1024x768 after full chaos stress!
+            for vw, vh in ((1440, 900), (1024, 768)):
+                cdp.set_viewport(vw, vh)
+                post_fuzz = cdp.eval_js("""
+                    return {
+                      overflow: document.documentElement.scrollWidth > window.innerWidth,
+                      busy: !document.getElementById('chat-tool-activity').classList.contains('hidden'),
+                      sendLabel: document.getElementById('chat-send-btn').textContent.trim(),
+                    };
+                """)
+                assert not post_fuzz["overflow"] and not post_fuzz["busy"] and post_fuzz["sendLabel"] == "Cut Brief \u21B5", (
+                    f"Post-fuzz invariant failed at {vw}x{vh}: {post_fuzz}"
+                )
+                _assert_swiss_industrial_css_invariants(cdp, f"Journey 12 Post-Chaos {vw}x{vh}")
+            print("[PASS] Journey 12: Browser UI Chaos / Monkey Fuzz Stress (Concurrent Queue/Steer Aborts, Reticle Edge Cases, Rapid Instrument/Theme Toggles, 1440 & 1024 Zero-Overflow)")
 
             _collect_errors()
             assert not unexpected_errors, f"Unexpected browser console/network errors: {unexpected_errors}"
@@ -1200,7 +1649,7 @@ def run_suite(update_goldens: bool = False) -> int:
             server.should_exit = True
             srv_thread.join(timeout=5)
 
-    print(f"UI E2E & GOLDENS SUITE PASS (8/8 journeys) in {time.perf_counter() - t0:.2f}s.")
+    print(f"UI E2E & GOLDENS SUITE PASS (12/12 journeys) in {time.perf_counter() - t0:.2f}s.")
     return 0
 
 

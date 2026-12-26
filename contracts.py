@@ -896,6 +896,8 @@ ALLOWED_ARTIFACT_FILES: Tuple[str, ...] = REQUIRED_BUNDLE_FILES + (
     "layer_contact_sheet.png",
     "depth_map_viz.png",
     "perceptual_audit.json",
+    "region_callout.png",
+    "region_annotations.json",
 )
 
 PERSISTED_PROJECT_FILES: Tuple[str, ...] = REQUIRED_BUNDLE_FILES + (
@@ -909,7 +911,105 @@ PERSISTED_PROJECT_FILES: Tuple[str, ...] = REQUIRED_BUNDLE_FILES + (
     "layer_contact_sheet.png",
     "depth_map_viz.png",
     "perceptual_audit.json",
+    "region_callout.png",
+    "region_annotations.json",
 )
+
+MAX_REGION_ANNOTATIONS = 8
+
+
+def describe_region_bbox_1000(bbox_1000: Tuple[int, int, int, int] | List[int]) -> str:
+    """Return a human-readable spatial label (e.g., 'Upper-Center') for a [ymin, xmin, ymax, xmax] 0..1000 box."""
+    y0, x0, y1, x1 = int(bbox_1000[0]), int(bbox_1000[1]), int(bbox_1000[2]), int(bbox_1000[3])
+    cy = 0.5 * (y0 + y1)
+    cx = 0.5 * (x0 + x1)
+    v_part = "Upper" if cy < 360.0 else ("Lower" if cy > 640.0 else "Middle")
+    h_part = "Left" if cx < 360.0 else ("Right" if cx > 640.0 else "Center")
+    if v_part == "Middle" and h_part == "Center":
+        return "Center"
+    return f"{v_part}-{h_part}"
+
+
+def normalize_region_annotations(
+    raw: Any,
+    *,
+    default_target_artifact: str = "source_img",
+) -> List[Dict[str, Any]]:
+    """Validate and normalize up to MAX_REGION_ANNOTATIONS spatial highlight + comment dicts (pure stdlib)."""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    fallback_art = (
+        default_target_artifact
+        if default_target_artifact in ("source_img", "adapted_img", "preview_25d")
+        else "source_img"
+    )
+    out: List[Dict[str, Any]] = []
+    for item in raw:
+        if len(out) >= MAX_REGION_ANNOTATIONS:
+            break
+        if not isinstance(item, dict):
+            continue
+        bbox_raw = item.get("bbox_1000")
+        if not isinstance(bbox_raw, (list, tuple)) or len(bbox_raw) != 4:
+            continue
+        vals: List[int] = []
+        valid_bbox = True
+        for v in bbox_raw:
+            if isinstance(v, bool):
+                valid_bbox = False
+                break
+            try:
+                fv = float(v)
+                if not math.isfinite(fv):
+                    valid_bbox = False
+                    break
+                vals.append(int(round(fv)))
+            except (TypeError, ValueError, OverflowError):
+                valid_bbox = False
+                break
+        if not valid_bbox:
+            continue
+        y0 = max(0, min(985, min(vals[0], vals[2])))
+        y1 = max(y0 + 15, min(1000, max(vals[0], vals[2])))
+        x0 = max(0, min(985, min(vals[1], vals[3])))
+        x1 = max(x0 + 15, min(1000, max(vals[1], vals[3])))
+        bbox = [y0, x0, y1, x1]
+        comment = re.sub(r"\s+", " ", str(item.get("comment") or "")).strip()[:400]
+        raw_label = re.sub(r"\s+", " ", str(item.get("label") or "")).strip()[:48]
+        label = raw_label or describe_region_bbox_1000(bbox)
+        target_art = str(item.get("target_artifact") or fallback_art).strip()
+        if target_art not in ("source_img", "adapted_img", "preview_25d"):
+            target_art = fallback_art
+        pin_id = len(out) + 1
+        out.append({
+            "id": pin_id,
+            "bbox_1000": bbox,
+            "label": label,
+            "comment": comment,
+            "target_artifact": target_art,
+        })
+    return out
+
+
+def format_region_annotations_prompt(raw: Any) -> str:
+    """Format validated spatial region highlights into Gemini / Nano Banana native [ymin, xmin, ymax, xmax] instructions."""
+    pins = normalize_region_annotations(raw)
+    commented = [p for p in pins if p.get("comment")]
+    if not commented:
+        return ""
+    lines = [
+        "LOCALIZED SPATIAL REGION EDITS (Gemini/Nano Banana 0..1000 [ymin, xmin, ymax, xmax] coordinates):"
+    ]
+    for p in commented:
+        y0, x0, y1, x1 = p["bbox_1000"]
+        lines.append(
+            f"  - Region #{p['id']} ({p['label']}, bbox_1000=[{y0}, {x0}, {y1}, {x1}]): {p['comment']}"
+        )
+    lines.append(
+        "Apply ONLY the requested changes inside each numbered highlighted region while preserving all unhighlighted areas, "
+        "flat matte unshaded cardstock silhouettes, and overall composition intact. Emit ZERO callout boxes, borders, or numbers."
+    )
+    return "\n".join(lines)
 
 
 class SampleNotFoundError(LookupError):

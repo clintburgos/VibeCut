@@ -1,7 +1,7 @@
 {
   "name": "vibecut",
-  "displayName": "VibeCut Cardstock Studio",
-  "description": "Conversational layered paper-craft studio and Cricut Joy Xtra cut compiler with 2.5D/3D Light Table previews and 10-point physical QA.",
+  "displayName": "VibeCut Studio",
+  "description": "1:1 die-cut paper-relief studio and Cricut Joy Xtra compiler with multiplane Light Table, Nano Banana spatial callouts, and 10-point physical QA.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Create a 5x7 cozy Christmas fireplace shadow box with stockings and a warm ivory glow",

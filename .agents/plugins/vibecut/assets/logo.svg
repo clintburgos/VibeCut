@@ -1,11 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="VibeCut Cardstock Studio Logo">
-  <!-- ~10% outer margin (12px) around crisp 104x104 layered paper shadowbox emblem -->
-  <rect x="12" y="12" width="104" height="104" rx="22" fill="#1B2A4A" stroke="#F6F1E3" stroke-width="3" />
-  <!-- Back-to-front stepped paper arch planes -->
-  <path d="M 28 102 L 28 56 A 36 36 0 0 1 100 56 L 100 102 Z" fill="#1D7344" />
-  <path d="M 36 102 L 36 60 A 28 28 0 0 1 92 60 L 92 102 Z" fill="#C8232C" />
-  <path d="M 44 102 L 44 64 A 20 20 0 0 1 84 64 L 84 102 Z" fill="#F6F1E3" />
-  <!-- Layered silhouette pine peak & golden star accent inside luminous inner sheet -->
-  <polygon points="64,46 47,96 81,96" fill="#1B432C" />
-  <circle cx="64" cy="40" r="5" fill="#D4962A" />
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="VibeCut Logo">
+  <!-- Machined die-cut obsidian plate with 45-degree top-right drag-blade chamfer -->
+  <path d="M 10 10 H 98 L 118 30 V 118 H 10 Z" fill="#0B0C0E" stroke="#F4F1EA" stroke-width="4" />
+  <!-- Stepped 216 GSM Colorplan cardstock relief strata -->
+  <path d="M 24 104 V 52 C 24 36.5 36.5 24 52 24 H 78 V 104 Z" fill="#0E7A52" />
+  <path d="M 38 104 V 58 C 38 45.8 47.8 36 60 36 H 88 V 104 Z" fill="#F4F1EA" />
+  <path d="M 52 104 V 66 C 52 58.3 58.3 52 66 52 H 88 V 104 Z" fill="#13161B" />
+  <!-- 45-degree Signal Vermilion carbide drag-blade Taglio slash -->
+  <path d="M 76 16 L 108 48 L 68 88 H 50 V 70 Z" fill="#FF4D1C" />
+  <!-- Brass vernier registration pinhole -->
+  <circle cx="26" cy="26" r="4.5" fill="#FFB830" />
 </svg>

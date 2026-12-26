@@ -999,7 +999,7 @@ def package_zip(
         cardstock_lines.append("- Palette Mode: Strictly locked to user-owned cardstock swatches only.")
 
     lines = [
-        f"CARDSTOCK STUDIO - CRICUT JOY XTRA BUNDLE ({project_id})",
+        f"VIBECUT ATELIER // CRICUT JOY XTRA CUT BUNDLE ({project_id})",
         f"Mode: {spec_dict.get('mode')} | Size: {actual_w:.2f} x {actual_h:.2f} mm",
         f"Layers: {layers} | Mats: {mats} | Pen Layers: {pen_layers}",
         f"Est. Cut Time: {est_cut_min} min | Est. Material Cost: ${est_cost_usd:.2f}",

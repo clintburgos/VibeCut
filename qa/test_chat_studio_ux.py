@@ -82,6 +82,8 @@ def test_static_and_node_ui_contracts(client: TestClient) -> None:
         'id="studio-controls-drawer"',
         'id="preview-3d-iframe"',
         'styles.css?v=20261225b',
+        'workbench_instruments.css?v=20261225b',
+        'workbench_instruments.js?v=20261225b',
         'app.js?v=20261225b',
         'id="chat-queue-tray"',
         'id="chat-send-now-btn"',
@@ -309,10 +311,10 @@ const sandbox = {
 vm.runInNewContext(code, sandbox);
 (async () => {
   await new Promise((r) => setTimeout(r, 25));
-  // Verify minimal blank-canvas entry on initial boot
-  assert.ok(dom["atelier-main"].classList.contains("atelier-main--minimal"), "Initial boot should be minimal blank canvas");
-  assert.ok(dom["studio-controls-drawer"].classList.contains("hidden"), "Sidebar must start hidden on blank canvas");
-  assert.ok(dom["stage-pane"].classList.contains("hidden"), "Light table stage must start hidden on blank canvas");
+  // Verify VibeCut Cutting-Table entry on initial boot (sidebar hidden, 1:1 Light Table stage always alive from t=0ms)
+  assert.ok(dom["atelier-main"].classList.contains("atelier-main--minimal"), "Initial boot should carry minimal entry layout class");
+  assert.ok(dom["studio-controls-drawer"].classList.contains("hidden"), "Sidebar must start hidden on entry");
+  assert.ok(!dom["stage-pane"].classList.contains("hidden"), "VibeCut 1:1 Light Table stage must start alive from t=0ms");
   assert.ok(controlCards.every((c) => c.classList.contains("hidden")), "All control cards must start hidden");
   assert.strictEqual(dom["revealed-controls-count"].textContent, "0");
 
@@ -860,6 +862,188 @@ def test_progressive_disclosure_and_blocker_guard(client: TestClient) -> None:
     assert "lettering_mode" in r_app_let.json()["revealed_controls"]
 
 
+def test_spatial_region_highlight_and_nano_banana_callouts(client: TestClient) -> None:
+    """Verify spatial region highlights persist region_callout.png, route Nano Banana dual-image payloads, and isolate offline edits to bbox_1000."""
+    import numpy as np
+
+    # 1. Stage a clean initial source mockup
+    s_init = client.post(
+        "/api/projects/stage",
+        json={
+            "stage": "source",
+            "spec": {
+                "prompt": "5x7 Christmas fireplace shadow box with stockings and pine mantel",
+                "size_preset": "5x7",
+                "frame_shape": "arch",
+            },
+        },
+    )
+    assert s_init.status_code == 200, s_init.text
+    pid = s_init.json()["project_id"]
+    orig_png = client.get(f"/api/projects/{pid}/files/source.png").content
+    orig_arr = np.asarray(Image.open(io.BytesIO(orig_png)).convert("RGB"), dtype=np.uint8)
+    h_px, w_px = orig_arr.shape[:2]
+
+    # 2. Save spatial region annotation [ymin, xmin, ymax, xmax] = [160, 280, 420, 720]
+    pins_payload = [
+        {
+            "bbox_1000": [160, 280, 420, 720],
+            "comment": "Replace top wreath with a glowing golden crescent moon",
+            "target_artifact": "source_img",
+        }
+    ]
+    r_ann = client.post(
+        f"/api/projects/{pid}/annotations",
+        json={"region_annotations": pins_payload, "target_artifact": "source_img"},
+    )
+    assert r_ann.status_code == 200, r_ann.text
+    ann_body = r_ann.json()
+    assert len(ann_body["region_annotations"]) == 1
+    assert ann_body["region_annotations"][0]["label"] == "Upper-Center"
+    assert str(ann_body["region_callout_url"] or "").endswith("/region_callout.png")
+
+    r_co = client.get(f"/api/projects/{pid}/files/region_callout.png")
+    assert r_co.status_code == 200
+    co_arr = np.asarray(Image.open(io.BytesIO(r_co.content)).convert("RGB"), dtype=np.uint8)
+    assert co_arr.shape == orig_arr.shape
+    assert not np.array_equal(co_arr, orig_arr), "region_callout.png must render dimmed context + highlight box"
+
+    # 3. Chat turn with region_annotations routes deterministically to generate_concept_mockup with bbox_1000 preserved
+    r_turn = client.post(
+        "/api/chat/turn",
+        json={
+            "message": "Apply my highlighted region comment",
+            "project_id": pid,
+            "draft_spec": s_init.json()["project"]["spec"],
+            "region_annotations": pins_payload,
+        },
+    )
+    assert r_turn.status_code == 200, r_turn.text
+    turn_body = r_turn.json()
+    assert turn_body["tool_call"]["tool"] == "generate_concept_mockup"
+    assert turn_body["tool_call"]["auto_run"] is True
+    assert turn_body["tool_call"]["args"]["region_annotations"][0]["bbox_1000"] == [160, 280, 420, 720]
+    assert "Upper-Center" in turn_body["assistant_message"]
+
+    # 4. Execute localized stage 'source' edit offline -> strictly mutates inside bbox_1000 while keeping outside 100% untouched
+    s_edit = client.post(
+        f"/api/projects/{pid}/stage",
+        json={
+            "stage": "source",
+            "spec": turn_body["draft_spec"],
+            "refinement_notes": "Replace top wreath with a glowing golden crescent moon",
+            "region_annotations": pins_payload,
+        },
+    )
+    assert s_edit.status_code == 200, s_edit.text
+    edited_png = client.get(f"/api/projects/{pid}/files/source.png").content
+    edited_arr = np.asarray(Image.open(io.BytesIO(edited_png)).convert("RGB"), dtype=np.uint8)
+    assert edited_arr.shape == orig_arr.shape
+
+    x0 = int(round(280 * w_px / 1000.0))
+    y0 = int(round(160 * h_px / 1000.0))
+    x1 = int(round(720 * w_px / 1000.0))
+    y1 = int(round(420 * h_px / 1000.0))
+    assert (edited_arr[y0:y1, x0:x1] != orig_arr[y0:y1, x0:x1]).any(), "Expected pixels inside highlighted bbox_1000 to update"
+    outside_mask = np.ones((h_px, w_px), dtype=bool)
+    outside_mask[y0:y1, x0:x1] = False
+    assert np.array_equal(edited_arr[outside_mask], orig_arr[outside_mask]), "Pixels outside highlighted bbox_1000 must stay 100% unchanged!"
+
+    # 5. Verify Gemini / Nano Banana REST path sends BOTH clean source image + region_callout visual-prompting image
+    captured_payloads: List[Dict[str, Any]] = []
+
+    class _FakeResp:
+        status_code = 200
+
+        def json(self) -> Dict[str, Any]:
+            import base64
+            return {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(edited_png).decode("ascii")}}
+                            ]
+                        }
+                    }
+                ]
+            }
+
+    class _FakeClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> "_FakeClient":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def post(self, url: str, json: Dict[str, Any], headers: Dict[str, str]) -> _FakeResp:
+            captured_payloads.append({"url": url, "json": json})
+            return _FakeResp()
+
+    with unittest.mock.patch("httpx.Client", _FakeClient):
+        spec_obj, _ = server_app._normalize_draft_spec_dict(turn_body["draft_spec"])
+        out_rgb = server_app._edit_concept_with_gemini(
+            orig_arr,
+            spec_obj,
+            "Add crescent moon",
+            "AIzaSyDummyValidTestKey1234567890",
+            region_annotations=pins_payload,
+        )
+        assert out_rgb.shape == orig_arr.shape
+    assert len(captured_payloads) == 1
+    assert "gemini-nano-banana-3" in captured_payloads[0]["url"]
+    sent_parts = captured_payloads[0]["json"]["contents"][0]["parts"]
+    inline_imgs = [p for p in sent_parts if "inlineData" in p]
+    text_parts = [p["text"] for p in sent_parts if "text" in p]
+    assert len(inline_imgs) == 2, f"Expected 2 inlineData images (clean + region_callout), got {len(inline_imgs)}"
+    assert any("[160, 280, 420, 720]" in t and "Image 2" in t for t in text_parts)
+
+    # 6. Security & Fuzz Confinement on bbox_1000 (NaN, ±Inf, bool, reverse, 0px, >8 cap, target_artifact traversal)
+    chaotic_pins = [
+        {"bbox_1000": [float("inf"), 0, 100, 100], "comment": "inf must be rejected"},
+        {"bbox_1000": [0, float("-inf"), 100, 100], "comment": "-inf must be rejected"},
+        {"bbox_1000": [float("nan"), 10, 50, 50], "comment": "nan must be rejected"},
+        {"bbox_1000": [True, False, 100, 100], "comment": "booleans must be rejected"},
+        {"bbox_1000": ["inf", "0", "100", "100"], "comment": "string inf must be rejected"},
+        {"bbox_1000": [850, 920, 120, 140], "comment": "reverse drag box", "target_artifact": "../../etc/passwd"},
+        {"bbox_1000": [500, 500, 500, 500], "comment": "zero-area box"},
+        {"bbox_1000": [-900, -400, 9999, 4500], "comment": "out-of-bounds clamp"},
+    ] + [
+        {"bbox_1000": [i * 40, i * 40, i * 40 + 80, i * 40 + 80], "comment": f"overflow pin {i}"}
+        for i in range(10)
+    ]
+    norm_chaotic = server_app.normalize_region_annotations(chaotic_pins, default_target_artifact="../../../secret")
+    assert len(norm_chaotic) == 8, f"Expected cap at MAX_REGION_ANNOTATIONS=8, got {len(norm_chaotic)}"
+    assert norm_chaotic[0]["bbox_1000"] == [120, 140, 850, 920]
+    assert norm_chaotic[0]["target_artifact"] == "source_img"
+    assert norm_chaotic[1]["bbox_1000"] == [500, 500, 515, 515]
+    assert norm_chaotic[2]["bbox_1000"] == [0, 0, 1000, 1000]
+
+    r_fuzz = client.post(
+        f"/api/projects/{pid}/annotations",
+        json={
+            "target_artifact": "../../etc/passwd",
+            "region_annotations": [
+                {"bbox_1000": ["Infinity", 0, 100, 100], "comment": "bad inf string"},
+                {"bbox_1000": [910, 880, 210, 190], "comment": "reverse drag crescent", "target_artifact": "../outside.png"},
+                {"bbox_1000": [999, 999, 999, 999], "comment": "1px corner clamp"},
+            ] + [
+                {"bbox_1000": [50 + k * 20, 60 + k * 20, 150 + k * 20, 180 + k * 20], "comment": f"pin #{k}"}
+                for k in range(10)
+            ],
+        },
+    )
+    assert r_fuzz.status_code == 200, r_fuzz.text
+    fuzz_body = r_fuzz.json()
+    assert len(fuzz_body["region_annotations"]) == 8
+    assert all(p["target_artifact"] == "source_img" for p in fuzz_body["region_annotations"])
+    saved_ann_json = json.loads((server_app.PROJECTS_DIR / pid / "region_annotations.json").read_text(encoding="utf-8"))
+    assert saved_ann_json["target_artifact"] == "source_img"
+
+
 def main() -> int:
     t0 = time.perf_counter()
     orig_projects_dir = server_app.PROJECTS_DIR
@@ -869,6 +1053,7 @@ def main() -> int:
         ("Conversational Christmas Flow (source -> adapted -> build + edits + readiness)", test_conversational_staged_christmas_flow),
         ("Chat Image Upload + Legacy /generate & /resume Compatibility", test_chat_upload_and_legacy_endpoints),
         ("Progressive Control Disclosure, Dirty Sync & Severe Blocker 409 Guard", test_progressive_disclosure_and_blocker_guard),
+        ("Spatial Region Highlight & Native Nano Banana Dual-Image Callouts", test_spatial_region_highlight_and_nano_banana_callouts),
     ]
 
     with tempfile.TemporaryDirectory(prefix="cardstock_chat_ux_") as td:

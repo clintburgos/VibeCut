@@ -17,8 +17,9 @@ Use this skill whenever the user wants to design, preview, troubleshoot, or cut 
 1. **Open the Studio Light Table**:
    - Call `vibecut_open_studio` (or resume an existing `project_id`) so the user sees the interactive 2.5D/3D Light Table in `aux_pane` or `global`.
    - Keep initial control disclosure minimal; update parameters conversationally via `vibecut_create_or_update_draft` (honoring `palette_locked`, `palette_finishes`, `style_profile`, `font_style`, `lettering_mode`, and `max_layers` 6..16).
-2. **Concept Artwork & Director Plan (Host / Ultra Quota)**:
-   - Acquire or refine flat gouache concept artwork (`source.png`) via `image-generator` (or user upload).
+2. **Concept Artwork, Spatial Region Highlighting & Director Plan (Host / Ultra Quota)**:
+   - Acquire or refine flat gouache concept artwork (`source.png`) via `image-generator` (Nano Banana) or user upload.
+   - **Spatial Region Highlight & Comment (Native Nano Banana Visual Prompting)**: Whenever the user highlights an area on the Studio Light Table and comments on it, VibeCut persists `region_annotations.json` (`bbox_1000: [ymin, xmin, ymax, xmax]`) and renders `region_callout.png` (visual callout boxes `#1..#N` over dimmed context). Pass **both** `source.png` (or `adapted.png`) AND `region_callout.png` plus the numbered comments to `image-generator` so Nano Banana edits *only* the highlighted region while keeping unhighlighted areas intact and emitting zero annotation boxes in the output.
    - Invoke the `director` subagent (`agents/director.md`) to produce an `AdaptationPlan` JSON conforming to `DIRECTOR_PLAN_SCHEMA` and a flat palette-locked `adapted.png` plan when semantic adaptation is enabled.
    - Bind those local artifacts into the project via `vibecut_ingest_artwork`.
 3. **Physical Compilation & Deterministic QA**:
