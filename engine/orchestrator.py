@@ -1064,6 +1064,7 @@ def _compile_and_recover_cubic_svg(ctx: Dict[str, Any]) -> Optional[Dict[str, An
         cricut_exporter.compile_svg,
         {
             "style_profile": str(getattr(sp_comp, "style_profile", "classic") or "classic") if sp_comp is not None else "classic",
+            "palette_locked": bool(getattr(sp_comp, "palette_locked", False)) if sp_comp is not None else False,
         },
     )
     res = cricut_exporter.compile_svg(
@@ -1180,6 +1181,7 @@ def _compile_and_recover_cubic_svg(ctx: Dict[str, Any]) -> Optional[Dict[str, An
                 vector_layer_paths_pt=vec_try,
                 vector_rings_mm=None,
                 text_layer_indices=text_idxs_arg,
+                **comp_kw,
             )
             p_try = Path(r_try["svg_path"])
             adv_try = cricut_exporter.advise_cut(
@@ -1679,6 +1681,13 @@ def _recompile_certify_only(ctx: Dict[str, Any], *, has_frame: bool, is_led: boo
                 for bi in bad_rec:
                     if 0 <= bi < len(partial_vec):
                         partial_vec[bi] = base_vec[bi]
+                part_comp_kw = _filter_kwargs(
+                    cricut_exporter.compile_svg,
+                    {
+                        "style_profile": str(getattr(ctx.get("spec"), "style_profile", "classic") or "classic") if ctx.get("spec") is not None else "classic",
+                        "palette_locked": bool(getattr(ctx.get("spec"), "palette_locked", False)) if ctx.get("spec") is not None else False,
+                    },
+                )
                 r_part = cricut_exporter.compile_svg(
                     ctx["masks"],
                     ctx["colors"],
@@ -1694,6 +1703,7 @@ def _recompile_certify_only(ctx: Dict[str, Any], *, has_frame: bool, is_led: boo
                     vector_layer_paths_pt=partial_vec,
                     vector_rings_mm=None,
                     text_layer_indices=([_resolve_ctx_text_layer_idx(ctx)] if _resolve_ctx_text_layer_idx(ctx) is not None else None),
+                    **part_comp_kw,
                 )
                 ctx["svg_path"] = Path(r_part["svg_path"])
                 ctx["mfg"] = r_part["mfg"]

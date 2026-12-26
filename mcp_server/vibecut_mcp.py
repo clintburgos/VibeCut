@@ -23,6 +23,7 @@ from contracts import (
     ProjectNotFoundError,
     SevereQualityDefectError,
     VALID_RESUME_CHECKPOINTS,
+    resolve_cricut_material_query,
     resolve_env_gemini_api_key,
     validate_and_normalize_spec,
 )
@@ -977,8 +978,8 @@ def _tool_export_or_send_cricut(args: Dict[str, Any]) -> Dict[str, Any]:
     pid = str(args.get("project_id") or "").strip() or None
     raw_port = args.get("port")
     port = int(raw_port) if raw_port is not None else int(cricut_bridge.DEFAULT_CDP_PORT)
-    force = bool(args.get("force", False))
-    confirmed = bool(args.get("confirmed_by_user", False))
+    force = args.get("force") is True
+    confirmed = args.get("confirmed_by_user") is True
 
     if action == "status":
         return _ok_result("Queried Cricut Design Space bridge status.", app._format_bridge_status(cricut_bridge.get_bridge_status(port=port)))
@@ -1002,7 +1003,9 @@ def _tool_export_or_send_cricut(args: Dict[str, Any]) -> Dict[str, Any]:
         return _ok_result(f"Exported `{pid}` locally.", res)
 
     # All :9222 bridge actions require explicit confirmed_by_user=True
-    if action in ("launch_bridge", "send_to_design_space", "select_material", "mat_action"):
+    if action in ("launch_bridge", "send_to_design_space", "select_material", "verify_layers", "mat_action"):
+        manifest: Optional[Dict[str, Any]] = None
+        pdir: Optional[Path] = None
         if action == "send_to_design_space":
             if not pid:
                 raise ValueError("project_id is required for send_to_design_space.")
@@ -1041,18 +1044,29 @@ def _tool_export_or_send_cricut(args: Dict[str, Any]) -> Dict[str, Any]:
             return _ok_result("Cricut Design Space bridge ready.", res)
 
         if action == "send_to_design_space":
-            assert pid is not None
+            assert pid is not None and manifest is not None
             svg_path = resolve_project_artifact(PROJECTS_DIR, pid, "cricut_joy_xtra.svg")
+            recommended_material, per_mat_materials = app._derive_project_cricut_materials(manifest)
+            raw_mq = str(args.get("material_query") or "").strip()
+            if not raw_mq or raw_mq == "Medium Cardstock":
+                effective_mq = recommended_material
+            else:
+                effective_mq = resolve_cricut_material_query(material_query=raw_mq)
             # SAFETY: NEVER clicks physical Go
             res = cricut_bridge.send_svg_to_design_space(
                 svg_path=svg_path,
                 auto_make=bool(args.get("auto_make", True)),
-                material_query=str(args.get("material_query") or "Medium Cardstock"),
+                material_query=effective_mq,
                 port=port,
                 reset_canvas=bool(args.get("reset_canvas", True)),
                 normalize_joy_pens=bool(args.get("normalize_joy_pens", True)),
             )
-            return _ok_result(f"Uploaded `{pid}` to Cricut Design Space (stopped before physical Go).", res)
+            out = dict(res or {})
+            out.setdefault("material_query", effective_mq)
+            out["recommended_material"] = recommended_material
+            out["per_mat_materials"] = per_mat_materials
+            out.setdefault("layer_verification", out.get("layer_verification"))
+            return _ok_result(f"Uploaded `{pid}` to Cricut Design Space (stopped before physical Go).", out)
 
         if action == "select_material":
             mat = str(args.get("material") or args.get("material_query") or "").strip()
@@ -1061,10 +1075,143 @@ def _tool_export_or_send_cricut(args: Dict[str, Any]) -> Dict[str, Any]:
             res = cricut_bridge.select_material_and_continue(material_query=mat, port=port)
             return _ok_result(f"Selected material '{mat}' in Design Space (stopped before physical Go).", res)
 
+        if action == "verify_layers":
+            svg_path_v: Optional[Path] = None
+            exp_layers = args.get("expected_layers")
+            exp_pen = args.get("expected_pen")
+            exp_mats = args.get("expected_mats")
+            exp_w = args.get("expected_w_mm")
+            exp_h = args.get("expected_h_mm")
+            exp_names = args.get("expected_layer_names")
+            if pid:
+                pdir = validate_project_dir(PROJECTS_DIR, pid)
+                manifest = store_load_manifest(PROJECTS_DIR, pid)
+                try:
+                    svg_path_v = resolve_project_artifact(PROJECTS_DIR, pid, "cricut_joy_xtra.svg")
+                except FileNotFoundError:
+                    svg_path_v = None
+                if svg_path_v is None:
+                    if exp_layers is None and manifest.get("layers") is not None:
+                        exp_layers = int(manifest.get("layers"))
+                    if exp_pen is None and manifest.get("pen_layers") is not None:
+                        exp_pen = int(manifest.get("pen_layers"))
+                    if exp_w is None and manifest.get("compiled_w_mm") is not None:
+                        exp_w = float(manifest.get("compiled_w_mm"))
+                    if exp_h is None and manifest.get("compiled_h_mm") is not None:
+                        exp_h = float(manifest.get("compiled_h_mm"))
+                if exp_mats is None and manifest.get("mats") is not None and int(manifest.get("mats") or 0) > 0:
+                    exp_mats = int(manifest.get("mats"))
+            res = cricut_bridge.verify_design_space_layers(
+                svg_path=svg_path_v,
+                expected_layers=exp_layers,
+                expected_pen=exp_pen,
+                expected_mats=exp_mats,
+                expected_w_mm=exp_w,
+                expected_h_mm=exp_h,
+                expected_layer_names=exp_names,
+                port=port,
+            )
+            status_lbl = "verified" if res.get("ok") else "mismatch"
+            return _ok_result(f"Design Space layer verification ({status_lbl}).", res)
+
         if action == "mat_action":
             mat_act = str(args.get("mat_action") or args.get("mat_action_type") or "").strip().lower()
             if mat_act not in cricut_bridge.ALLOWED_MAT_ACTIONS:
                 raise ValueError(f"Invalid mat_action {mat_act!r}; expected one of {sorted(cricut_bridge.ALLOWED_MAT_ACTIONS)}.")
+            if mat_act == "go":
+                mat_readiness_confirmed = args.get("mat_readiness_confirmed") is True
+                readiness_checklist = args.get("readiness_checklist")
+                if not mat_readiness_confirmed:
+                    return _err_result(
+                        "Physical Go requires explicit human mat-readiness confirmation (confirmed_by_user=True and mat_readiness_confirmed=True).",
+                        {
+                            "status_code": 403,
+                            "confirmation_required": True,
+                            "mat_readiness_required": True,
+                            "action": action,
+                            "mat_action": mat_act,
+                            "project_id": pid,
+                        },
+                    )
+                if readiness_checklist is not None:
+                    if not isinstance(readiness_checklist, dict):
+                        return _err_result(
+                            "readiness_checklist must be a mapping of mat_loaded, tool_clamped, and area_clear booleans.",
+                            {
+                                "status_code": 403,
+                                "confirmation_required": True,
+                                "mat_readiness_required": True,
+                                "action": action,
+                                "mat_action": mat_act,
+                                "project_id": pid,
+                            },
+                        )
+                    missing_flags = [
+                        k for k in cricut_bridge.REQUIRED_READINESS_CHECKLIST_KEYS
+                        if readiness_checklist.get(k) is not True
+                    ]
+                    if missing_flags:
+                        return _err_result(
+                            f"Physical Go blocked: readiness_checklist requires {', '.join(missing_flags)} to be True.",
+                            {
+                                "status_code": 403,
+                                "confirmation_required": True,
+                                "mat_readiness_required": True,
+                                "action": action,
+                                "mat_action": mat_act,
+                                "project_id": pid,
+                            },
+                        )
+                if pid:
+                    pdir = validate_project_dir(PROJECTS_DIR, pid)
+                    manifest = store_load_manifest(PROJECTS_DIR, pid)
+                    severe_defects = app._extract_severe_defects(manifest, pdir)
+                    if severe_defects:
+                        return _err_result(
+                            f"Physical Go blocked: project `{pid}` has {len(severe_defects)} severe defect(s).",
+                            {
+                                "status_code": 409,
+                                "blocked": True,
+                                "project_id": pid,
+                                "ready_to_cut": False,
+                                "severe_defects": severe_defects,
+                                "severe_defect_count": len(severe_defects),
+                            },
+                        )
+                try:
+                    res = cricut_bridge.trigger_mat_action(
+                        mat_act,
+                        port=port,
+                        confirmed_by_user=confirmed,
+                        mat_readiness_confirmed=mat_readiness_confirmed,
+                        readiness_checklist=readiness_checklist,
+                    )
+                except cricut_bridge.CricutConfirmationRequiredError as exc:
+                    return _err_result(
+                        str(exc),
+                        {
+                            "status_code": 403,
+                            "confirmation_required": True,
+                            "mat_readiness_required": True,
+                            "action": action,
+                            "mat_action": mat_act,
+                            "project_id": pid,
+                        },
+                    )
+                except cricut_bridge.CricutSafetyBlockError as exc:
+                    return _err_result(
+                        str(exc),
+                        {
+                            "status_code": 409,
+                            "blocked": True,
+                            "safety_block": True,
+                            "action": action,
+                            "mat_action": mat_act,
+                            "project_id": pid,
+                        },
+                    )
+                return _ok_result(f"Executed confirmed mat_action '{mat_act}'.", res)
+
             res = cricut_bridge.trigger_mat_action(mat_act, port=port)
             return _ok_result(f"Executed confirmed mat_action '{mat_act}'.", res)
 
@@ -1493,7 +1640,7 @@ TOOLS_REGISTRY: List[Dict[str, Any]] = [
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["export_local", "send_to_design_space", "select_material", "mat_action", "status", "cut_state", "launch_bridge"],
+                    "enum": ["export_local", "send_to_design_space", "select_material", "verify_layers", "mat_action", "status", "cut_state", "launch_bridge"],
                 },
                 "project_id": {"type": "string"},
                 "material_query": {"type": "string"},
@@ -1501,6 +1648,11 @@ TOOLS_REGISTRY: List[Dict[str, Any]] = [
                 "mat_action": {"type": "string", "enum": ["go", "unload", "next_mat", "finish"]},
                 "force": {"type": "boolean"},
                 "confirmed_by_user": {"type": "boolean"},
+                "mat_readiness_confirmed": {"type": "boolean"},
+                "readiness_checklist": {"type": "object"},
+                "expected_layers": {"type": "integer"},
+                "expected_pen": {"type": "integer"},
+                "expected_mats": {"type": "integer"},
                 "port": {"type": "integer"},
                 "reveal": {"type": "boolean"},
             },

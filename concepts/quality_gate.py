@@ -57,6 +57,7 @@ from vendor.py.hero_typography_audit import (
 from vendor.py.organic_silhouette_extractor import extract_organic_hero_mask_v2
 from vendor.py.peel_integrity_hardener import audit_svg_peel_integrity
 from vendor.py.perceptual_validation_gate import run_perceptual_validation_gate
+from vendor.py.svg_design_space_validator import validate_svg_design_space_import
 from vendor.py.virtual_cricut_vm import run_virtual_cricut as _run_virtual_cricut
 
 _TEXT_STENCIL_LAYER_ID_RE = re.compile(
@@ -3214,6 +3215,17 @@ def certify(
     ):
         qa["metrics"]["insufficient_layer_budget"] = True
     svg_text = svg_p.read_text(encoding="utf-8") if svg_p.is_file() else ""
+    if svg_p.is_file():
+        ds_import_report = validate_svg_design_space_import(
+            svg_p,
+            palette_locked=bool(palette_locked),
+            require_cricut_attrs=None,
+        )
+        qa["metrics"]["design_space_import"] = ds_import_report
+        if not ds_import_report.get("ok", True):
+            qa["checks"]["4_svg_payload"] = False
+    else:
+        qa["metrics"]["design_space_import"] = None
     severe_defects: List[Dict[str, Any]] = []
     svg_layer_fills = _extract_svg_cut_layer_fills(svg_p) if svg_p.is_file() else []
 

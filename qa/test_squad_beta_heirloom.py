@@ -272,7 +272,7 @@ def test_ascii_engraving_coordinates_and_invariants() -> None:
         pen_m = re.search(r'<path\b[^>]*cricut:layerOutputType="\'Draw\'"[^>]*/>', aug_svg)
         cut_m = re.search(r'<g id="L00_Base_Warm_Ivory_Cut">\s*<path\b[^>]*/>', aug_svg)
         assert pen_m is not None and cut_m is not None, f"Missing pen or cut path for ASCII {ch!r}"
-        assert pen_m.start() < cut_m.start(), "Pen Draw <path> must appear BEFORE L00 Cut <path>!"
+        assert cut_m.start() < pen_m.start(), "L00 Cut <path> must appear BEFORE Pen Draw <path> in XML DOM!"
 
         d_match = re.search(r'\bd="([^"]+)"', pen_m.group(0))
         assert d_match is not None and d_match.group(1).strip()

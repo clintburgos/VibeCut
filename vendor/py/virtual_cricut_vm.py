@@ -79,6 +79,7 @@ from .audit_manufacturing_v7 import (
     parse_svg_len_pt,
     parse_svg_viewbox,
 )
+from .svg_design_space_validator import validate_svg_design_space_import
 
 _CRICUT_NS = "{http://developer.cricut.com/schemas/svg/v1}"
 _OFFICIAL_PEN_HEXES = frozenset(h.upper() for _, h in JOY_XTRA_FINE_PENS)
@@ -224,6 +225,7 @@ class _CompiledSVG:
     total_travel_mm: float
     total_plunges: int
     mats_est: int
+    svg_text: str = ""
 
 
 def _cricut_attr(el: Optional[ET.Element], name: str) -> str:
@@ -1101,6 +1103,7 @@ def compile_svg_to_bytecode(svg_input: Union[str, Path]) -> Tuple[Optional[_Comp
         total_travel_mm=total_travel_mm,
         total_plunges=total_plunges,
         mats_est=max(1, len(mat_order)) if compiled_cuts else 0,
+        svg_text=svg_text,
     )
     return compiled, findings
 
@@ -3214,6 +3217,27 @@ def _check_design_space_contract(
             )
         )
 
+    # 4g. Design Space SVG import structure, layer ordering, PenGroup pairing, and mat color separation
+    ds_report: Optional[Dict[str, Any]] = None
+    if compiled.svg_text:
+        ds_report = validate_svg_design_space_import(
+            compiled.svg_text,
+            require_cricut_attrs=False,
+        )
+        for iss in ds_report.get("issues") or []:
+            sev = str(iss.get("severity") or "ERROR").upper()
+            raw_code = str(iss.get("code") or "DS_CONTRACT_ERROR").strip()
+            vm_code = raw_code if raw_code.startswith("VM_") else f"VM_{raw_code}"
+            findings.append(
+                VirtualCutFinding(
+                    code=vm_code,
+                    severity="WARN" if sev == "WARN" else "ERROR",
+                    check_group="4_design_space_contract",
+                    layer_id=str(iss.get("layer_id") or "SVG"),
+                    message=str(iss.get("message") or raw_code),
+                )
+            )
+
     metrics = {
         "envelope_w_mm": round(eff_w, 2),
         "envelope_h_mm": round(eff_h, 2),
@@ -3222,6 +3246,7 @@ def _check_design_space_contract(
         "duplicate_ids": compiled.duplicate_ids,
         "hidden_cut_count": compiled.hidden_cut_count,
         "hidden_pen_count": compiled.hidden_pen_count,
+        "design_space_import": ds_report,
     }
     return findings, metrics
 

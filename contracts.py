@@ -378,6 +378,167 @@ CRICUT_FINISH_MATERIAL_MAP: Dict[str, str] = {
     "vellum": "Vellum",
 }
 
+JOY_XTRA_CARDSTOCK_MATERIALS: Dict[str, Dict[str, Any]] = {
+    "light_matte_65lb": {
+        "label": "Light Cardstock (65 lb)",
+        "search_query": "Light Cardstock",
+        "aliases": ("Light Cardstock (65 lb)", "Light Cardstock", "Light Cardstock - 65 lb"),
+        "finish": "matte",
+        "weight_lb": 65,
+        "weight_gsm": 176,
+    },
+    "medium_matte_80lb": {
+        "label": "Medium Cardstock (80 lb)",
+        "search_query": "Medium Cardstock",
+        "aliases": ("Medium Cardstock (80 lb)", "Medium Cardstock", "Medium Cardstock - 80 lb"),
+        "finish": "matte",
+        "weight_lb": 80,
+        "weight_gsm": 216,
+    },
+    "heavy_matte_100lb": {
+        "label": "Heavy Cardstock (100 lb)",
+        "search_query": "Heavy Cardstock",
+        "aliases": ("Heavy Cardstock (100 lb)", "Heavy Cardstock", "Heavy Cardstock - 100 lb"),
+        "finish": "matte",
+        "weight_lb": 100,
+        "weight_gsm": 270,
+    },
+    "glitter": {
+        "label": "Glitter Cardstock",
+        "search_query": "Glitter Cardstock",
+        "aliases": ("Glitter Cardstock",),
+        "finish": "glitter",
+        "weight_lb": 85,
+        "weight_gsm": 250,
+    },
+    "shimmer": {
+        "label": "Shimmer Paper / Glitter Cardstock (Light)",
+        "search_query": "Shimmer Paper",
+        "aliases": ("Shimmer Paper", "Glitter Cardstock (Light)", "Glitter Cardstock"),
+        "finish": "shimmer",
+        "weight_lb": 65,
+        "weight_gsm": 180,
+    },
+    "metallic_foil": {
+        "label": "Foil Poster Board / Metallic Cardstock",
+        "search_query": "Foil Poster Board",
+        "aliases": ("Foil Poster Board", "Metallic Cardstock"),
+        "finish": "metallic_foil",
+        "weight_lb": 100,
+        "weight_gsm": 270,
+    },
+    "vellum": {
+        "label": "Vellum",
+        "search_query": "Vellum",
+        "aliases": ("Vellum",),
+        "finish": "vellum",
+        "weight_lb": 40,
+        "weight_gsm": 110,
+    },
+}
+
+
+def resolve_cricut_material_query(
+    material_query: Optional[str] = None,
+    finish: Optional[str] = None,
+    weight_gsm: Optional[Union[int, float]] = None,
+) -> str:
+    """Resolve finish, optional GSM cardstock weight, or explicit query to a Cricut Design Space material label."""
+    raw = str(material_query or "").strip()
+    norm_fin: Optional[str] = None
+    if finish is not None and str(finish).strip():
+        try:
+            norm_fin = normalize_paper_finish(str(finish))
+        except ValueError:
+            norm_fin = None
+
+    w_gsm: Optional[float] = None
+    if weight_gsm is not None and not isinstance(weight_gsm, bool):
+        try:
+            fv = float(weight_gsm)
+            if math.isfinite(fv) and fv > 0.0:
+                w_gsm = fv
+        except (TypeError, ValueError):
+            w_gsm = None
+
+    if raw:
+        key_low = raw.lower().replace("-", "_").replace(" ", "_")
+        if key_low in JOY_XTRA_CARDSTOCK_MATERIALS:
+            return str(JOY_XTRA_CARDSTOCK_MATERIALS[key_low]["label"])
+        if key_low in _FINISH_ALIASES:
+            norm_fin = _FINISH_ALIASES[key_low]
+        elif re.fullmatch(r"(?:65\s*lb|17[0-9]\s*gsm)", raw, re.IGNORECASE):
+            return str(JOY_XTRA_CARDSTOCK_MATERIALS["light_matte_65lb"]["label"])
+        elif re.fullmatch(r"(?:80\s*lb|21[0-9]\s*gsm)", raw, re.IGNORECASE):
+            return str(JOY_XTRA_CARDSTOCK_MATERIALS["medium_matte_80lb"]["label"])
+        elif re.fullmatch(r"(?:100\s*lb|270\s*gsm)", raw, re.IGNORECASE):
+            return str(JOY_XTRA_CARDSTOCK_MATERIALS["heavy_matte_100lb"]["label"])
+        else:
+            return raw
+
+    eff_fin = norm_fin or "matte"
+    if eff_fin == "matte" and w_gsm is not None:
+        if w_gsm <= 190.0:
+            return str(JOY_XTRA_CARDSTOCK_MATERIALS["light_matte_65lb"]["label"])
+        if w_gsm >= 246.0:
+            return str(JOY_XTRA_CARDSTOCK_MATERIALS["heavy_matte_100lb"]["label"])
+        return str(JOY_XTRA_CARDSTOCK_MATERIALS["medium_matte_80lb"]["label"])
+    return CRICUT_FINISH_MATERIAL_MAP.get(eff_fin, CRICUT_FINISH_MATERIAL_MAP["matte"])
+
+
+def expand_cricut_material_search_candidates(
+    material_query: Optional[str] = None,
+    finish: Optional[str] = None,
+    weight_gsm: Optional[Union[int, float]] = None,
+) -> List[str]:
+    """Expand slash-separated aliases and parenthetical qualifiers into ordered search candidates.
+
+    Splits '/' aliases ("A / B" -> ["A", "B"]), strips parenthetical weight/qualifiers while
+    preserving exact-match priority, and deduplicates deterministically case-insensitively.
+    """
+    primary = resolve_cricut_material_query(
+        material_query=material_query,
+        finish=finish,
+        weight_gsm=weight_gsm,
+    )
+    seed_strings = [primary]
+    if material_query and (finish is not None or weight_gsm is not None):
+        fallback = resolve_cricut_material_query(
+            material_query=None,
+            finish=finish,
+            weight_gsm=weight_gsm,
+        )
+        if fallback.lower() != primary.lower():
+            seed_strings.append(fallback)
+
+    out: List[str] = []
+    seen: set[str] = set()
+
+    def _push(val: str) -> None:
+        clean = " ".join(str(val or "").split()).strip()
+        if not clean:
+            return
+        k = clean.lower()
+        if k not in seen:
+            seen.add(k)
+            out.append(clean)
+
+    for seed in seed_strings:
+        parts = [p.strip() for p in re.split(r"\s*/\s*", seed) if p.strip()]
+        for part in parts:
+            _push(part)
+            stripped = re.sub(r"\s*\([^)]*\)", "", part).strip(" -–—")
+            _push(stripped)
+
+    # Append preset aliases if resolved label matches a Joy Xtra cardstock preset
+    prim_low = primary.lower()
+    for preset in JOY_XTRA_CARDSTOCK_MATERIALS.values():
+        if str(preset["label"]).lower() == prim_low:
+            for alias in preset.get("aliases", ()):
+                _push(str(alias))
+
+    return out or ["Medium Cardstock"]
+
 HEX_COLOR_RE = re.compile(r"^#?([0-9A-Fa-f]{6})$")
 MAX_CUSTOM_PALETTE_COLORS = 16
 MAX_ADAPTATION_NOTES_LEN = 1000

@@ -121,7 +121,7 @@ def _build_pen_group_xml_with_widths(
     lines = [
         f'  <g id="{group_id}" cricut:displayName="{_cricut_attr_val(group_id)}" '
         f'cricut:graphicContainerSubtypeName="{_cricut_attr_val("AttachedGraphic")}">',
-        f'    <g id="{cut_id}">',
+        f'    <g id="{cut_id}" cricut:displayName="{_cricut_attr_val(cut_id)}">',
         f'      <path fill="{cut_hex_norm}"{cut_stroke_attrs} fill-rule="nonzero" d="{cut_path_d}" '
         f'cricut:layerName="{_cricut_attr_val(cut_id)}" '
         f'cricut:layerOutputType="{_cricut_attr_val("Cut")}" '
@@ -139,7 +139,8 @@ def _build_pen_group_xml_with_widths(
         pen_id = f"{base_id}_Pen_{ink_clean}"
         ink_hex_norm = f"#{ink_clean}"
         lines.append(
-            f'    <g id="{pen_id}" data-operation="draw" data-host-layer="{cut_id}">'
+            f'    <g id="{pen_id}" cricut:displayName="{_cricut_attr_val(pen_id)}" '
+            f'data-operation="draw" data-host-layer="{cut_id}">'
         )
         multi_w = len(by_width) > 1
         for w_idx, (sw_attr, d_parts) in enumerate(by_width.items(), start=1):
@@ -408,6 +409,7 @@ def compile_stack_to_svg_v8(
     target_w_mm=None,
     target_h_mm=None,
     text_layer_indices=None,
+    palette_locked: bool = False,
 ):
     """Compile physical cardstock stack to Cricut-ready SVG with paired Mode-B Pen groups."""
     del run_vector_audit
@@ -428,15 +430,12 @@ def compile_stack_to_svg_v8(
     w_mm_out = w_pt * MM_PER_PT
     h_mm_out = h_pt * MM_PER_PT
 
-    if pack_same_color_mats:
-        colors_out = [c.upper() for c in colors_hex]
-        if bondings:
-            cardstock_hexes = {c.upper() for c, b in zip(colors_hex, bondings) if b != "ACETATE_GLUE"}
-            for i, b in enumerate(bondings):
-                if b == "ACETATE_GLUE" and colors_out[i] in cardstock_hexes:
-                    colors_out[i] = "#E8F4F9"
-    else:
-        colors_out = _ensure_distinct_layer_hexes(colors_hex)
+    colors_out = ["#" + str(c).lstrip("#").upper() for c in colors_hex]
+    if bondings and not palette_locked:
+        cardstock_hexes = {"#" + str(c).lstrip("#").upper() for c, b in zip(colors_hex, bondings) if b != "ACETATE_GLUE"}
+        for i, b in enumerate(bondings):
+            if b == "ACETATE_GLUE" and i < len(colors_out) and colors_out[i] in cardstock_hexes:
+                colors_out[i] = "#E8F4F9"
 
     pen_by_host = {}
     tot_pen_strokes = 0
@@ -594,6 +593,7 @@ def compile_stack_to_svg_v8(
     # - fit_normal == 1 (5x7, 6x6, 8x8): backlit warm-ivory depth fill ramp (identical mat count, zero Draw ops)
     # - fit_normal > 1 (compact 4x4): keep uniform fill hex for multi-up mat packing + hairline preview stroke
     cut_indices = [k for k, entry in enumerate(compiled_entries) if not entry["is_acet"]]
+    is_compact_mono = False
     if len(cut_indices) >= 2:
         cut_hexes = {compiled_entries[k]["col_norm"] for k in cut_indices}
         if len(cut_hexes) == 1:
@@ -601,13 +601,28 @@ def compile_stack_to_svg_v8(
             eff_w_mm = float(target_w_mm) if target_w_mm is not None else w_mm_out
             eff_h_mm = float(target_h_mm) if target_h_mm is not None else h_mm_out
             if _joy_xtra_fit_normal(eff_w_mm, eff_h_mm) == 1:
-                ramp = _monochrome_depth_ramp(base_mono_hex, len(cut_indices))
-                for pos, k in enumerate(cut_indices):
-                    compiled_entries[k]["col_norm"] = ramp[pos]
+                if not palette_locked:
+                    ramp = _monochrome_depth_ramp(base_mono_hex, len(cut_indices))
+                    for pos, k in enumerate(cut_indices):
+                        compiled_entries[k]["col_norm"] = ramp[pos]
             else:
+                is_compact_mono = True
                 hairline = f' stroke="{_MONO_HAIRLINE_STROKE_HEX}" stroke-width="{_MONO_HAIRLINE_STROKE_WIDTH}"'
                 for k in cut_indices:
                     compiled_entries[k]["stroke_attrs"] = hairline
+
+    if not palette_locked and not pack_same_color_mats and not is_compact_mono and cut_indices:
+        distinct_cut = _ensure_distinct_layer_hexes([compiled_entries[k]["col_norm"] for k in cut_indices])
+        for k, new_hex in zip(cut_indices, distinct_cut):
+            compiled_entries[k]["col_norm"] = new_hex
+        used_cut_hexes = set(distinct_cut)
+        for entry in compiled_entries:
+            if entry["is_acet"] and entry["col_norm"] in used_cut_hexes:
+                acet_cand = "#E8F4F9"
+                if acet_cand in used_cut_hexes:
+                    acet_cand = _ensure_distinct_layer_hexes(list(used_cut_hexes) + [acet_cand])[-1]
+                entry["col_norm"] = acet_cand
+                used_cut_hexes.add(acet_cand)
 
     for entry in compiled_entries:
         i = entry["layer_idx"]
@@ -625,7 +640,10 @@ def compile_stack_to_svg_v8(
         )
         if is_acet:
             skip_acetate_ids.append(safe_id)
-            elems.append(f'  <g id="{safe_id}"><path fill="{col_norm}" fill-rule="nonzero" d="{d_str}" {cut_cricut_attrs}/></g>')
+            elems.append(
+                f'  <g id="{safe_id}" cricut:displayName="{_cricut_attr_val(safe_id)}">'
+                f'<path fill="{col_norm}" fill-rule="nonzero" d="{d_str}" {cut_cricut_attrs}/></g>'
+            )
         elif i in pen_by_host:
             pen_subs = pen_by_host[i]
             pen_xml, emitted_inks = _build_pen_group_xml_with_widths(
@@ -636,7 +654,8 @@ def compile_stack_to_svg_v8(
                 skip_draw_ids.append(f"{safe_id}_Pen_{ink_clean}")
         else:
             elems.append(
-                f'  <g id="{safe_id}"><path fill="{col_norm}"{stroke_attrs} fill-rule="nonzero" d="{d_str}" {cut_cricut_attrs}/></g>'
+                f'  <g id="{safe_id}" cricut:displayName="{_cricut_attr_val(safe_id)}">'
+                f'<path fill="{col_norm}"{stroke_attrs} fill-rule="nonzero" d="{d_str}" {cut_cricut_attrs}/></g>'
             )
 
         stats["layers_compiled"] += 1
@@ -651,18 +670,60 @@ def compile_stack_to_svg_v8(
         })
 
     if extra_cut_paths:
+        next_idx = max((e["layer_idx"] for e in compiled_entries), default=-1) + 1
         for ep in extra_cut_paths:
-            m_id = re.search(r'<g[^>]*id="([^"]+)"', ep)
-            ep_id = m_id.group(1) if m_id else "ExtraCut"
-            if m_id and "gusset" in ep_id.lower():
+            m_id = re.search(r'<g[^>]*\bid=(["\'])([^"\']+)\1', ep)
+            raw_ep_id = m_id.group(2) if m_id else "ExtraCut"
+            clean_body = re.sub(r"^L\d+_", "", raw_ep_id) or "ExtraCut"
+            clean_body = "".join(c if c.isalnum() or c == "_" else "_" for c in clean_body)
+            ep_id = f"L{next_idx:02d}_{clean_body}"
+            next_idx += 1
+
+            def _rewrite_g_tag(gm, _eid=ep_id):
+                gtag = gm.group(0)
+                if re.search(r'\bid=(["\'])[^"\']*\1', gtag):
+                    gtag = re.sub(r'(\bid=)(["\'])[^"\']*\2', rf'\1"{_eid}"', gtag, count=1)
+                else:
+                    gtag = re.sub(r'^<g\b', f'<g id="{_eid}"', gtag, count=1)
+                if "cricut:displayName" in gtag:
+                    gtag = re.sub(
+                        r'(\bcricut:displayName=)(["\'])[^"\']*\2',
+                        rf'\1"{_cricut_attr_val(_eid)}"',
+                        gtag,
+                        count=1,
+                    )
+                else:
+                    ins = len(gtag) - (2 if gtag.rstrip().endswith("/>") else 1)
+                    gtag = gtag[:ins] + f' cricut:displayName="{_cricut_attr_val(_eid)}"' + gtag[ins:]
+                return gtag
+
+            ep = re.sub(r"<g\b[^>]*>", _rewrite_g_tag, ep, count=1)
+            if "gusset" in ep_id.lower():
                 skip_gusset_ids.append(ep_id)
             m_hex = re.search(r'fill="(#[0-9A-Fa-f]{6})"', ep)
             ep_hex = m_hex.group(1).upper() if m_hex else "#000000"
+            if m_hex and not palette_locked and not pack_same_color_mats and not is_compact_mono and ep_hex in used_hexes:
+                ep_hex = _ensure_distinct_layer_hexes(list(used_hexes) + [ep_hex])[-1]
+                ep = re.sub(r'\bfill="#[0-9A-Fa-f]{6}"', f'fill="{ep_hex}"', ep, count=1)
+                if "cricut:layerFillColorOriginal" in ep:
+                    ep = re.sub(
+                        r'(\bcricut:layerFillColorOriginal=)(["\'])[^"\']*\2',
+                        rf'\1"{_cricut_attr_val(ep_hex)}"',
+                        ep,
+                        count=1,
+                    )
             if m_hex:
                 used_hexes.add(ep_hex)
             def _normalize_extra_path_d(pm):
                 return f'd="{_ensure_inner_holes_before_outer_d(pm.group(1))}"'
             ep = re.sub(r'\bd="([^"]+)"', _normalize_extra_path_d, ep)
+            if "cricut:layerName" in ep:
+                ep = re.sub(
+                    r'(\bcricut:layerName=)(["\'])[^"\']*\2',
+                    rf'\1"{_cricut_attr_val(ep_id)}"',
+                    ep,
+                    count=1,
+                )
             if "cricut:layerOutputType" not in ep:
                 def _annot_extra_path(pm, _id=ep_id, _def_hex=ep_hex):
                     ptag = pm.group(0)
@@ -681,10 +742,11 @@ def compile_stack_to_svg_v8(
                 ep = re.sub(r"<path\b[^>]*>", _annot_extra_path, ep)
             elems.append(ep)
 
+    locked_attr = ' data-palette-locked="1"' if palette_locked else ""
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:cricut="{CRICUT_SVG_NS}" '
         f'width="{w_mm_out:.4f}mm" height="{h_mm_out:.4f}mm" '
-        f'viewBox="0 0 {w_pt:.4f} {h_pt:.4f}">\n' + "\n".join(elems) + "\n</svg>\n"
+        f'viewBox="0 0 {w_pt:.4f} {h_pt:.4f}"{locked_attr}>\n' + "\n".join(elems) + "\n</svg>\n"
     )
     with open(out_svg_path, "w", encoding="utf-8") as f:
         f.write(svg)

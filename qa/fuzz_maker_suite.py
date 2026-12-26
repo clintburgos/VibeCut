@@ -238,11 +238,11 @@ def _make_base_joy_xtra_svg(
         cy_p = 0.25 * h_pt
         l00_group = (
             f'  <g id="{esc_id}_PenGroup">\n'
-            f'    <g id="{esc_id}_Pen_123456" data-operation="draw">'
-            f'<path fill="none" stroke="#123456" stroke-width="2.0pt" d="M {cx_p - 12:.3f} {cy_p:.3f} L {cx_p + 12:.3f} {cy_p:.3f}"/>'
-            f"</g>\n"
             f'    <g id="{esc_id}_Cut">'
             f'<path fill="#F6F1E3"{stroke_attr} fill-rule="nonzero" d="{l00_d}"/>'
+            f"</g>\n"
+            f'    <g id="{esc_id}_Pen_123456" data-operation="draw">'
+            f'<path fill="none" stroke="#123456" stroke-width="2.0pt" d="M {cx_p - 12:.3f} {cy_p:.3f} L {cx_p + 12:.3f} {cy_p:.3f}"/>'
             f"</g>\n"
             f"  </g>\n"
         )
@@ -596,7 +596,7 @@ def fuzz_target_2_heirloom_and_inlays(rng: random.Random, n_cases: int, wasm_dir
 
         if meta["dedication_applied"]:
             assert draw_seen >= 1
-            assert 0 <= first_draw_pos < l00_cut_pos, "Joy Pen Draw path must precede L00 Cut path"
+            assert 0 <= l00_cut_pos < first_draw_pos, "L00 Cut path must precede Joy Pen Draw path in XML DOM"
             assert meta["min_pen_cut_clearance_mm"] >= 4.0
 
         if meta["keepsake_pocket_applied"]:

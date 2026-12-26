@@ -1813,6 +1813,7 @@ def _on_compile_svg(ctx: Dict[str, Any]) -> str:
         cricut_exporter.compile_svg,
         {
             "style_profile": str(getattr(sp, "style_profile", "classic") or "classic"),
+            "palette_locked": bool(getattr(sp, "palette_locked", False)),
         },
     )
     res = cricut_exporter.compile_svg(

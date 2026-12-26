@@ -1089,11 +1089,19 @@
                     <div>
                       <strong>Live Mat &amp; Material Controls</strong>
                       <span id="cricut-phase-badge" class="meta-pill">Idle</span>
+                      <span id="cricut-layer-verify-badge" class="meta-pill">Layers: Unchecked</span>
                       <span id="cricut-mat-readout" class="field-hint"></span>
                     </div>
-                    <button id="cricut-close-cut-panel-btn" type="button" class="btn btn-ghost btn-xs">Hide</button>
+                    <div class="cricut-cut-head-actions">
+                      <button id="cricut-verify-layers-btn" type="button" class="btn btn-secondary btn-xs">
+                        Verify Layers
+                      </button>
+                      <button id="cricut-close-cut-panel-btn" type="button" class="btn btn-ghost btn-xs">Hide</button>
+                    </div>
                   </div>
                   <p id="cricut-tool-prompt" class="field-hint"></p>
+                  <p id="cricut-layer-verify-detail" class="field-hint cricut-verify-detail hidden"></p>
+                  <p id="cricut-recommended-material" class="field-hint cricut-recommended-material hidden"></p>
                   <div class="cricut-material-row">
                     <button type="button" class="btn btn-secondary btn-xs cricut-mat-preset" data-cricut-material="Medium Cardstock">
                       Medium Cardstock
@@ -1103,6 +1111,21 @@
                     </button>
                     <input id="cricut-custom-material-input" type="text" placeholder="Custom material&hellip;" />
                     <button id="cricut-apply-material-btn" type="button" class="btn btn-secondary btn-xs">Select</button>
+                  </div>
+                  <div id="cricut-readiness-checklist" class="cricut-readiness-checklist" role="group" aria-label="Human Mat-Readiness Confirmation">
+                    <span class="cricut-readiness-title">Human Mat-Readiness Confirmation (Required for Go)</span>
+                    <label class="cricut-readiness-item" for="cricut-check-mat-loaded">
+                      <input id="cricut-check-mat-loaded" type="checkbox" />
+                      <span>Mat loaded &amp; aligned under Joy Xtra rollers</span>
+                    </label>
+                    <label class="cricut-readiness-item" for="cricut-check-tool-clamped">
+                      <input id="cricut-check-tool-clamped" type="checkbox" />
+                      <span>Blade / Fine-Point Pen clamped in Carriage B</span>
+                    </label>
+                    <label class="cricut-readiness-item" for="cricut-check-area-clear">
+                      <input id="cricut-check-area-clear" type="checkbox" />
+                      <span>Mat &amp; machine travel path clear</span>
+                    </label>
                   </div>
                   <div class="cricut-mat-actions">
                     <button id="cricut-action-go-btn" type="button" class="btn btn-danger-outline btn-xs" disabled>

@@ -23,7 +23,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 from starlette.routing import Match, Mount, get_route_path
 
 from contracts import (
@@ -66,6 +66,7 @@ from contracts import (
     normalize_region_annotations,
     parse_limited_palette_and_finishes,
     pick_gemini_aspect_ratio,
+    resolve_cricut_material_query,
     resolve_env_gemini_api_key,
     swatch_name_for_hex,
     validate_and_normalize_spec,
@@ -348,7 +349,7 @@ class ExportLocalRequest(BaseModel):
 
 class CricutSendRequest(BaseModel):
     auto_make: bool = True
-    material_query: str = "Medium Cardstock"
+    material_query: Optional[str] = None
     reset_canvas: bool = True
     normalize_joy_pens: bool = True
     force: bool = False
@@ -361,9 +362,24 @@ class SelectMaterialRequest(BaseModel):
     port: int = cricut_bridge.DEFAULT_CDP_PORT
 
 
+class VerifyLayersRequest(BaseModel):
+    project_id: Optional[str] = None
+    expected_layers: Optional[int] = None
+    expected_pen: Optional[int] = None
+    expected_mats: Optional[int] = None
+    expected_w_mm: Optional[float] = None
+    expected_h_mm: Optional[float] = None
+    expected_layer_names: Optional[List[str]] = None
+    port: int = cricut_bridge.DEFAULT_CDP_PORT
+
+
 class MatActionRequest(BaseModel):
     action: str
     port: int = cricut_bridge.DEFAULT_CDP_PORT
+    confirmed_by_user: StrictBool = False
+    mat_readiness_confirmed: StrictBool = False
+    readiness_checklist: Optional[Dict[str, StrictBool]] = None
+    project_id: Optional[str] = None
 
 
 _RESUME_TOP_LEVEL_SPEC_FIELDS: Tuple[str, ...] = (
@@ -466,6 +482,16 @@ def _format_bridge_status(st: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _map_cricut_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, cricut_bridge.CricutConfirmationRequiredError):
+        return HTTPException(
+            status_code=403,
+            detail=str(exc) or "Explicit human mat-readiness confirmation required.",
+        )
+    if isinstance(exc, cricut_bridge.CricutSafetyBlockError):
+        return HTTPException(
+            status_code=409,
+            detail=str(exc) or "Design Space safety check blocked physical Go.",
+        )
     if isinstance(exc, ValueError):
         return HTTPException(status_code=400, detail=str(exc))
     if isinstance(exc, (ProjectNotFoundError, FileNotFoundError)):
@@ -474,6 +500,67 @@ def _map_cricut_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=503, detail=str(exc))
     logger.exception("Internal Cricut bridge failure")
     return HTTPException(status_code=500, detail="Cricut bridge operation failed.")
+
+
+def _derive_project_cricut_materials(manifest: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]]]:
+    """Derive recommended Joy Xtra cardstock material and per-mat material mappings from project spec & swatches."""
+    spec = manifest.get("spec") if isinstance(manifest.get("spec"), dict) else {}
+    raw_finishes = spec.get("palette_finishes") if isinstance(spec.get("palette_finishes"), dict) else {}
+    norm_finishes: Dict[str, str] = {}
+    for hx, fin in raw_finishes.items():
+        try:
+            norm_finishes[normalize_hex_color(hx)] = normalize_paper_finish(str(fin))
+        except ValueError:
+            continue
+
+    swatches = manifest.get("swatches") if isinstance(manifest.get("swatches"), list) else []
+    per_mat: List[Dict[str, Any]] = []
+    finish_counts: Dict[str, int] = {}
+
+    for idx, sw in enumerate(swatches):
+        if not isinstance(sw, dict):
+            continue
+        raw_hx = sw.get("swatch_hex") or sw.get("hex") or ""
+        try:
+            hx = normalize_hex_color(raw_hx) if raw_hx else ""
+        except ValueError:
+            hx = str(raw_hx or "").strip().upper()
+        raw_fin = sw.get("finish") or norm_finishes.get(hx) or "matte"
+        try:
+            fin = normalize_paper_finish(str(raw_fin))
+        except ValueError:
+            fin = "matte"
+        mat_label = resolve_cricut_material_query(finish=fin)
+        finish_counts[fin] = finish_counts.get(fin, 0) + 1
+        per_mat.append({
+            "layer_idx": int(sw.get("layer_idx", idx)),
+            "swatch_name": str(sw.get("swatch_name") or (swatch_name_for_hex(hx) if hx else "") or hx or f"Layer {idx}"),
+            "swatch_hex": hx,
+            "finish": fin,
+            "material": mat_label,
+        })
+
+    if not per_mat and norm_finishes:
+        for idx, (hx, fin) in enumerate(norm_finishes.items()):
+            mat_label = resolve_cricut_material_query(finish=fin)
+            finish_counts[fin] = finish_counts.get(fin, 0) + 1
+            per_mat.append({
+                "layer_idx": idx,
+                "swatch_name": swatch_name_for_hex(hx) or hx,
+                "swatch_hex": hx,
+                "finish": fin,
+                "material": mat_label,
+            })
+
+    if finish_counts:
+        dominant_finish = max(finish_counts.items(), key=lambda kv: kv[1])[0]
+    elif norm_finishes:
+        dominant_finish = next(iter(norm_finishes.values()))
+    else:
+        dominant_finish = "matte"
+
+    recommended = resolve_cricut_material_query(finish=dominant_finish)
+    return recommended, per_mat
 
 
 async def _read_bounded_upload(file: UploadFile, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
@@ -930,16 +1017,28 @@ async def send_project_to_cricut(
                 },
             )
         svg_path = await asyncio.to_thread(resolve_project_artifact, PROJECTS_DIR, project_id, "cricut_joy_xtra.svg")
+        recommended_material, per_mat_materials = _derive_project_cricut_materials(manifest)
+        raw_mq = str(cfg.material_query or "").strip()
+        if not raw_mq or raw_mq == "Medium Cardstock":
+            effective_material_query = recommended_material
+        else:
+            effective_material_query = resolve_cricut_material_query(material_query=raw_mq)
         # SAFETY: send_svg_to_design_space NEVER clicks virtual Go.
-        return await asyncio.to_thread(
+        res = await asyncio.to_thread(
             cricut_bridge.send_svg_to_design_space,
             svg_path=svg_path,
             auto_make=cfg.auto_make,
-            material_query=cfg.material_query,
+            material_query=effective_material_query,
             port=cfg.port,
             reset_canvas=cfg.reset_canvas,
             normalize_joy_pens=cfg.normalize_joy_pens,
         )
+        out = dict(res or {})
+        out.setdefault("material_query", effective_material_query)
+        out["recommended_material"] = recommended_material
+        out["per_mat_materials"] = per_mat_materials
+        out.setdefault("layer_verification", out.get("layer_verification"))
+        return out
     except Exception as exc:
         raise _map_cricut_error(exc) from None
 
@@ -969,14 +1068,113 @@ async def select_cricut_material(req: SelectMaterialRequest) -> Dict[str, Any]:
         raise _map_cricut_error(exc) from None
 
 
+@app.post("/api/cricut/verify-layers")
+async def verify_cricut_layers(req: Optional[VerifyLayersRequest] = None) -> Dict[str, Any]:
+    cfg = req or VerifyLayersRequest()
+    try:
+        svg_path: Optional[Path] = None
+        exp_layers = cfg.expected_layers
+        exp_pen = cfg.expected_pen
+        exp_mats = cfg.expected_mats
+        exp_w = cfg.expected_w_mm
+        exp_h = cfg.expected_h_mm
+        exp_names = cfg.expected_layer_names
+        if cfg.project_id:
+            await asyncio.to_thread(validate_project_dir, PROJECTS_DIR, cfg.project_id)
+            manifest = await asyncio.to_thread(store_load_manifest, PROJECTS_DIR, cfg.project_id)
+            try:
+                svg_path = await asyncio.to_thread(
+                    resolve_project_artifact, PROJECTS_DIR, cfg.project_id, "cricut_joy_xtra.svg"
+                )
+            except FileNotFoundError:
+                svg_path = None
+            if svg_path is None:
+                if exp_layers is None and manifest.get("layers") is not None:
+                    exp_layers = int(manifest.get("layers"))
+                if exp_pen is None and manifest.get("pen_layers") is not None:
+                    exp_pen = int(manifest.get("pen_layers"))
+                if exp_w is None and manifest.get("compiled_w_mm") is not None:
+                    exp_w = float(manifest.get("compiled_w_mm"))
+                if exp_h is None and manifest.get("compiled_h_mm") is not None:
+                    exp_h = float(manifest.get("compiled_h_mm"))
+            if exp_mats is None and manifest.get("mats") is not None and int(manifest.get("mats") or 0) > 0:
+                exp_mats = int(manifest.get("mats"))
+        return await asyncio.to_thread(
+            cricut_bridge.verify_design_space_layers,
+            svg_path=svg_path,
+            expected_layers=exp_layers,
+            expected_pen=exp_pen,
+            expected_mats=exp_mats,
+            expected_w_mm=exp_w,
+            expected_h_mm=exp_h,
+            expected_layer_names=exp_names,
+            port=cfg.port,
+        )
+    except Exception as exc:
+        raise _map_cricut_error(exc) from None
+
+
 @app.post("/api/cricut/mat-action")
-async def trigger_cricut_mat_action(req: MatActionRequest) -> Dict[str, Any]:
+async def trigger_cricut_mat_action(req: MatActionRequest) -> Any:
     act = (req.action or "").strip().lower()
     if act not in cricut_bridge.ALLOWED_MAT_ACTIONS:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid action {req.action!r}; expected one of {sorted(cricut_bridge.ALLOWED_MAT_ACTIONS)}.",
         )
+    if act == "go":
+        if req.confirmed_by_user is not True or req.mat_readiness_confirmed is not True:
+            raise HTTPException(
+                status_code=403,
+                detail="Physical Go requires explicit human mat-readiness confirmation (confirmed_by_user=True and mat_readiness_confirmed=True).",
+            )
+        if req.readiness_checklist is not None:
+            if not isinstance(req.readiness_checklist, dict):
+                raise HTTPException(
+                    status_code=403,
+                    detail="readiness_checklist must be a mapping of mat_loaded, tool_clamped, and area_clear booleans.",
+                )
+            missing_flags = [
+                k for k in cricut_bridge.REQUIRED_READINESS_CHECKLIST_KEYS
+                if req.readiness_checklist.get(k) is not True
+            ]
+            if missing_flags:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Physical Go blocked: readiness_checklist requires {', '.join(missing_flags)} to be True.",
+                )
+        if req.project_id:
+            try:
+                pdir = await asyncio.to_thread(validate_project_dir, PROJECTS_DIR, req.project_id)
+                manifest = await asyncio.to_thread(store_load_manifest, PROJECTS_DIR, req.project_id)
+            except Exception as exc:
+                raise _map_cricut_error(exc) from None
+            severe_defects = await asyncio.to_thread(_extract_severe_defects, manifest, pdir)
+            if severe_defects:
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "detail": (
+                            f"Physical Go blocked: project '{req.project_id}' has {len(severe_defects)} severe "
+                            f"defect{'s' if len(severe_defects) != 1 else ''}."
+                        ),
+                        "project_id": req.project_id,
+                        "ready_to_cut": False,
+                        "severe_defects": severe_defects,
+                        "severe_defect_count": len(severe_defects),
+                    },
+                )
+        try:
+            return await asyncio.to_thread(
+                cricut_bridge.trigger_mat_action,
+                act,
+                port=req.port,
+                confirmed_by_user=req.confirmed_by_user,
+                mat_readiness_confirmed=req.mat_readiness_confirmed,
+                readiness_checklist=req.readiness_checklist,
+            )
+        except Exception as exc:
+            raise _map_cricut_error(exc) from None
     try:
         return await asyncio.to_thread(cricut_bridge.trigger_mat_action, act, port=req.port)
     except Exception as exc:

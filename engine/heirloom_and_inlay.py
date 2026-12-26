@@ -1310,10 +1310,18 @@ def inject_heirloom_l00_backplate(
         for hex_clean, d_existing in existing_pen_subgroups:
             pen_entries_by_hex.setdefault(hex_clean, []).append((d_existing, False))
 
-        # Place Pen Draw subgroup(s) strictly BEFORE L00's Cut subgroup (draw-before-cut invariant) inside AttachedGraphic _PenGroup.
+        # Place L00's Cut subgroup strictly BEFORE Pen Draw subgroup(s) in XML DOM inside AttachedGraphic _PenGroup
+        # so CriCanvas Canvas layerPanelItems renders _Pen above _Cut (visible on top of opaque cardstock).
         xml_lines = [
             f'  <g id="{pen_group_id_attr}" cricut:displayName="{_cricut_quoted(pen_group_id)}" '
-            f'cricut:graphicContainerSubtypeName="{_cricut_quoted("AttachedGraphic")}">'
+            f'cricut:graphicContainerSubtypeName="{_cricut_quoted("AttachedGraphic")}">',
+            f'    <g id="{cut_id_attr}">',
+            f'      <path fill="{cut_fill_attr}"{cut_extra_stroke_attrs} fill-rule="nonzero"{slot_attr} d="{_xml_attr_escape(final_cut_d)}" '
+            f'cricut:layerName="{_cricut_quoted(cut_id)}" '
+            f'cricut:layerOutputType="{_cricut_quoted("Cut")}" '
+            f'cricut:originalOutputType="{_cricut_quoted("Cut")}" '
+            f'cricut:layerFillColorOriginal="{_cricut_quoted(cut_fill)}"/>',
+            "    </g>",
         ]
         for hex_clean, path_items in pen_entries_by_hex.items():
             pen_id = f"{base_id}_Pen_{hex_clean}"
@@ -1333,18 +1341,7 @@ def inject_heirloom_l00_backplate(
                     f'cricut:layerFillColorOriginal="{_cricut_quoted(ink_hex)}"/>'
                 )
             xml_lines.append("    </g>")
-        xml_lines.extend(
-            [
-                f'    <g id="{cut_id_attr}">',
-                f'      <path fill="{cut_fill_attr}"{cut_extra_stroke_attrs} fill-rule="nonzero"{slot_attr} d="{_xml_attr_escape(final_cut_d)}" '
-                f'cricut:layerName="{_cricut_quoted(cut_id)}" '
-                f'cricut:layerOutputType="{_cricut_quoted("Cut")}" '
-                f'cricut:originalOutputType="{_cricut_quoted("Cut")}" '
-                f'cricut:layerFillColorOriginal="{_cricut_quoted(cut_fill)}"/>',
-                "    </g>",
-                "  </g>",
-            ]
-        )
+        xml_lines.append("  </g>")
         replacement_block = "\n".join(xml_lines)
         final_gid = pen_group_id
     else:

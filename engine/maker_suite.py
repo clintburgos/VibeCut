@@ -491,13 +491,13 @@ def _sync_cricut_instructions_for_maker_suite(
             else f"   Pen Layers Detected: {int(eff_pen_layers)} pen layer(s)."
         )
         cut_only_block = (
-            "2. Select the imported design and click Ungroup (all layers are Basic Cut).\n"
-            "3. Confirm every layer is set to Basic Cut on its assigned cardstock color.\n"
+            "2. Layers L00..LNN are pre-grouped individually (all layers are Basic Cut; you may Ungroup only the top-level SVG import wrapper if needed).\n"
+            "3. Confirm every layer L00..LNN is set to Basic Cut on its assigned cardstock color (distinct mat colors prevent accidental mat mixing).\n"
             "   Pen Layers Detected: none (all layers are Basic Cut)."
         )
         pen_block = (
-            "2. Select the imported design and click Ungroup (if a layer has a nested *_PenGroup, Ungroup that group too).\n"
-            "3. For every *_Pen_<HEX> or Draw layer, change Operation from Cut to Pen, assign its matching 0.40 mm Joy Fine-Point Pen color, and click Attach with its paired *_Cut layer.\n"
+            "2. Layers L00..LNN are pre-grouped individually and every *_PenGroup is pre-attached (Draw *_Pen_<HEX> paired above Cut *_Cut) — do NOT ungroup *_PenGroup.\n"
+            "3. Verify *_Pen_<HEX> shows Operation=Pen (0.40 mm Joy Fine-Point Pen) and *_Cut shows Operation=Basic Cut (only adjust manually if Design Space strips Cricut attributes).\n"
             f"{pen_det_line}"
         )
         if cut_only_block in updated:

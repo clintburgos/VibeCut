@@ -183,10 +183,17 @@
     cricutCutPanel: $("cricut-cut-panel"),
     cricutCloseCutPanelBtn: $("cricut-close-cut-panel-btn"),
     cricutPhaseBadge: $("cricut-phase-badge"),
+    cricutLayerVerifyBadge: $("cricut-layer-verify-badge"),
+    cricutVerifyLayersBtn: $("cricut-verify-layers-btn"),
+    cricutLayerVerifyDetail: $("cricut-layer-verify-detail"),
+    cricutRecommendedMaterial: $("cricut-recommended-material"),
     cricutMatReadout: $("cricut-mat-readout"),
     cricutToolPrompt: $("cricut-tool-prompt"),
     cricutCustomMaterialInput: $("cricut-custom-material-input"),
     cricutApplyMaterialBtn: $("cricut-apply-material-btn"),
+    cricutCheckMatLoaded: $("cricut-check-mat-loaded"),
+    cricutCheckToolClamped: $("cricut-check-tool-clamped"),
+    cricutCheckAreaClear: $("cricut-check-area-clear"),
     cricutActionGoBtn: $("cricut-action-go-btn"),
     cricutActionUnloadBtn: $("cricut-action-unload-btn"),
     cricutActionNextBtn: $("cricut-action-next-btn"),
@@ -462,6 +469,7 @@
     preferredConverterId: null,
     cricutStatus: null,
     cricutPollTimer: null,
+    cricutGoControlEnabled: false,
     readinessCache: {},
     vmChatBadgeEls: [],
     vmPreflightEls: null,
@@ -1119,7 +1127,16 @@
     if (clean === "/api/cricut/cut-state") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "cut_state" });
     if (clean === "/api/cricut/launch-bridge") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "launch_bridge", confirmed_by_user: true, ...bodyObj });
     if (clean === "/api/cricut/select-material") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "select_material", confirmed_by_user: true, ...bodyObj });
-    if (clean === "/api/cricut/mat-action") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "mat_action", confirmed_by_user: true, ...bodyObj });
+    if (clean === "/api/cricut/verify-layers") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "verify_layers", confirmed_by_user: true, ...bodyObj });
+    if (clean === "/api/cricut/mat-action") {
+      const { action: matAct, ...rest } = bodyObj;
+      return mcpCallServerTool("vibecut_export_or_send_cricut", {
+        confirmed_by_user: true,
+        ...rest,
+        action: "mat_action",
+        mat_action: matAct || bodyObj.mat_action,
+      });
+    }
     if (clean === "/api/chat/upload" && opts && opts.body && typeof FormData !== "undefined" && opts.body instanceof FormData) {
       const f = opts.body.get("file");
       const b64 = f ? await readFileAsBase64(f) : "";
@@ -4474,6 +4491,11 @@
     } else if (prevProjectId && prevProjectId !== bundle.project_id) {
       state.heroObjects = [];
     }
+    if (prevProjectId !== bundle.project_id) {
+      resetCricutReadinessChecklist();
+      renderCricutLayerVerification(null);
+      renderCricutRecommendedMaterial(null, null);
+    }
     syncControlsFromDraftSpec(state.draftSpec);
 
     const humanTitle = formatProjectTitle(bundle, 44);
@@ -5631,20 +5653,97 @@
     }
   }
 
+  function getCricutReadinessChecklist() {
+    return {
+      mat_loaded: Boolean(els.cricutCheckMatLoaded && els.cricutCheckMatLoaded.checked),
+      tool_clamped: Boolean(els.cricutCheckToolClamped && els.cricutCheckToolClamped.checked),
+      area_clear: Boolean(els.cricutCheckAreaClear && els.cricutCheckAreaClear.checked),
+    };
+  }
+
+  function isCricutReadinessConfirmed() {
+    const c = getCricutReadinessChecklist();
+    return Boolean(c.mat_loaded && c.tool_clamped && c.area_clear);
+  }
+
+  function syncCricutGoButtonState() {
+    if (!els.cricutActionGoBtn) return;
+    els.cricutActionGoBtn.disabled = !(state.cricutGoControlEnabled && isCricutReadinessConfirmed());
+  }
+
+  function resetCricutReadinessChecklist() {
+    if (els.cricutCheckMatLoaded) els.cricutCheckMatLoaded.checked = false;
+    if (els.cricutCheckToolClamped) els.cricutCheckToolClamped.checked = false;
+    if (els.cricutCheckAreaClear) els.cricutCheckAreaClear.checked = false;
+    syncCricutGoButtonState();
+  }
+
+  function renderCricutLayerVerification(lv) {
+    if (!els.cricutLayerVerifyBadge) return;
+    els.cricutLayerVerifyBadge.classList.remove("meta-pill--ok", "meta-pill--err");
+    if (!lv || typeof lv !== "object") {
+      els.cricutLayerVerifyBadge.textContent = "Layers: Unchecked";
+      if (els.cricutLayerVerifyDetail) {
+        els.cricutLayerVerifyDetail.textContent = "";
+        els.cricutLayerVerifyDetail.classList.add("hidden");
+      }
+      return;
+    }
+    const ok = Boolean(lv.ok && lv.verified !== false);
+    els.cricutLayerVerifyBadge.classList.add(ok ? "meta-pill--ok" : "meta-pill--err");
+    const expLayers = lv.expected && lv.expected.layers != null ? `${lv.expected.layers}L` : "";
+    const phase = lv.phase || lv.verification_scope || "";
+    els.cricutLayerVerifyBadge.textContent = ok
+      ? `Layers: Verified${expLayers ? ` (${expLayers})` : ""}`
+      : `Layers: Mismatch${phase ? ` (${phase})` : ""}`;
+    if (els.cricutLayerVerifyDetail) {
+      const mismatches = Array.isArray(lv.mismatches) ? lv.mismatches.filter(Boolean) : [];
+      if (mismatches.length) {
+        els.cricutLayerVerifyDetail.textContent = mismatches.join(" · ");
+        els.cricutLayerVerifyDetail.classList.remove("hidden");
+      } else {
+        const matsTxt =
+          lv.observed && lv.observed.visible_mat_count ? `${lv.observed.visible_mat_count} mat(s) verified` : "";
+        els.cricutLayerVerifyDetail.textContent = matsTxt;
+        els.cricutLayerVerifyDetail.classList.toggle("hidden", !matsTxt);
+      }
+    }
+  }
+
+  function renderCricutRecommendedMaterial(recMat, perMat) {
+    if (!els.cricutRecommendedMaterial) return;
+    const mat = safeStr(recMat).trim();
+    if (!mat) {
+      els.cricutRecommendedMaterial.textContent = "";
+      els.cricutRecommendedMaterial.classList.add("hidden");
+      return;
+    }
+    const uniqueMats = Array.isArray(perMat)
+      ? Array.from(new Set(perMat.map((m) => safeStr(m && m.material).trim()).filter(Boolean)))
+      : [];
+    const extra = uniqueMats.length > 1 ? ` · Per-mat finishes: ${uniqueMats.join(", ")}` : "";
+    els.cricutRecommendedMaterial.textContent = `Recommended material: ${mat}${extra}`;
+    els.cricutRecommendedMaterial.classList.remove("hidden");
+    if (els.cricutCustomMaterialInput && !els.cricutCustomMaterialInput.value.trim()) {
+      els.cricutCustomMaterialInput.value = mat;
+    }
+  }
+
   function renderCricutCutState(cs) {
     if (!cs) return;
     if (els.cricutPhaseBadge) els.cricutPhaseBadge.textContent = cs.phase || "Idle";
     if (els.cricutMatReadout && cs.mat_info) {
-      const idx = cs.mat_info.active_mat_index != null ? cs.mat_info.active_mat_index + 1 : 1;
+      const idx = cs.mat_info.active_mat_index != null ? cs.mat_info.active_mat_index : 1;
       const tot = cs.mat_info.visible_mat_count || 0;
       els.cricutMatReadout.textContent = tot ? `Mat ${idx} of ${tot}${cs.selected_material ? ` · ${cs.selected_material}` : ""}` : "";
     }
     if (els.cricutToolPrompt) els.cricutToolPrompt.textContent = cs.tool_prompt_text || "";
     const ctrls = cs.controls || {};
-    if (els.cricutActionGoBtn) els.cricutActionGoBtn.disabled = !ctrls.go;
-    if (els.cricutActionUnloadBtn) els.cricutActionUnloadBtn.disabled = !ctrls.unload;
-    if (els.cricutActionNextBtn) els.cricutActionNextBtn.disabled = !ctrls.next_mat;
-    if (els.cricutActionFinishBtn) els.cricutActionFinishBtn.disabled = !ctrls.finish;
+    state.cricutGoControlEnabled = Boolean(ctrls.go && ctrls.go.enabled);
+    syncCricutGoButtonState();
+    if (els.cricutActionUnloadBtn) els.cricutActionUnloadBtn.disabled = !(ctrls.unload && ctrls.unload.enabled);
+    if (els.cricutActionNextBtn) els.cricutActionNextBtn.disabled = !(ctrls.next_mat && ctrls.next_mat.enabled);
+    if (els.cricutActionFinishBtn) els.cricutActionFinishBtn.disabled = !(ctrls.finish && ctrls.finish.enabled);
   }
 
   async function pollCricutCutStateOnce() {
@@ -5711,6 +5810,7 @@
       showToast(CRICUT_SEND_BLOCKED_TOOLTIP, "error");
       return;
     }
+    resetCricutReadinessChecklist();
     if (els.cricutFeedback) els.cricutFeedback.textContent = "Sending SVG to Design Space (stops safely before Go)…";
     try {
       const res = await apiFetch(`/api/projects/${encodeURIComponent(state.currentProject.project_id)}/cricut/send`, {
@@ -5718,13 +5818,38 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ auto_make: true }),
       });
+      setCricutCutPanelOpen(true);
       if (res.cut_state) renderCricutCutState(res.cut_state);
+      renderCricutLayerVerification(res.layer_verification);
+      renderCricutRecommendedMaterial(res.recommended_material || res.material_query, res.per_mat_materials);
       const msg = res.message || (res.ok ? "SVG loaded in Design Space (ready for your confirmation)." : res.error || "Send paused.");
       if (els.cricutFeedback) els.cricutFeedback.textContent = msg;
       showToast(msg, res.ok ? "success" : "info");
     } catch (err) {
       if (els.cricutFeedback) els.cricutFeedback.textContent = err.message;
       showToast(err.message || "Could not send to Design Space.", "error");
+    }
+  }
+
+  async function handleCricutVerifyLayers() {
+    try {
+      const body =
+        state.currentProject && state.currentProject.project_id ? { project_id: state.currentProject.project_id } : {};
+      const res = await apiFetch("/api/cricut/verify-layers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      renderCricutLayerVerification(res);
+      if (res && res.cut_state) renderCricutCutState(res.cut_state);
+      showToast(
+        res && res.ok
+          ? "Design Space layers verified."
+          : (res && res.mismatches && res.mismatches[0]) || "Layer verification found mismatches.",
+        res && res.ok ? "success" : "error"
+      );
+    } catch (err) {
+      showToast(err.message || "Layer verification failed.", "error");
     }
   }
 
@@ -5745,14 +5870,35 @@
   }
 
   async function handleCricutMatAction(action) {
+    const act = String(action || "").trim().toLowerCase();
+    let payload = { action: act };
+    if (act === "go") {
+      if (!isCricutReadinessConfirmed()) {
+        showToast("Confirm all 3 mat-readiness checks before triggering physical Go.", "error");
+        syncCricutGoButtonState();
+        return;
+      }
+      payload = {
+        action: "go",
+        confirmed_by_user: true,
+        mat_readiness_confirmed: true,
+        readiness_checklist: getCricutReadinessChecklist(),
+        ...(state.currentProject && state.currentProject.project_id
+          ? { project_id: state.currentProject.project_id }
+          : {}),
+      };
+    }
     try {
       const res = await apiFetch("/api/cricut/mat-action", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify(payload),
       });
+      if (act === "go" || act === "next_mat") {
+        resetCricutReadinessChecklist();
+      }
       if (res.cut_state) renderCricutCutState(res.cut_state);
-      showToast(res.message || `Mat action '${action}' triggered.`, res.ok ? "success" : "info");
+      showToast(res.message || `Mat action '${act}' triggered.`, res.ok ? "success" : "info");
     } catch (err) {
       showToast(err.message || "Mat action failed.", "error");
     }
@@ -5769,6 +5915,10 @@
       state.queueDrainTimer = null;
     }
     setCricutCutPanelOpen(false);
+    state.cricutGoControlEnabled = false;
+    resetCricutReadinessChecklist();
+    renderCricutLayerVerification(null);
+    renderCricutRecommendedMaterial(null, null);
     clearMessageQueue();
     state.immediateSteerMessage = null;
     state.immediateSteerRegions = null;
@@ -6024,6 +6174,10 @@
         }
         if (els.cricutCutPanel && !els.cricutCutPanel.classList.contains("hidden")) {
           setCricutCutPanelOpen(false);
+    state.cricutGoControlEnabled = false;
+    resetCricutReadinessChecklist();
+    renderCricutLayerVerification(null);
+    renderCricutRecommendedMaterial(null, null);
           e.preventDefault();
           return;
         }
@@ -6156,6 +6310,12 @@
         handleCricutSelectMaterial(els.cricutCustomMaterialInput && els.cricutCustomMaterialInput.value);
       });
     }
+    if (els.cricutVerifyLayersBtn) {
+      els.cricutVerifyLayersBtn.addEventListener("click", handleCricutVerifyLayers);
+    }
+    [els.cricutCheckMatLoaded, els.cricutCheckToolClamped, els.cricutCheckAreaClear].forEach((cb) => {
+      if (cb) cb.addEventListener("change", syncCricutGoButtonState);
+    });
     if (els.cricutActionGoBtn) els.cricutActionGoBtn.addEventListener("click", () => handleCricutMatAction("go"));
     if (els.cricutActionUnloadBtn) els.cricutActionUnloadBtn.addEventListener("click", () => handleCricutMatAction("unload"));
     if (els.cricutActionNextBtn) els.cricutActionNextBtn.addEventListener("click", () => handleCricutMatAction("next_mat"));

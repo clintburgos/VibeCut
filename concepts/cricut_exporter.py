@@ -47,6 +47,7 @@ from vendor.py.exact_frame_fit_v2 import (
     compile_exact_scale_svg_v2,
     fit_svg_geometry_to_exact_viewbox,
 )
+from vendor.py.svg_design_space_validator import validate_svg_design_space_import
 from vendor.py.svg_drag_blade_hardener import (
     _iter_cut_paths,
     audit_svg_blade_hazards,
@@ -634,6 +635,7 @@ def compile_svg(
     style_profile: str = "classic",
     contour_layer_indices: Optional[List[int]] = None,
     preserve_layer_indices: Optional[List[int]] = None,
+    palette_locked: bool = False,
 ) -> Dict[str, Any]:
     """Compile stack to exact-scale 1:1 mm SVG, harden drag-blade corners, and clean up temporary raw SVG."""
     canon_style = str(style_profile or "classic").strip().lower()
@@ -657,6 +659,7 @@ def compile_svg(
         "bondings": bondings,
         "pen_draw_paths": pen_draw_paths,
         "ppm": ppm,
+        "palette_locked": bool(palette_locked),
     }
     if vector_layer_paths_pt is not None:
         stack_stub["vector_layer_paths_pt"] = vector_layer_paths_pt
@@ -788,6 +791,22 @@ def compile_svg(
     )
     best_mfg["pre_export_budget"] = pre_budget
     best_mfg["post_export_budget"] = post_budget
+    ds_report = validate_svg_design_space_import(
+        hard_svg_path,
+        require_cricut_attrs=True,
+        palette_locked=bool(palette_locked),
+    )
+    best_mfg["design_space_import"] = ds_report
+    if not ds_report.get("ok"):
+        err_msgs = [
+            f"[{iss.get('code')}] {iss.get('layer_id') or 'SVG'}: {iss.get('message')}"
+            for iss in (ds_report.get("issues") or [])
+            if iss.get("severity") == "ERROR"
+        ]
+        raise RuntimeError(
+            "Compiled SVG failed Cricut Design Space import validation: "
+            + ("; ".join(err_msgs[:5]) or "unknown Design Space contract error")
+        )
     return {
         "svg_path": str(hard_svg_path),
         "mfg": best_mfg,
@@ -1060,19 +1079,20 @@ def package_zip(
         "1. Upload cricut_joy_xtra.svg to Cricut Design Space (auto-sized 1:1 mm for Joy Xtra).",
         *(
             [
-                "2. Select the imported design and click Ungroup (if a layer has a nested *_PenGroup, Ungroup that group too).",
-                "3. For every *_Pen_<HEX> layer, change Operation from Cut to Pen, assign its matching ink color, and click Attach with its paired *_Cut layer.",
+                "2. Layers L00..LNN are pre-grouped individually and every *_PenGroup is pre-attached (Draw *_Pen_<HEX> paired above Cut *_Cut) — do NOT ungroup *_PenGroup.",
+                "3. Verify *_Pen_<HEX> shows Operation=Pen (0.40 mm Joy Fine-Point Pen) and *_Cut shows Operation=Basic Cut (only adjust manually if Design Space strips Cricut attributes).",
                 f"   Pen Layers Detected: {', '.join(pen_ids)}" if pen_ids else f"   Pen Layers Detected: {int(pen_layers)} pen layer(s).",
             ]
             if has_pen
             else [
-                "2. Select the imported design and click Ungroup (all layers are Basic Cut).",
-                "3. Confirm every layer is set to Basic Cut on its assigned cardstock color.",
+                "2. Layers L00..LNN are pre-grouped individually (all layers are Basic Cut; you may Ungroup only the top-level SVG import wrapper if needed).",
+                "3. Confirm every layer L00..LNN is set to Basic Cut on its assigned cardstock color (distinct mat colors prevent accidental mat mixing).",
                 "   Pen Layers Detected: none (all layers are Basic Cut).",
             ]
         ),
         "4. Click Make It -> On Mat -> 8.5 x 11 in LightGrip Mat.",
         "- Design Space Layer Order: The Canvas Layers Panel displays front-to-back (top layer -> L00), and Make It groups mats alphabetically by hex color. Always assemble back-to-front (L00 -> top layer).",
+        "- Pre-Grouped Structure: Top-level L00..LNN layers are ordered L00 (back) -> LNN (front) in the SVG with distinct per-layer mat colors (unless palette-locked or compact monochrome) and Attached *_PenGroup Draw+Cut pairs.",
         "",
         "PHYSICAL ASSEMBLY ERGONOMICS:",
         *(

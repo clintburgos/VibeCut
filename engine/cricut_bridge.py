@@ -23,12 +23,20 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from contracts import (
     JOY_XTRA_FINE_PENS,
     JOY_XTRA_FINE_PEN_WIDTH_PT,
+    MM_PER_PT,
+    expand_cricut_material_search_candidates,
+    resolve_cricut_material_query,
     snap_to_joy_xtra_pen_hex,
+)
+from vendor.py.svg_design_space_validator import (
+    normalize_svg_for_design_space,
+    validate_svg_design_space_import,
 )
 
 CRICUT_APP_BUNDLE = Path("/Applications/Cricut Design Space.app")
@@ -47,10 +55,22 @@ TIER1_REQUIRED_FILE = "cricut_joy_xtra.svg"
 TIER1_OPTIONAL_FILES = ("assembly_blueprint.png", "CRICUT_INSTRUCTIONS.txt")
 
 ALLOWED_MAT_ACTIONS = frozenset({"go", "unload", "next_mat", "finish"})
+REQUIRED_READINESS_CHECKLIST_KEYS: Tuple[str, ...] = ("mat_loaded", "tool_clamped", "area_clear")
+
+_SNAPSHOT_LOCK = threading.Lock()
+_LAST_LAYER_VERIFICATION_BY_PORT: Dict[int, Dict[str, Any]] = {}
 
 
 class CricutBridgeError(RuntimeError):
     """Raised when local Cricut Design Space CDP communication or UI automation fails."""
+
+
+class CricutConfirmationRequiredError(Exception):
+    """Raised when a physical cut/Go action lacks explicit human mat-readiness confirmation."""
+
+
+class CricutSafetyBlockError(Exception):
+    """Raised when Design Space UI state, missing material, or layer mismatch blocks safe cut execution."""
 
 
 def _validate_port(port: int) -> int:
@@ -85,102 +105,18 @@ def nearest_joy_xtra_pen(hex_color: str) -> Tuple[str, str]:
     return snap_to_joy_xtra_pen_hex(norm)
 
 
-_SVG_XML_TOK_RE = re.compile(
-    r"<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<!DOCTYPE[\s\S]*?>|<(\/?)([A-Za-z_][\w:.-]*)((?:[^\"'>]|\"[^\"]*\"|'[^']*')*)>",
-    re.DOTALL,
-)
-_SKIP_SCHEMA_TAGS = frozenset({"defs", "clippath", "mask", "symbol"})
-
-
 def ensure_cricut_svg_schema(svg_text: str) -> str:
-    """Pass through SVGs already carrying xmlns:cricut + layerOutputType; else inject native Cut/Draw/AttachedGraphic attrs."""
+    """Pass through SVGs already passing Design Space import validation; else XML-safely normalize schema."""
     if not svg_text or "<svg" not in svg_text:
         return svg_text
-    if CRICUT_SVG_NS in svg_text and "cricut:layerOutputType" in svg_text:
+    rep = validate_svg_design_space_import(svg_text, require_cricut_attrs=True)
+    if rep.get("ok"):
         return svg_text
-
-    out = svg_text
-    if CRICUT_SVG_NS not in out:
-        out = re.sub(
-            r"<svg\b",
-            f'<svg xmlns:cricut="{CRICUT_SVG_NS}"',
-            out,
-            count=1,
-        )
-
-    group_stack: List[Tuple[str, str, bool, bool]] = []
-    chunks: List[str] = []
-    last = 0
-    for m in _SVG_XML_TOK_RE.finditer(out):
-        raw_tag = m.group(2)
-        if raw_tag is None:
-            continue  # XML comment / PI / CDATA / DOCTYPE
-        is_close = m.group(1) == "/"
-        tag = raw_tag.rsplit(":", 1)[-1].lower()
-        attrs = m.group(3) or ""
-        self_close = attrs.rstrip().endswith("/")
-        if is_close:
-            if group_stack and group_stack[-1][0] == tag:
-                group_stack.pop()
-            continue
-
-        in_skip = any(sk for _, _, _, sk in group_stack)
-        if tag in _SKIP_SCHEMA_TAGS:
-            if not self_close:
-                group_stack.append((tag, "", False, True))
-            continue
-
-        if tag == "g":
-            id_m = re.search(r'\bid=["\']([^"\']+)["\']', attrs)
-            gid = id_m.group(1) if id_m else ""
-            op_m = re.search(r'\bdata-operation=["\']([^"\']+)["\']', attrs)
-            is_draw = (op_m is not None and op_m.group(1).strip().lower() == "draw") or (
-                "_Pen_" in gid and not gid.endswith("_PenGroup")
-            )
-            if not in_skip and gid.endswith("_PenGroup") and "cricut:graphicContainerSubtypeName" not in attrs:
-                clean_gid = gid.replace("'", "").replace('"', "")
-                extra = (
-                    f' cricut:displayName="\'{clean_gid}\'" '
-                    f'cricut:graphicContainerSubtypeName="\'AttachedGraphic\'"'
-                )
-                insert_at = m.end() - (2 if self_close else 1)
-                chunks.append(out[last:insert_at])
-                chunks.append(extra)
-                last = insert_at
-            if not self_close:
-                group_stack.append(("g", gid, is_draw, in_skip))
-            continue
-
-        if tag == "path" and not in_skip and "cricut:layerOutputType" not in attrs:
-            id_m = re.search(r'\bid=["\']([^"\']+)["\']', attrs)
-            cur_id = (
-                (id_m.group(1) if id_m else "")
-                or next((gid for _, gid, _, _ in reversed(group_stack) if gid), "Layer")
-            ).replace("'", "").replace('"', "")
-            op_m = re.search(r'\bdata-operation=["\']([^"\']+)["\']', attrs)
-            is_draw = any(d for _, _, d, _ in group_stack) or (
-                op_m is not None and op_m.group(1).strip().lower() == "draw"
-            )
-            if is_draw:
-                col_m = re.search(r'\bstroke=["\'](#[0-9A-Fa-f]{3,6})["\']', attrs)
-                col_hex = _normalize_hex6(col_m.group(1) if col_m else None, default="#000101")
-                op_lbl = "Draw"
-            else:
-                col_m = re.search(r'\bfill=["\'](#[0-9A-Fa-f]{3,6})["\']', attrs)
-                col_hex = _normalize_hex6(col_m.group(1) if col_m else None, default="#000000")
-                op_lbl = "Cut"
-            inject = (
-                f' cricut:layerName="\'{cur_id}\'" '
-                f'cricut:layerOutputType="\'{op_lbl}\'" '
-                f'cricut:originalOutputType="\'{op_lbl}\'" '
-                f'cricut:layerFillColorOriginal="\'{col_hex}\'"'
-            )
-            insert_at = m.end() - (2 if self_close else 1)
-            chunks.append(out[last:insert_at])
-            chunks.append(inject)
-            last = insert_at
-    chunks.append(out[last:])
-    return "".join(chunks)
+    return normalize_svg_for_design_space(
+        svg_text,
+        disambiguate_colors=False,
+        ensure_display_names=True,
+    )
 
 
 def normalize_joy_xtra_pens(svg_text: str) -> Tuple[str, Dict[str, Dict[str, str]]]:
@@ -562,6 +498,31 @@ class CricutDesignSpaceBridge:
 
     def __init__(self, port: int = DEFAULT_CDP_PORT) -> None:
         self.port = _validate_port(port)
+        self._last_layer_verification: Optional[Dict[str, Any]] = None
+
+    def _cache_layer_verification(self, report: Dict[str, Any], svg_path: Optional[str] = None) -> None:
+        snap = dict(report)
+        if svg_path:
+            snap["svg_path"] = svg_path
+        self._last_layer_verification = snap
+        with _SNAPSHOT_LOCK:
+            _LAST_LAYER_VERIFICATION_BY_PORT[self.port] = snap
+
+    def _get_cached_layer_verification(self, svg_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        with _SNAPSHOT_LOCK:
+            snap = _LAST_LAYER_VERIFICATION_BY_PORT.get(self.port)
+        if snap is None:
+            snap = self._last_layer_verification
+        if snap is None:
+            return None
+        if svg_path and snap.get("svg_path") and str(snap.get("svg_path")) != str(svg_path):
+            return None
+        return snap
+
+    def _clear_cached_layer_verification(self) -> None:
+        self._last_layer_verification = None
+        with _SNAPSHOT_LOCK:
+            _LAST_LAYER_VERIFICATION_BY_PORT.pop(self.port, None)
 
     @property
     def base_url(self) -> str:
@@ -1129,6 +1090,411 @@ class CricutDesignSpaceBridge:
         time.sleep(0.15)
         return {"method": "new_canvas_replace", "settled": settled, "settled_s": round(time.monotonic() - t0, 3)}
 
+    @staticmethod
+    def _parse_svg_dims_mm(svg_text: str) -> Tuple[Optional[float], Optional[float]]:
+        head = (svg_text or "")[:2048]
+        mw = re.search(r'\bwidth=["\']([0-9.]+)\s*(mm|pt)?["\']', head, re.IGNORECASE)
+        mh = re.search(r'\bheight=["\']([0-9.]+)\s*(mm|pt)?["\']', head, re.IGNORECASE)
+        if mw and mh:
+            wu = (mw.group(2) or "pt").lower()
+            hu = (mh.group(2) or "pt").lower()
+            wv = float(mw.group(1)) * (1.0 if wu == "mm" else MM_PER_PT)
+            hv = float(mh.group(1)) * (1.0 if hu == "mm" else MM_PER_PT)
+            if wv > 0.0 and hv > 0.0:
+                return round(wv, 3), round(hv, 3)
+        mv = re.search(r'\bviewBox=["\']([^"\']+)["\']', head, re.IGNORECASE)
+        if mv:
+            parts = mv.group(1).replace(",", " ").split()
+            if len(parts) == 4:
+                try:
+                    wv = float(parts[2]) * MM_PER_PT
+                    hv = float(parts[3]) * MM_PER_PT
+                    if wv > 0.0 and hv > 0.0:
+                        return round(wv, 3), round(hv, 3)
+                except ValueError:
+                    pass
+        return None, None
+
+    @staticmethod
+    def _parse_dim_input_mm(raw_val: Any, expected_mm: Optional[float]) -> Optional[float]:
+        s = str(raw_val or "").strip()
+        if not s:
+            return None
+        m = re.search(r"([0-9]+(?:\.[0-9]+)?)", s)
+        if not m:
+            return None
+        num = float(m.group(1))
+        if num <= 0.0:
+            return None
+        low = s.lower()
+        if "mm" in low:
+            return num
+        if '"' in low or "in" in low:
+            return num * 25.4
+        if expected_mm is not None and expected_mm > 0.0:
+            err_mm = abs(num - expected_mm)
+            err_in = abs(num * 25.4 - expected_mm)
+            return num * 25.4 if err_in < err_mm else num
+        return num
+
+    def _inspect_canvas_dom(self) -> Dict[str, Any]:
+        """Inspect Design Space Canvas Layers Panel rows and TopBar dimensions via :9222."""
+        try:
+            target = self._require_canvas_target()
+            js = r"""(() => {
+                const isVis = (el) => {
+                    if (!el) return false;
+                    const st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                };
+                const rowSels = [
+                    '[data-test-id*="Layer"][data-test-id*="Item"]',
+                    '[data-test-id^="LayerItem"]',
+                    '.layers-panel-list [role="listitem"]',
+                    '.layers-panel-list li',
+                ];
+                const seen = new Set();
+                const rows = [];
+                for (const sel of rowSels) {
+                    for (const el of Array.from(document.querySelectorAll(sel))) {
+                        if (!isVis(el) || seen.has(el)) continue;
+                        seen.add(el);
+                        const txt = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
+                        const tid = el.getAttribute('data-test-id') || '';
+                        const aria = el.getAttribute('aria-label') || '';
+                        rows.push({
+                            text: txt.slice(0, 160),
+                            test_id: tid.slice(0, 120),
+                            aria_label: aria.slice(0, 160),
+                        });
+                    }
+                }
+                const firstVal = (sels) => {
+                    for (const sel of sels) {
+                        const el = Array.from(document.querySelectorAll(sel)).find(isVis);
+                        if (el) return String(el.value || el.innerText || '').trim();
+                    }
+                    return '';
+                };
+                const wVal = firstVal(['[data-test-id="TopBar-Width-Input"]', 'input[aria-label*="Width" i]']);
+                const hVal = firstVal(['[data-test-id="TopBar-Height-Input"]', 'input[aria-label*="Height" i]']);
+                const dlgEl = document.querySelector('[data-test-id="Dialog-Prompt-Title"]');
+                const dialogTitle = (dlgEl && isVis(dlgEl)) ? (dlgEl.innerText || '').trim() : '';
+                const mk = document.querySelector('[data-test-id="Canvas-MakeIt-Button"]');
+                const makeItEnabled = Boolean(mk && isVis(mk) && !mk.disabled && mk.getAttribute('aria-disabled') !== 'true');
+                return {
+                    dom_available: true,
+                    rows,
+                    width_val: wVal || null,
+                    height_val: hVal || null,
+                    dialog_title: dialogTitle || null,
+                    make_it_enabled: makeItEnabled,
+                };
+            })()"""
+            with _CDPClient(target["ws_url"], timeout=10.0) as cdp:
+                res = cdp.evaluate(js, await_promise=False, timeout=8.0)
+            return res if isinstance(res, dict) else {"dom_available": False, "rows": []}
+        except CricutBridgeError:
+            return {"dom_available": False, "rows": []}
+
+    def _inspect_machine_dom(self) -> Dict[str, Any]:
+        """Inspect Design Space #/mat/machine panels via :9222."""
+        try:
+            target = self._require_canvas_target()
+            js = r"""(() => {
+                const isVis = (el) => {
+                    if (!el) return false;
+                    const st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                };
+                const hasVis = (sel) => Array.from(document.querySelectorAll(sel)).some(isVis);
+                const dlgEl = document.querySelector('[data-test-id="Dialog-Prompt-Title"]');
+                const dialogTitle = (dlgEl && isVis(dlgEl)) ? (dlgEl.innerText || '').trim() : '';
+                return {
+                    dom_available: true,
+                    select_material_panel_visible: hasVis('[data-test-id="SelectMaterial-Expansion-Panel"]'),
+                    load_step_panel_visible: hasVis('[data-test-id="LoadStep-Expansion-Panel"]'),
+                    coming_up_tool_visible: hasVis('[data-test-id="SetLoadGo-ComingUpTool-Text"]'),
+                    dialog_title: dialogTitle || null,
+                };
+            })()"""
+            with _CDPClient(target["ws_url"], timeout=10.0) as cdp:
+                res = cdp.evaluate(js, await_promise=False, timeout=8.0)
+            return res if isinstance(res, dict) else {"dom_available": False}
+        except CricutBridgeError:
+            return {"dom_available": False}
+
+    def verify_design_space_layers(
+        self,
+        svg_path: Optional[Path | str] = None,
+        *,
+        expected_layers: Optional[int] = None,
+        expected_pen: Optional[int] = None,
+        expected_mats: Optional[int] = None,
+        expected_w_mm: Optional[float] = None,
+        expected_h_mm: Optional[float] = None,
+        expected_layer_names: Optional[List[str]] = None,
+        cut_state: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Verify Design Space layer count, order, Pen pairing, and mats against SVG expectations."""
+        resolved_svg_path: Optional[str] = None
+        distinct_cut_hexes_count: Optional[int] = None
+        svg_layers_count: Optional[int] = None
+        svg_palette_locked = False
+        if svg_path is not None:
+            p = Path(svg_path).expanduser().resolve()
+            if not p.is_file():
+                raise FileNotFoundError(f"SVG file not found: {p}")
+            resolved_svg_path = str(p)
+            svg_text = p.read_text(encoding="utf-8")
+            svg_rep = validate_svg_design_space_import(svg_text)
+            svg_layers = svg_rep.get("layers") or []
+            svg_layers_count = len(svg_layers)
+            svg_palette_locked = 'data-palette-locked="1"' in svg_text or "data-palette-locked='1'" in svg_text
+            if expected_layers is None:
+                expected_layers = svg_layers_count
+            if expected_layer_names is None:
+                expected_layer_names = list(svg_rep.get("expected_panel_order") or [])
+            if expected_pen is None:
+                expected_pen = sum(len(lyr.get("pen_ids") or []) for lyr in svg_layers)
+            distinct_hexes = {lyr.get("fill_hex") for lyr in svg_layers if lyr.get("fill_hex")}
+            distinct_cut_hexes_count = len(distinct_hexes)
+            if expected_mats is None and distinct_cut_hexes_count > 0 and distinct_cut_hexes_count == svg_layers_count and not svg_palette_locked:
+                expected_mats = distinct_cut_hexes_count
+            if expected_w_mm is None or expected_h_mm is None:
+                pw_mm, ph_mm = self._parse_svg_dims_mm(svg_text)
+                if expected_w_mm is None:
+                    expected_w_mm = pw_mm
+                if expected_h_mm is None:
+                    expected_h_mm = ph_mm
+
+        state = dict(cut_state) if isinstance(cut_state, dict) else self.get_cut_state()
+        phase = str(state.get("phase") or "unknown")
+        modals = state.get("modals") if isinstance(state.get("modals"), dict) else {}
+        controls = state.get("controls") if isinstance(state.get("controls"), dict) else {}
+        mat_info = state.get("mat_info") if isinstance(state.get("mat_info"), dict) else {}
+        dialog_title = modals.get("dialog_prompt_title")
+
+        expected_summary: Dict[str, Any] = {
+            "layers": expected_layers,
+            "pen_count": expected_pen,
+            "mats": expected_mats,
+            "w_mm": expected_w_mm,
+            "h_mm": expected_h_mm,
+            "layer_names": list(expected_layer_names or []),
+        }
+        observed: Dict[str, Any] = {"phase": phase}
+        mismatches: List[str] = []
+
+        if phase == "dialog_prompt" or dialog_title:
+            msg = str(dialog_title or "Design Space blocking dialog prompt active.")
+            mismatches.append(f"Blocking Design Space dialog: {msg}")
+            report = {
+                "ok": False,
+                "verified": False,
+                "phase": phase,
+                "verification_scope": "dialog_prompt",
+                "mismatches": mismatches,
+                "expected": expected_summary,
+                "observed": observed,
+                "cut_state": state,
+            }
+            self._cache_layer_verification(report, svg_path=resolved_svg_path)
+            return report
+
+        verification_scope = f"phase_{phase}"
+
+        if phase == "canvas":
+            dom = self._inspect_canvas_dom()
+            if dom.get("dialog_title"):
+                mismatches.append(f"Blocking Design Space dialog: {dom['dialog_title']}")
+            rows = list(dom.get("rows") or [])
+            observed["canvas_dom_layer_rows_found"] = len(rows)
+            observed["make_it_ready"] = bool((controls.get("make_it") or {}).get("enabled") or dom.get("make_it_enabled"))
+
+            raw_labels: List[str] = []
+            extracted_ids: List[str] = []
+            for row in rows:
+                blob = " ".join(
+                    part for part in (row.get("text"), row.get("aria_label"), row.get("test_id")) if part
+                ).strip()
+                if row.get("text"):
+                    raw_labels.append(str(row["text"]))
+                for m_id in re.findall(r"\b(L\d{2}_[A-Za-z0-9_.-]+)", blob):
+                    if not extracted_ids or extracted_ids[-1] != m_id:
+                        extracted_ids.append(m_id)
+
+            # Filter out _Cut / _Pen_* child sub-rows when their parent *_PenGroup is present
+            pen_group_bases = {
+                eid[: -len("_PenGroup")] for eid in extracted_ids if eid.endswith("_PenGroup")
+            }
+            top_level_ids: List[str] = []
+            for eid in extracted_ids:
+                is_child_of_pengroup = any(
+                    eid == f"{base}_Cut" or eid.startswith(f"{base}_Pen_")
+                    for base in pen_group_bases
+                )
+                if not is_child_of_pengroup and eid not in top_level_ids:
+                    top_level_ids.append(eid)
+
+            observed["observed_layer_names"] = top_level_ids or raw_labels
+            if rows:
+                verification_scope = "canvas_layers_panel"
+                if top_level_ids:
+                    if expected_layers is not None and len(top_level_ids) != int(expected_layers):
+                        mismatches.append(
+                            f"Canvas layer count mismatch: expected {int(expected_layers)}, observed {len(top_level_ids)} ({top_level_ids})."
+                        )
+                    if expected_layer_names and top_level_ids != list(expected_layer_names):
+                        mismatches.append(
+                            f"Canvas layer order mismatch: expected {list(expected_layer_names)}, observed {top_level_ids}."
+                        )
+                elif expected_layers is not None and not expected_pen and len(rows) != int(expected_layers):
+                    mismatches.append(
+                        f"Canvas layer row count mismatch: expected {int(expected_layers)}, observed {len(rows)}."
+                    )
+                if expected_pen is not None and int(expected_pen) > 0:
+                    has_pen_evidence = any(
+                        ("_Pen_" in lbl or "_PenGroup" in lbl or re.search(r"\b(?:draw|pen)\b", lbl, re.IGNORECASE))
+                        for lbl in (extracted_ids + raw_labels)
+                    )
+                    all_op_labeled = all(
+                        re.search(r"\b(?:cut|draw|pen|attach)\b", lbl, re.IGNORECASE)
+                        for lbl in raw_labels
+                    ) if raw_labels else False
+                    if all_op_labeled and not has_pen_evidence:
+                        mismatches.append(
+                            f"Expected {int(expected_pen)} Pen operation(s), but none found in Canvas Layers Panel."
+                        )
+            else:
+                verification_scope = "canvas_dom_partial"
+
+            obs_w_mm = self._parse_dim_input_mm(dom.get("width_val"), expected_w_mm)
+            obs_h_mm = self._parse_dim_input_mm(dom.get("height_val"), expected_h_mm)
+            if obs_w_mm is not None or obs_h_mm is not None:
+                observed["observed_dims_mm"] = {"w_mm": obs_w_mm, "h_mm": obs_h_mm}
+            if expected_w_mm is not None and obs_w_mm is not None:
+                tol_w = max(1.5, float(expected_w_mm) * 0.03)
+                if abs(obs_w_mm - float(expected_w_mm)) > tol_w:
+                    mismatches.append(
+                        f"Canvas width mismatch: expected {float(expected_w_mm):.2f} mm, observed {obs_w_mm:.2f} mm."
+                    )
+            if expected_h_mm is not None and obs_h_mm is not None:
+                tol_h = max(1.5, float(expected_h_mm) * 0.03)
+                if abs(obs_h_mm - float(expected_h_mm)) > tol_h:
+                    mismatches.append(
+                        f"Canvas height mismatch: expected {float(expected_h_mm):.2f} mm, observed {obs_h_mm:.2f} mm."
+                    )
+
+        elif phase == "mat_preview":
+            verification_scope = "mat_preview_summary"
+            mats = list(mat_info.get("mats") or [])
+            visible_mat_count = int(mat_info.get("visible_mat_count") or len(mats))
+            observed_pen_mats = sum(1 for m in mats if isinstance(m, dict) and m.get("has_pen"))
+            observed_cut_mats = sum(1 for m in mats if isinstance(m, dict) and m.get("has_cut"))
+            observed.update({
+                "visible_mat_count": visible_mat_count,
+                "observed_pen_mats": observed_pen_mats,
+                "observed_cut_mats": observed_cut_mats,
+                "mats": mats,
+            })
+            if visible_mat_count <= 0:
+                mismatches.append("Mat Preview shows 0 visible mats.")
+            if expected_mats is not None and visible_mat_count != int(expected_mats):
+                mismatches.append(
+                    f"Mat count mismatch on Mat Preview: expected {int(expected_mats)}, observed {visible_mat_count}."
+                )
+            if expected_pen is not None:
+                if int(expected_pen) > 0 and observed_pen_mats == 0:
+                    mismatches.append(
+                        f"Expected {int(expected_pen)} Pen operation(s), but Mat Preview shows 0 mats with Pen."
+                    )
+                elif int(expected_pen) == 0 and observed_pen_mats > 0:
+                    mismatches.append(
+                        f"Expected 0 Pen operations, but Mat Preview shows {observed_pen_mats} mat(s) with Pen."
+                    )
+            if expected_layers is not None and int(expected_layers) > 0 and visible_mat_count > 0 and observed_cut_mats == 0:
+                mismatches.append("Mat Preview shows 0 mats with Cut operations.")
+
+            cached = self._get_cached_layer_verification(resolved_svg_path)
+            if cached and cached.get("phase") == "canvas":
+                observed["cached_canvas_verification"] = cached.get("observed")
+                if not cached.get("ok"):
+                    for mm in (cached.get("mismatches") or ["Pre-Make-It Canvas layer verification failed."]):
+                        if mm not in mismatches:
+                            mismatches.append(mm)
+
+        elif phase in ("select_material", "cutting", "tool_change_required"):
+            verification_scope = "mat_machine_active"
+            dom = self._inspect_machine_dom()
+            if dom.get("dialog_title"):
+                mismatches.append(f"Blocking Design Space dialog: {dom['dialog_title']}")
+            has_machine_panel = bool(
+                dom.get("select_material_panel_visible")
+                or dom.get("load_step_panel_visible")
+                or dom.get("coming_up_tool_visible")
+                or state.get("selected_material")
+                or state.get("tool_prompt_text")
+                or (controls.get("go") or {}).get("visible")
+                or (controls.get("unload") or {}).get("visible")
+                or (controls.get("next_mat") or {}).get("visible")
+                or (controls.get("finish") or {}).get("visible")
+            )
+            observed.update({
+                "select_material_panel_visible": bool(dom.get("select_material_panel_visible")),
+                "load_step_panel_visible": bool(dom.get("load_step_panel_visible")),
+                "coming_up_tool_visible": bool(dom.get("coming_up_tool_visible")),
+                "selected_material": state.get("selected_material"),
+                "machine_panel_active": has_machine_panel,
+            })
+            if not has_machine_panel:
+                mismatches.append("Active machine panel is not visible on #/mat/machine.")
+
+            cached = self._get_cached_layer_verification(resolved_svg_path)
+            observed["reconciled_from_cache"] = cached is not None
+            if cached is not None:
+                observed["cached_snapshot"] = {
+                    "phase": cached.get("phase"),
+                    "verification_scope": cached.get("verification_scope"),
+                    "ok": bool(cached.get("ok")),
+                    "observed": cached.get("observed"),
+                }
+                if not cached.get("ok"):
+                    for mm in (cached.get("mismatches") or ["Cached pre-Make-It layer verification failed."]):
+                        if mm not in mismatches:
+                            mismatches.append(mm)
+
+        else:
+            cached = self._get_cached_layer_verification(resolved_svg_path)
+            observed["reconciled_from_cache"] = cached is not None
+            if phase == "unknown":
+                mismatches.append("Design Space is in phase 'unknown'; navigate to Canvas or Mat Preview to verify layers.")
+            elif cached is None:
+                mismatches.append(f"Cannot verify Design Space layers directly while modal/phase '{phase}' is active.")
+            elif not cached.get("ok"):
+                for mm in (cached.get("mismatches") or [f"Cached layer verification failed before phase '{phase}'."]):
+                    if mm not in mismatches:
+                        mismatches.append(mm)
+
+        ok = len(mismatches) == 0
+        report = {
+            "ok": ok,
+            "verified": ok,
+            "phase": phase,
+            "verification_scope": verification_scope,
+            "mismatches": mismatches,
+            "expected": expected_summary,
+            "observed": observed,
+            "cut_state": state,
+        }
+        if phase in ("canvas", "mat_preview") or not ok:
+            self._cache_layer_verification(report, svg_path=resolved_svg_path)
+        return report
+
     def send_svg(
         self,
         svg_path: Path | str,
@@ -1151,6 +1517,10 @@ class CricutDesignSpaceBridge:
         target = self._require_canvas_target()
         timings: Dict[str, float] = {}
         t0 = time.monotonic()
+        if reset_canvas:
+            self._clear_cached_layer_verification()
+
+        layer_verification: Optional[Dict[str, Any]] = None
 
         with _CDPClient(target["ws_url"], timeout=30.0) as cdp:
             reset_result: Any = None
@@ -1201,71 +1571,112 @@ class CricutDesignSpaceBridge:
             incompat_error: Optional[str] = None
             if not make_ready:
                 incompat_error = "Timed out waiting for SVG to render on Design Space Canvas (Make It stayed disabled)."
-            elif auto_make:
-                t_make = time.monotonic()
-                time.sleep(0.35)
-                cdp.evaluate(
-                    "document.querySelector('[data-test-id=\"Canvas-MakeIt-Button\"]')?.click()",
-                    await_promise=False,
-                    timeout=5.0,
-                )
-                make_clicked = True
-
-                # Wait up to 15s for MatTypeModal (On Mat -> Confirm) and settled Mat Preview
-                modal_deadline = time.monotonic() + 15.0
-                while time.monotonic() < modal_deadline:
-                    step = cdp.evaluate(
-                        """(() => {
-                            const isVis = (el) => {
-                                if (!el) return false;
-                                const s = window.getComputedStyle(el);
-                                const r = el.getBoundingClientRect();
-                                return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0;
-                            };
-                            const dlg = document.querySelector('[data-test-id="Dialog-Prompt-Title"]');
-                            if (isVis(dlg)) {
-                                return { phase: 'dialog_error', text: (dlg.innerText || '').trim() };
-                            }
-                            const contBtn = document.querySelector('[data-test-id="MatFooter-Continue-Button"]');
-                            const mats = Array.from(document.querySelectorAll('[data-test-id="Mat-Control"]')).filter(isVis).length;
-                            if (isVis(contBtn) && !contBtn.disabled && contBtn.getAttribute('aria-disabled') !== 'true' && mats > 0) {
-                                return { phase: 'mat_preview_ready', mats };
-                            }
-                            const onMat = document.querySelector('[data-test-id="MatType-ListItem-Matted"]');
-                            const doneBtn = document.querySelector('[data-test-id="MatType-Done-Button"]');
-                            if (isVis(onMat) || isVis(doneBtn)) {
-                                if (isVis(onMat) && doneBtn && (doneBtn.disabled || doneBtn.getAttribute('aria-disabled') === 'true')) {
-                                    onMat.click();
-                                    return { phase: 'mat_modal_selected_on_mat' };
-                                }
-                                if (isVis(doneBtn) && !doneBtn.disabled && doneBtn.getAttribute('aria-disabled') !== 'true') {
-                                    doneBtn.click();
-                                    return { phase: 'mat_modal_confirmed' };
-                                }
-                                return { phase: 'mat_modal_open' };
-                            }
-                            return { phase: 'waiting' };
-                        })()""",
+            else:
+                layer_verification = self.verify_design_space_layers(svg_path=path)
+                if not layer_verification.get("ok"):
+                    incompat_error = "; ".join(
+                        layer_verification.get("mismatches") or ["Canvas layer verification failed."]
+                    )
+                elif auto_make:
+                    t_make = time.monotonic()
+                    time.sleep(0.35)
+                    cdp.evaluate(
+                        "document.querySelector('[data-test-id=\"Canvas-MakeIt-Button\"]')?.click()",
                         await_promise=False,
                         timeout=5.0,
                     )
-                    phase = step.get("phase") if isinstance(step, dict) else "waiting"
-                    if phase == "dialog_error":
-                        incompat_error = str(step.get("text") or "Dialog prompt shown after Make It")
-                        break
-                    if phase == "mat_modal_confirmed":
-                        mat_modal_handled = True
-                    elif phase == "mat_preview_ready":
-                        mat_preview_ready = True
-                        break
-                    time.sleep(0.25)
-                timings["make_it_s"] = round(time.monotonic() - t_make, 3)
-                if not mat_preview_ready and incompat_error is None:
-                    incompat_error = "Timed out waiting for Mat Preview after clicking Make It."
+                    make_clicked = True
+
+                    # Wait up to 15s for MatTypeModal (On Mat -> Confirm) and settled Mat Preview
+                    modal_deadline = time.monotonic() + 15.0
+                    while time.monotonic() < modal_deadline:
+                        step = cdp.evaluate(
+                            """(() => {
+                                const isVis = (el) => {
+                                    if (!el) return false;
+                                    const s = window.getComputedStyle(el);
+                                    const r = el.getBoundingClientRect();
+                                    return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+                                };
+                                const dlg = document.querySelector('[data-test-id="Dialog-Prompt-Title"]');
+                                if (isVis(dlg)) {
+                                    return { phase: 'dialog_error', text: (dlg.innerText || '').trim() };
+                                }
+                                const contBtn = document.querySelector('[data-test-id="MatFooter-Continue-Button"]');
+                                const mats = Array.from(document.querySelectorAll('[data-test-id="Mat-Control"]')).filter(isVis).length;
+                                if (isVis(contBtn) && !contBtn.disabled && contBtn.getAttribute('aria-disabled') !== 'true' && mats > 0) {
+                                    return { phase: 'mat_preview_ready', mats };
+                                }
+                                const onMat = document.querySelector('[data-test-id="MatType-ListItem-Matted"]');
+                                const doneBtn = document.querySelector('[data-test-id="MatType-Done-Button"]');
+                                if (isVis(onMat) || isVis(doneBtn)) {
+                                    if (isVis(onMat) && doneBtn && (doneBtn.disabled || doneBtn.getAttribute('aria-disabled') === 'true')) {
+                                        onMat.click();
+                                        return { phase: 'mat_modal_selected_on_mat' };
+                                    }
+                                    if (isVis(doneBtn) && !doneBtn.disabled && doneBtn.getAttribute('aria-disabled') !== 'true') {
+                                        doneBtn.click();
+                                        return { phase: 'mat_modal_confirmed' };
+                                    }
+                                    return { phase: 'mat_modal_open' };
+                                }
+                                return { phase: 'waiting' };
+                            })()""",
+                            await_promise=False,
+                            timeout=5.0,
+                        )
+                        phase = step.get("phase") if isinstance(step, dict) else "waiting"
+                        if phase == "dialog_error":
+                            incompat_error = str(step.get("text") or "Dialog prompt shown after Make It")
+                            break
+                        if phase == "mat_modal_confirmed":
+                            mat_modal_handled = True
+                        elif phase == "mat_preview_ready":
+                            mat_preview_ready = True
+                            break
+                        time.sleep(0.25)
+                    timings["make_it_s"] = round(time.monotonic() - t_make, 3)
+                    if not mat_preview_ready and incompat_error is None:
+                        incompat_error = "Timed out waiting for Mat Preview after clicking Make It."
 
         timings["total_s"] = round(time.monotonic() - t0, 3)
         cut_state = self.get_cut_state()
-        ok = (incompat_error is None) and make_ready and (not auto_make or mat_preview_ready)
+        if auto_make and mat_preview_ready:
+            layer_verification = self.verify_design_space_layers(svg_path=path, cut_state=cut_state)
+            if not layer_verification.get("ok") and incompat_error is None:
+                incompat_error = "; ".join(
+                    layer_verification.get("mismatches") or ["Mat Preview layer verification failed."]
+                )
+        elif layer_verification is None or (
+            bool(layer_verification.get("ok"))
+            and (incompat_error is not None or (auto_make and not mat_preview_ready))
+        ):
+            prev_exp = layer_verification.get("expected") if isinstance(layer_verification, dict) else {}
+            prev_obs = layer_verification.get("observed") if isinstance(layer_verification, dict) else {}
+            mismatches = list(layer_verification.get("mismatches") or []) if isinstance(layer_verification, dict) else []
+            if incompat_error and incompat_error not in mismatches:
+                mismatches.append(incompat_error)
+            if not mismatches:
+                mismatches.append("SVG did not reach verifiable Canvas/Mat Preview state.")
+            layer_verification = {
+                "ok": False,
+                "verified": False,
+                "phase": str(cut_state.get("phase") or "unknown"),
+                "verification_scope": "send_svg_incomplete",
+                "mismatches": mismatches,
+                "expected": prev_exp if isinstance(prev_exp, dict) else {},
+                "observed": prev_obs if isinstance(prev_obs, dict) else {},
+                "cut_state": cut_state,
+            }
+        if isinstance(layer_verification, dict) and not layer_verification.get("ok"):
+            self._cache_layer_verification(layer_verification, svg_path=str(path))
+
+        ok = (
+            (incompat_error is None)
+            and make_ready
+            and (not auto_make or mat_preview_ready)
+            and bool(layer_verification.get("ok"))
+        )
         return {
             "ok": ok,
             "error": incompat_error,
@@ -1280,15 +1691,40 @@ class CricutDesignSpaceBridge:
             "mat_modal_handled": mat_modal_handled,
             "mat_preview_ready": mat_preview_ready,
             "material_query": material_query,
+            "layer_verification": layer_verification,
             "timings": timings,
             "cut_state": cut_state,
         }
 
-    def select_material_and_continue(self, material_query: str = "Medium Cardstock") -> Dict[str, Any]:
+    def select_material_and_continue(
+        self,
+        material_query: str = "Medium Cardstock",
+        finish: Optional[str] = None,
+        weight_gsm: Optional[float] = None,
+    ) -> Dict[str, Any]:
         """Advance Mat Preview -> Continue -> search/select cardstock material (NEVER clicks Go)."""
         target = self._require_canvas_target()
-        q_clean = str(material_query or "Medium Cardstock").strip() or "Medium Cardstock"
-        q_json = json.dumps(q_clean)
+        resolved_query = resolve_cricut_material_query(
+            material_query=material_query,
+            finish=finish,
+            weight_gsm=weight_gsm,
+        )
+        candidates = expand_cricut_material_search_candidates(
+            material_query=material_query,
+            finish=finish,
+            weight_gsm=weight_gsm,
+        )
+        search_terms: List[str] = []
+        seen_terms: set[str] = set()
+        for cand in candidates:
+            term = re.sub(r"\s*\([^)]*\)", "", cand).strip(" -–—") or cand
+            tlow = term.lower()
+            if term and tlow not in seen_terms:
+                seen_terms.add(tlow)
+                search_terms.append(term)
+        if not search_terms:
+            search_terms = ["Medium Cardstock"]
+        candidates_json = json.dumps(candidates)
 
         with _CDPClient(target["ws_url"], timeout=25.0) as cdp:
             cont_clicked = cdp.evaluate(
@@ -1321,11 +1757,17 @@ class CricutDesignSpaceBridge:
             matched_text = ""
             machine_connection_required = False
             search_submitted = False
+            search_term_idx = 0
+            last_search_at = 0.0
             deadline = time.monotonic() + 15.0
             while time.monotonic() < deadline:
+                active_search = search_terms[min(search_term_idx, len(search_terms) - 1)]
+                active_search_json = json.dumps(active_search)
                 res = cdp.evaluate(
                     f"""(() => {{
-                        const query = ({q_json}).toLowerCase();
+                        const candidates = {candidates_json};
+                        const activeSearch = {active_search_json};
+                        const activeLow = activeSearch.toLowerCase();
                         const searchDone = {json.dumps(search_submitted)};
                         const isVis = (el) => {{
                             if (!el) return false;
@@ -1334,6 +1776,18 @@ class CricutDesignSpaceBridge:
                             return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) !== 0 && r.width > 0 && r.height > 0;
                         }};
                         const findVis = (sel, root = document) => Array.from(root.querySelectorAll(sel)).find(isVis) || null;
+                        const matchScore = (txt) => {{
+                            const low = (txt || '').toLowerCase();
+                            if (!low) return null;
+                            for (let i = 0; i < candidates.length; i++) {{
+                                if (low === candidates[i].toLowerCase()) return {{ exact: 0, idx: i, len: txt.length }};
+                            }}
+                            for (let i = 0; i < candidates.length; i++) {{
+                                if (low.includes(candidates[i].toLowerCase())) return {{ exact: 1, idx: i, len: txt.length }};
+                            }}
+                            return null;
+                        }};
+                        const cmpMatch = (a, b) => (a.score.exact - b.score.exact) || (a.score.idx - b.score.idx) || (a.score.len - b.score.len);
 
                         // 1) Check ONLY the blocking ForceConnectModal (never the top-bar machine dropdown!)
                         const modalClose = findVis('[data-test-id="MachineConnectionModal-Close-Button"]');
@@ -1356,10 +1810,10 @@ class CricutDesignSpaceBridge:
                         const browseContainer = findVis('[data-test-id="Browse-Material-Container"]');
                         const searchInput = findVis('[data-test-id="BrowseMaterials-Search-Input"]');
                         if (browseContainer || searchInput) {{
-                            if (searchInput && (!searchDone || (searchInput.value || '').trim().toLowerCase() !== query)) {{
+                            if (searchInput && (!searchDone || (searchInput.value || '').trim().toLowerCase() !== activeLow)) {{
                                 const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-                                if (setter) setter.call(searchInput, {q_json});
-                                else searchInput.value = {q_json};
+                                if (setter) setter.call(searchInput, activeSearch);
+                                else searchInput.value = activeSearch;
                                 searchInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
                                 searchInput.dispatchEvent(new Event('change', {{ bubbles: true }}));
                                 const searchBtn = findVis('[data-test-id="BrowseMaterials-Search-Button"]');
@@ -1371,22 +1825,22 @@ class CricutDesignSpaceBridge:
                                 .map((el) => {{
                                     const nameEl = el.querySelector('.material-group__row__name');
                                     const txt = (nameEl?.innerText || el.innerText || '').trim().replace(/\\s+/g, ' ');
-                                    return {{ el, txt, low: txt.toLowerCase() }};
+                                    return {{ el, txt, score: matchScore(txt) }};
                                 }})
-                                .filter((r) => r.txt && r.low.includes(query))
-                                .sort((a, b) => a.txt.length - b.txt.length);
+                                .filter((r) => r.txt && r.score !== null)
+                                .sort(cmpMatch);
                             if (matches.length) {{
                                 matches[0].el.click();
                                 return {{ selected: true, needs_done: true, text: matches[0].txt, step: 'browse_row_match' }};
                             }}
-                            return {{ selected: false, step: 'waiting_search_results' }};
+                            return {{ selected: false, step: 'waiting_search_results', row_count: rows.length }};
                         }}
 
-                        // 3) Check if Set Base Material panel already has the requested material selected
+                        // 3) Check if Set Base Material panel already has a requested candidate selected
                         const selPanel = findVis('[data-test-id="SelectMaterial-Expansion-Panel"]');
                         const selTxt = (selPanel?.innerText || '').trim().replace(/\\s+/g, ' ');
                         const alreadyMatch = selTxt.match(/Base Material set to:\\s*(.+)$/i);
-                        if (alreadyMatch && alreadyMatch[1].toLowerCase().includes(query)) {{
+                        if (alreadyMatch && matchScore(alreadyMatch[1].trim()) !== null) {{
                             return {{ selected: true, needs_done: false, text: alreadyMatch[1].trim(), step: 'already_selected' }};
                         }}
 
@@ -1396,10 +1850,10 @@ class CricutDesignSpaceBridge:
                             .map((el) => {{
                                 const titleEl = el.querySelector('[data-test-id="SelectMaterial-Card-Title"]');
                                 const txt = (titleEl?.innerText || el.innerText || '').trim().replace(/\\s+/g, ' ');
-                                return {{ el, txt, low: txt.toLowerCase() }};
+                                return {{ el, txt, score: matchScore(txt) }};
                             }})
-                            .filter((c) => c.txt && c.low.includes(query))
-                            .sort((a, b) => a.txt.length - b.txt.length);
+                            .filter((c) => c.txt && c.score !== null)
+                            .sort(cmpMatch);
                         if (cardMatches.length) {{
                             cardMatches[0].el.click();
                             return {{ selected: true, needs_done: false, text: cardMatches[0].txt, step: 'card_match' }};
@@ -1419,6 +1873,16 @@ class CricutDesignSpaceBridge:
                 )
                 if isinstance(res, dict) and res.get("step") == "submitted_search":
                     search_submitted = True
+                    last_search_at = time.monotonic()
+                elif (
+                    isinstance(res, dict)
+                    and res.get("step") == "waiting_search_results"
+                    and search_submitted
+                    and (time.monotonic() - last_search_at) >= 1.5
+                    and search_term_idx + 1 < len(search_terms)
+                ):
+                    search_term_idx += 1
+                    search_submitted = False
                 if isinstance(res, dict) and res.get("machine_connect"):
                     machine_connection_required = True
                     matched_text = str(res.get("text") or "Machine not connected")
@@ -1450,23 +1914,94 @@ class CricutDesignSpaceBridge:
                     break
                 time.sleep(0.35)
 
+        cut_state = self.get_cut_state()
+        sel_mat = str(cut_state.get("selected_material") or "").strip()
+        if sel_mat and not matched_text:
+            matched_text = sel_mat
+        cand_lows = [c.lower() for c in candidates]
+        verify_target = (sel_mat or matched_text).lower()
+        material_verified = bool(
+            material_selected
+            and verify_target
+            and any(cl in verify_target or verify_target == cl for cl in cand_lows)
+            and cut_state.get("phase") != "browse_materials"
+        )
         return {
             "ok": bool(material_selected),
             "continue_clicked": cont_clicked,
-            "material_query": q_clean,
+            "material_query": resolved_query,
+            "search_candidates": candidates,
             "material_selected": material_selected,
+            "material_verified": material_verified,
             "machine_connection_required": machine_connection_required,
             "matched_text": matched_text,
-            "cut_state": self.get_cut_state(),
+            "cut_state": cut_state,
         }
 
-    def trigger_mat_action(self, action: str) -> Dict[str, Any]:
+    def trigger_mat_action(
+        self,
+        action: str,
+        *,
+        confirmed_by_user: bool = False,
+        mat_readiness_confirmed: bool = False,
+        readiness_checklist: Optional[Dict[str, bool]] = None,
+    ) -> Dict[str, Any]:
         """Execute an explicit user-confirmed per-mat action: go | unload | next_mat | finish."""
         act = str(action or "").strip().lower()
         if act not in ALLOWED_MAT_ACTIONS:
             raise ValueError(
                 f"Invalid mat action {action!r}; must be one of {sorted(ALLOWED_MAT_ACTIONS)}."
             )
+
+        if act == "go":
+            if confirmed_by_user is not True or mat_readiness_confirmed is not True:
+                raise CricutConfirmationRequiredError(
+                    "Physical Go requires explicit human confirmation (confirmed_by_user=True and mat_readiness_confirmed=True)."
+                )
+            if readiness_checklist is not None:
+                if not isinstance(readiness_checklist, dict):
+                    raise CricutConfirmationRequiredError(
+                        "readiness_checklist must be a dict with mat_loaded=True, tool_clamped=True, area_clear=True."
+                    )
+                missing_flags = [
+                    k for k in REQUIRED_READINESS_CHECKLIST_KEYS
+                    if readiness_checklist.get(k) is not True
+                ]
+                if missing_flags:
+                    raise CricutConfirmationRequiredError(
+                        f"Physical Go blocked: readiness_checklist requires {', '.join(missing_flags)} to be True."
+                    )
+
+            cut_state = self.get_cut_state()
+            phase = str(cut_state.get("phase") or "unknown")
+            modals = cut_state.get("modals") if isinstance(cut_state.get("modals"), dict) else {}
+            controls = cut_state.get("controls") if isinstance(cut_state.get("controls"), dict) else {}
+            route_hash = str((cut_state.get("route") or {}).get("hash") or "")
+
+            if phase in ("dialog_prompt", "machine_connect", "browse_materials", "mat_type_modal"):
+                raise CricutSafetyBlockError(
+                    f"Physical Go blocked by active Design Space modal/phase '{phase}'."
+                )
+            if (
+                modals.get("dialog_prompt_title")
+                or modals.get("machine_connect_visible")
+                or modals.get("browse_materials_visible")
+                or modals.get("mat_type_visible")
+            ):
+                raise CricutSafetyBlockError("Physical Go blocked by an open Design Space modal.")
+            if ("/mat/machine" in route_hash or phase == "select_material") and not cut_state.get("selected_material"):
+                raise CricutSafetyBlockError(
+                    "Physical Go blocked: base material is not selected on /mat/machine."
+                )
+            if not bool((controls.get("go") or {}).get("enabled")):
+                raise CricutSafetyBlockError(
+                    "Physical Go blocked: Design Space Go button is disabled or not visible."
+                )
+            cached_lv = self._get_cached_layer_verification()
+            if cached_lv is not None and not cached_lv.get("ok"):
+                raise CricutSafetyBlockError(
+                    "Physical Go blocked: Design Space layer verification failed."
+                )
 
         selector_map = {
             "go": [
@@ -1569,13 +2104,52 @@ def get_cut_state(port: int = DEFAULT_CDP_PORT) -> Dict[str, Any]:
 def select_material_and_continue(
     material_query: str = "Medium Cardstock",
     port: int = DEFAULT_CDP_PORT,
+    finish: Optional[str] = None,
+    weight_gsm: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Advance Mat Preview -> Continue -> search/select cardstock material (never clicks Go)."""
     return CricutDesignSpaceBridge(port=port).select_material_and_continue(
         material_query=material_query,
+        finish=finish,
+        weight_gsm=weight_gsm,
     )
 
 
-def trigger_mat_action(action: str, port: int = DEFAULT_CDP_PORT) -> Dict[str, Any]:
+def verify_design_space_layers(
+    svg_path: Optional[Path | str] = None,
+    *,
+    expected_layers: Optional[int] = None,
+    expected_pen: Optional[int] = None,
+    expected_mats: Optional[int] = None,
+    expected_w_mm: Optional[float] = None,
+    expected_h_mm: Optional[float] = None,
+    expected_layer_names: Optional[List[str]] = None,
+    port: int = DEFAULT_CDP_PORT,
+) -> Dict[str, Any]:
+    """Verify Design Space Canvas/Mat-Preview/Mat-Machine layer consistency against SVG expectations."""
+    return CricutDesignSpaceBridge(port=port).verify_design_space_layers(
+        svg_path=svg_path,
+        expected_layers=expected_layers,
+        expected_pen=expected_pen,
+        expected_mats=expected_mats,
+        expected_w_mm=expected_w_mm,
+        expected_h_mm=expected_h_mm,
+        expected_layer_names=expected_layer_names,
+    )
+
+
+def trigger_mat_action(
+    action: str,
+    port: int = DEFAULT_CDP_PORT,
+    *,
+    confirmed_by_user: bool = False,
+    mat_readiness_confirmed: bool = False,
+    readiness_checklist: Optional[Dict[str, bool]] = None,
+) -> Dict[str, Any]:
     """Explicit user-confirmed per-mat action: 'go', 'unload', 'next_mat', or 'finish'."""
-    return CricutDesignSpaceBridge(port=port).trigger_mat_action(action=action)
+    return CricutDesignSpaceBridge(port=port).trigger_mat_action(
+        action=action,
+        confirmed_by_user=confirmed_by_user,
+        mat_readiness_confirmed=mat_readiness_confirmed,
+        readiness_checklist=readiness_checklist,
+    )

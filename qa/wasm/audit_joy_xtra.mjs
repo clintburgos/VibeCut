@@ -1749,10 +1749,13 @@ function extractRootSvgAttrs(svgText) {
 }
 
 async function main() {
-  const args = process.argv.slice(2);
+  const rawArgs = process.argv.slice(2);
+  const hasStrictFlag = rawArgs.includes('--strict-ds');
+  const hasPaletteLockedFlag = rawArgs.includes('--palette-locked');
+  const args = rawArgs.filter((a) => a !== '--strict-ds' && a !== '--palette-locked');
   const singleIdx = args.indexOf('--single');
   if (singleIdx === -1 || !args[singleIdx + 1]) {
-    console.error('Usage: node audit_joy_xtra.mjs --single <svg_path> [expect_pen] [target_w_mm] [target_h_mm]');
+    console.error('Usage: node audit_joy_xtra.mjs --single <svg_path> [expect_pen] [target_w_mm] [target_h_mm] [--strict-ds] [--palette-locked]');
     process.exit(2);
   }
   const svgPath = path.resolve(args[singleIdx + 1]);
@@ -1890,6 +1893,16 @@ async function main() {
   const defsDefinedIds = new Set();
   const defsUsedIds = new Set();
   const duplicateLayerIds = new Set();
+  const distinctCutHexes = new Set();
+  const normHexColor = (raw) => {
+    if (!raw) return '';
+    const s = String(raw).trim().toLowerCase();
+    if (s === 'black') return '#000000';
+    if (s === 'white') return '#FFFFFF';
+    if (/^#[0-9a-f]{6}$/.test(s)) return s.toUpperCase();
+    if (/^#[0-9a-f]{3}$/.test(s)) return ('#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3]).toUpperCase();
+    return '';
+  };
   let unnamedDrawGroups = 0;
   let rawHiddenCutCount = 0;
   let rawHiddenPenCount = 0;
@@ -2102,8 +2115,15 @@ async function main() {
           if (tag === 'use') {
             const uRes = inspectUseGeometry(node, nodeHidden, parentPaint, false);
             if (uRes.hasHidden) rawHiddenCutCount++;
+            else if (uRes.hasVisible) {
+              const hxUse = normHexColor(nodePaint.fill);
+              if (hxUse) distinctCutHexes.add(hxUse);
+            }
           } else if ((nodeHiddenInDoc(node) || isZeroPaintCut(nodePaint)) && hasNonEmptyDrawD(shapeNodeToPathD(node))) {
             rawHiddenCutCount++;
+          } else if (!nodeHiddenInDoc(node) && !isZeroPaintCut(nodePaint) && hasNonEmptyDrawD(shapeNodeToPathD(node))) {
+            const hxCut = normHexColor(nodePaint.fill);
+            if (hxCut) distinctCutHexes.add(hxCut);
           }
         }
       }
@@ -2384,6 +2404,9 @@ async function main() {
   let matZeroBoundsPenCount = 0;
   const matchedPenTitles = new Set();
 
+  const matLayerGroups = [];
+  let rawMatMixingCount = 0;
+
   for (const m of comp.mats) {
     const cr = m.consumedRectangle?.size;
     if (
@@ -2403,6 +2426,11 @@ async function main() {
     }
     const matCs = m.canvasState;
     const mItems = matCs?.layerPanelItems || [];
+    const topMatItems = mItems.filter((x) => (Number.isFinite(Number(x.nestedLevel)) ? Number(x.nestedLevel) : 0) === 0);
+    matLayerGroups.push(topMatItems.map((x) => (x.displayTitle ? x.displayTitle() : '') || String(x.id || '')));
+    if (topMatItems.length > 1) {
+      rawMatMixingCount += (topMatItems.length - 1);
+    }
     const matParentById = new Map();
     const matItemByTitle = new Map();
     const matLevelStack = [];
@@ -3126,6 +3154,78 @@ async function main() {
     : 999.0;
   const scaleErrMm = Number(Math.max(attrErrMm, targetErrMm, geomErrMm).toFixed(3));
 
+  const hasCricutNs = (rootAttrs.get('xmlns:cricut') ?? '').trim() === 'http://developer.cricut.com/schemas/svg/v1';
+  const hasPaletteLockedAttr = ['1', 'true', 'yes'].includes(
+    (rootAttrs.get('data-palette-locked') ?? '').trim().toLowerCase()
+  );
+  const strictDs = hasCricutNs || hasStrictFlag;
+  const isPaletteLocked = hasPaletteLockedAttr || hasPaletteLockedFlag;
+  const wMmEff = actualWMm > 0 ? actualWMm : (parseSvgLengthPt(wAttr) * 25.4 / 72.0);
+  const hMmEff = actualHMm > 0 ? actualHMm : (parseSvgLengthPt(hAttr) * 25.4 / 72.0);
+  const isCompactMono = Boolean(
+    distinctCutHexes.size === 1 &&
+    wMmEff > 0 &&
+    hMmEff > 0 &&
+    wMmEff <= 105.0 &&
+    hMmEff <= 137.0 &&
+    penCount === 0
+  );
+
+  const topLevelPanelItems = items.filter(
+    (it) => (Number.isFinite(Number(it.nestedLevel)) ? Number(it.nestedLevel) : 0) === 0
+  );
+  const panelLayerNames = topLevelPanelItems.map((it) => (it.displayTitle ? it.displayTitle() : ''));
+  let layerOrderOk = topLevelPanelItems.length > 0;
+  let prevPanelLayerIdx = Infinity;
+  for (const ttl of panelLayerNames) {
+    const mL = String(ttl || '').match(/^L(\d{2,})_/);
+    if (!mL) {
+      layerOrderOk = false;
+      break;
+    }
+    const curIdx = Number.parseInt(mL[1], 10);
+    if (!(curIdx < prevPanelLayerIdx)) {
+      layerOrderOk = false;
+      break;
+    }
+    prevPanelLayerIdx = curIdx;
+  }
+
+  let unnamedCanvasItems = 0;
+  let regularContainerCount = 0;
+  let penBeforeCutOk = true;
+  for (const it of items) {
+    const ttl = (it.displayTitle ? it.displayTitle() : '').trim();
+    if (!ttl) unnamedCanvasItems++;
+    const itemType = it.type?.type || '';
+    if (itemType === 'regular' || (itemType !== 'attached' && (it.childCount || 0) > 0)) {
+      regularContainerCount++;
+    }
+    if (itemType === 'attached') {
+      const ch = childrenByParentId.get(it.id) || [];
+      const penIdxs = [];
+      const cutIdxs = [];
+      ch.forEach((cItem, cIdx) => {
+        const cTitle = cItem.displayTitle ? cItem.displayTitle() : '';
+        const isPenChild = cTitle.includes('_Pen_') || drawGroupIds.has(cTitle);
+        if (isPenChild) penIdxs.push(cIdx);
+        else cutIdxs.push(cIdx);
+      });
+      if (penIdxs.length === 0 || cutIdxs.length !== 1 || Math.max(...penIdxs) >= Math.min(...cutIdxs)) {
+        penBeforeCutOk = false;
+      }
+    }
+  }
+
+  const layerMixingCount = (isCompactMono || isPaletteLocked) ? 0 : rawMatMixingCount;
+  const dsContractOk = !strictDs || Boolean(
+    layerOrderOk &&
+    penBeforeCutOk &&
+    unnamedCanvasItems === 0 &&
+    regularContainerCount === 0 &&
+    layerMixingCount === 0
+  );
+
   const expectedMatItems = cutLayersCount + penCount;
   const missingMatItems = Math.max(0, expectedMatItems - matPlacedItems);
   const ghostLayerCount = Math.max(zeroBoundsCutCount, rawHiddenCutCount, missingMatItems);
@@ -3148,7 +3248,8 @@ async function main() {
     penAttachedOnMat === penCount &&
     scaleErrMm <= 0.05 &&
     nativeValidationBlockingCount === 0 &&
-    mfgDrawNibMismatches === 0
+    mfgDrawNibMismatches === 0 &&
+    dsContractOk
   );
 
   console.log(JSON.stringify({
@@ -3177,6 +3278,16 @@ async function main() {
     scale_err_mm: scaleErrMm,
     svg_bytes: svgBytes,
     svg_kb: svgKb,
+    strict_ds: strictDs,
+    palette_locked: isPaletteLocked,
+    is_compact_mono: isCompactMono,
+    layer_order_ok: layerOrderOk,
+    pen_before_cut_ok: penBeforeCutOk,
+    unnamed_canvas_items: unnamedCanvasItems,
+    regular_container_count: regularContainerCount,
+    panel_layer_names: panelLayerNames,
+    mat_layer_groups: matLayerGroups,
+    layer_mixing_count: layerMixingCount,
     native_validation_errors: nativeValidationErrors,
     native_validation_error_count: nativeValidationErrors.length,
     mfg_packages_count: mfgPackagesCount,

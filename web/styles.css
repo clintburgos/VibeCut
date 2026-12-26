@@ -2993,6 +2993,63 @@ button.finish-badge:hover {
   gap: 8px;
 }
 
+.cricut-cut-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.cricut-verify-detail,
+.cricut-recommended-material {
+  margin: 0;
+  font-size: 11.5px;
+}
+
+.cricut-readiness-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--paper-card);
+  border: 1px solid var(--paper-border);
+}
+
+.cricut-readiness-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+}
+
+.cricut-readiness-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.cricut-readiness-item input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--pine);
+}
+
+.meta-pill--ok {
+  background: var(--pine-soft);
+  color: var(--pine);
+  border: 1px solid var(--pine-border);
+}
+
+.meta-pill--err {
+  background: var(--crimson-soft);
+  color: var(--crimson);
+  border: 1px solid var(--crimson-border);
+}
+
 .cricut-material-row {
   display: flex;
   flex-wrap: wrap;

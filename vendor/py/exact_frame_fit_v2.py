@@ -379,6 +379,7 @@ def compile_exact_scale_svg_v2(stack_res, out_svg_path, target_w_mm, target_h_mm
             f"Target {target_w_pt:.1f}x{target_h_pt:.1f}pt exceeds Joy Xtra mat {JOY_XTRA_MAX_W_PT}x{JOY_XTRA_MAX_H_PT}pt"
         )
 
+    is_palette_locked = bool(stack_res.get("palette_locked", False))
     res_svg = compile_stack_to_svg_v8(
         stack_res.get("masks") or [],
         stack_res["colors"],
@@ -386,7 +387,7 @@ def compile_exact_scale_svg_v2(stack_res, out_svg_path, target_w_mm, target_h_mm
         stack_res["ppm"],
         out_svg_path,
         pen_draw_paths=stack_res.get("pen_draw_paths"),
-        pack_same_color_mats=True,
+        pack_same_color_mats=is_palette_locked,
         bondings=stack_res.get("bondings"),
         verify_hausdorff=False,
         run_vector_audit=False,
@@ -395,6 +396,7 @@ def compile_exact_scale_svg_v2(stack_res, out_svg_path, target_w_mm, target_h_mm
         target_w_mm=target_w_mm,
         target_h_mm=target_h_mm,
         text_layer_indices=stack_res.get("text_layer_indices"),
+        palette_locked=is_palette_locked,
     )
     rescale = _rescale_svg_to_exact_pt_v2(out_svg_path, target_w_pt, target_h_pt)
     return {
