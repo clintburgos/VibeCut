@@ -93,6 +93,8 @@
     chatFileInput: $("chat-file-input"),
     chatUploadBtn: $("chat-upload-btn"),
     chatInput: $("chat-input"),
+    chatThreadToggleBtn: $("chat-thread-toggle-btn"),
+    chatThreadCount: $("chat-thread-count"),
     chatSendBtn: $("chat-send-btn"),
 
     // Visual workbench (right pane)
@@ -414,6 +416,10 @@
     dirtyControls: new Set(),
     showAllControls: false,
     sidebarOpen: false,
+    sidebarPinnedManual: false,
+    sidebarAutoCollapsed: false,
+    chatThreadOpen: false,
+    prevStageVisible: false,
     heroObjects: [],
     chatHistory: [],
     selectedSampleId: null,
@@ -1359,6 +1365,10 @@
     const sidebarVisible =
       !isMinimal && (state.showAllControls || state.sidebarOpen);
     const stageVisible = hasActiveProject;
+    if (!state.prevStageVisible && stageVisible) {
+      state.chatThreadOpen = false;
+    }
+    state.prevStageVisible = stageVisible;
 
     if (els.atelierMain) {
       els.atelierMain.classList.toggle("atelier-main--minimal", isMinimal);
@@ -1369,10 +1379,25 @@
         els.atelierMain.classList.remove("mcp-chat-expanded");
       }
     }
+    const mcpExpanded = Boolean(
+      els.atelierMain && els.atelierMain.classList && els.atelierMain.classList.contains("mcp-chat-expanded")
+    );
+    if (els.chatPane) {
+      els.chatPane.classList.toggle("chat-thread-open", Boolean(stageVisible && state.chatThreadOpen));
+    }
+    if (els.chatThreadToggleBtn) {
+      els.chatThreadToggleBtn.classList.toggle("hidden", !stageVisible || mcpExpanded);
+      if (typeof els.chatThreadToggleBtn.setAttribute === "function") {
+        els.chatThreadToggleBtn.setAttribute("aria-expanded", stageVisible && state.chatThreadOpen ? "true" : "false");
+      }
+    }
+    if (els.chatThreadCount) {
+      els.chatThreadCount.textContent = String(state.chatHistory.length);
+    }
     if (els.stagePane) els.stagePane.classList.toggle("hidden", !stageVisible);
     if (els.activeSessionPill) els.activeSessionPill.classList.toggle("hidden", !hasActiveProject);
     if (els.newCraftBtn) els.newCraftBtn.classList.toggle("hidden", !hasActiveProject);
-    if (els.mcpToggleChatDeckBtn && !stageVisible) {
+    if (els.mcpToggleChatDeckBtn && !stageVisible && typeof els.mcpToggleChatDeckBtn.setAttribute === "function") {
       els.mcpToggleChatDeckBtn.setAttribute("aria-expanded", "false");
       els.mcpToggleChatDeckBtn.textContent = "Chat";
     }
@@ -1473,7 +1498,7 @@
     if (!els.stageHeroObjectsBar) return;
     const list = Array.isArray(heroes) ? heroes.filter(Boolean) : [];
     const stage = inferProjectStage(proj);
-    const showBar = Boolean(proj) && (list.length > 0 || stage === "source" || stage === "adapted");
+    const showBar = Boolean(proj) && (stage === "source" || stage === "adapted");
     els.stageHeroObjectsBar.classList.toggle("hidden", !showBar);
     if (!showBar) return;
 
@@ -1601,7 +1626,8 @@
   function openControlsDrawer(open) {
     const isOpen = Boolean(open);
     state.sidebarOpen = isOpen;
-    state.sidebarPinnedManual = isOpen;
+    state.sidebarPinnedManual = true;
+    state.sidebarAutoCollapsed = false;
     if (!isOpen) {
       state.showAllControls = false;
     } else if (state.revealedControls.size === 0 && !state.showAllControls) {
@@ -1614,9 +1640,11 @@
     window.addEventListener("resize", () => {
       if (!isWideDesktopViewport() && state.sidebarOpen && !state.sidebarPinnedManual && !state.showAllControls) {
         state.sidebarOpen = false;
+        state.sidebarAutoCollapsed = true;
         syncEmergentSidebar();
-      } else if (isWideDesktopViewport() && !state.sidebarOpen && state.revealedControls.size > 0 && !state.sidebarPinnedManual) {
+      } else if (isWideDesktopViewport() && !state.sidebarOpen && state.sidebarAutoCollapsed && state.revealedControls.size > 0 && !state.sidebarPinnedManual) {
         state.sidebarOpen = true;
+        state.sidebarAutoCollapsed = false;
         syncEmergentSidebar();
       }
     });
@@ -2245,18 +2273,13 @@
     else if (info.status === "warn") ui.pill.classList.add("status-pill--warn");
     else ui.pill.classList.add("status-pill--err");
 
-    const chips = [
-      { t: vm.cut_order_ok ? "Cut Order OK ✓" : "Cut Order Warning", pass: Boolean(vm.cut_order_ok) },
-      { t: `${Number(vm.confetti_count || 0)} Confetti`, pass: Number(vm.confetti_count || 0) === 0 },
-      { t: `${Number(vm.error_count || 0)} Err · ${Number(vm.warning_count || 0)} Warn`, pass: Number(vm.error_count || 0) === 0 && Number(vm.warning_count || 0) === 0 },
-      { t: `~${vm.est_cut_min != null ? vm.est_cut_min : "—"} min VM cut`, pass: false },
-    ];
-    chips.forEach((c) => {
-      const sp = document.createElement("span");
-      sp.className = `trust-badge${c.pass ? " trust-badge--pass" : ""}`;
-      sp.textContent = c.t;
-      ui.metricsRow.appendChild(sp);
-    });
+    ui.metricsRow.textContent = [
+      vm.cut_order_ok ? "Cut Order OK" : "Cut Order Warning",
+      `${Number(vm.confetti_count || 0)} Confetti`,
+      `${Number(vm.error_count || 0)} Err · ${Number(vm.warning_count || 0)} Warn`,
+      `~${vm.est_cut_min != null ? vm.est_cut_min : "—"} min VM cut`,
+    ].join(" · ");
+    ui.metricsRow.className = "field-hint";
 
     const findings = Array.isArray(vm.top_findings) ? vm.top_findings.slice(0, 3) : [];
     if (findings.length) {
@@ -2710,76 +2733,62 @@
     }
 
     if (readiness) {
-      const rc = document.createElement("div");
-      rc.className = "brief-pill-card";
       const sevDefects = getSevereDefects(readiness);
+      const rc = document.createElement("div");
+      rc.className = "chat-stage-receipt";
+
+      const badge = document.createElement("span");
       if (sevDefects.length) {
-        rc.appendChild(buildChatSevereAlertEl(sevDefects));
+        badge.className = "mockup-badge mockup-badge--blocked";
+        badge.textContent = `Blocked · ${sevDefects.length} Severe`;
+      } else if (readiness.ready_to_cut) {
+        badge.className = "mockup-badge mockup-badge--built";
+        badge.textContent = "Ready to Cut";
+      } else {
+        badge.className = "mockup-badge mockup-badge--concept";
+        badge.textContent = "Needs Review";
       }
-      const badges = document.createElement("div");
-      badges.className = "trust-badges-row";
-      if (sevDefects.length) {
-        const blk = document.createElement("span");
-        blk.className = "trust-badge trust-badge--fail";
-        blk.textContent = `Blocked · ${sevDefects.length} Severe`;
-        badges.appendChild(blk);
-      }
-      [
-        { t: `QA ${readiness.qa_score}`, pass: readiness.qa_overall === "PASS" && !sevDefects.length },
-        { t: readiness.wasm_pass ? "WASM 1:1 Scale ✓" : "WASM Pending", pass: Boolean(readiness.wasm_pass) },
-        { t: `${readiness.layers} Layers · ${readiness.mats} Mats`, pass: false },
-        { t: `~${readiness.est_cut_min} min cut`, pass: false },
-        { t: readiness.cut_only ? "Cut-Only (No Pen Swap)" : `${readiness.pen_layers} Pen Layer(s)`, pass: readiness.cut_only },
-      ].forEach((b) => {
-        const sp = document.createElement("span");
-        sp.className = `trust-badge${b.pass ? " trust-badge--pass" : ""}`;
-        sp.textContent = b.t;
-        badges.appendChild(sp);
-      });
+      rc.appendChild(badge);
+
+      const summaryEl = document.createElement("span");
+      summaryEl.className = "chat-stage-receipt-summary";
+      summaryEl.textContent = `QA ${readiness.qa_score} · ${readiness.layers}L · ${readiness.mats} Mats · ~${readiness.est_cut_min} min`;
+      rc.appendChild(summaryEl);
+
       if (readiness.virtual_cricut_vm && typeof readiness.virtual_cricut_vm === "object") {
         const vmSpan = document.createElement("span");
         vmSpan.className = "trust-badge";
         vmSpan.dataset.vmPill = "readiness";
         applyVirtualCricutTrustBadge(vmSpan, readiness.virtual_cricut_vm);
-        badges.appendChild(vmSpan);
+        rc.appendChild(vmSpan);
       }
-      rc.appendChild(badges);
-      if (
-        readiness.virtual_cricut_vm &&
-        Array.isArray(readiness.virtual_cricut_vm.top_findings) &&
-        readiness.virtual_cricut_vm.top_findings.length
-      ) {
-        const vmNotes = document.createElement("div");
-        vmNotes.className = "field-hint";
-        vmNotes.textContent = readiness.virtual_cricut_vm.top_findings
-          .slice(0, 3)
-          .map((f) => `[${f.severity || "INFO"}] ${f.layer_id ? `${f.layer_id}: ` : ""}${f.message || f.code || ""}`)
-          .join("  ·  ");
-        rc.appendChild(vmNotes);
-      }
-      const act = document.createElement("div");
-      act.className = "mockup-card-actions";
+
       if (sevDefects.length) {
         const fixBtn = document.createElement("button");
         fixBtn.type = "button";
         fixBtn.className = "btn btn-severe btn-xs";
         fixBtn.textContent = "Auto-Fix & Re-stage";
         fixBtn.addEventListener("click", () => handleAutoFixSevere());
-        act.appendChild(fixBtn);
+        rc.appendChild(fixBtn);
+      } else {
+        const expBtn = document.createElement("button");
+        expBtn.type = "button";
+        expBtn.className = "btn btn-primary btn-xs";
+        expBtn.textContent = "Open Export →";
+        expBtn.addEventListener("click", () => {
+          state.chatThreadOpen = false;
+          syncWorkspaceLayout();
+          switchPreviewTab("export");
+        });
+        rc.appendChild(expBtn);
       }
-      const expBtn = document.createElement("button");
-      expBtn.type = "button";
-      expBtn.className = sevDefects.length ? "btn btn-secondary btn-xs" : "btn btn-primary btn-xs";
-      expBtn.textContent = "Open Cricut Export";
-      expBtn.addEventListener("click", () => switchPreviewTab("export"));
-      act.appendChild(expBtn);
-      rc.appendChild(act);
       row.appendChild(rc);
     }
 
     if (quickReplies) appendQuickReplies(row, quickReplies);
     els.chatMessages.appendChild(row);
     state.chatHistory.push({ role: "assistant", content: text });
+    syncWorkspaceLayout();
     scrollChatToBottom();
     return row;
   }
@@ -2787,41 +2796,30 @@
   function appendStageMockupCard(stage, project, { summary = "", quickReplies = null } = {}) {
     hideWelcome();
     if (!els.chatMessages || !project) return;
-    const files = project.files || {};
     const ver = project.version || 1;
     const row = document.createElement("div");
     row.className = "msg-row msg-row--assistant";
 
-    if (summary) {
-      const bubble = document.createElement("div");
-      bubble.className = "msg-bubble msg-bubble--assistant";
-      renderFormattedProse(bubble, summary);
-      row.appendChild(bubble);
-      state.chatHistory.push({ role: "assistant", content: summary });
+    const cleanSummary = String(summary || "").replace(/\*\*/g, "").trim();
+    if (cleanSummary) {
+      state.chatHistory.push({ role: "assistant", content: cleanSummary });
     }
 
-    const card = document.createElement("div");
-    card.className = "mockup-card";
+    const receipt = document.createElement("div");
+    receipt.className = "chat-stage-receipt";
     const cachedRdForCard = state.readinessCache[readinessCacheKey(project.project_id, ver)] || null;
     const builtSevereDefects = stage === "built" ? getSevereDefects(project, cachedRdForCard) : [];
-    const builtBlocked = stage === "built" && (builtSevereDefects.length > 0 || project.ready_to_cut === false);
 
-    // Card header
-    const head = document.createElement("div");
-    head.className = "mockup-card-head";
-    const titleWrap = document.createElement("div");
-    titleWrap.className = "mockup-card-title";
     const badge = document.createElement("span");
-    const titleTxt = document.createElement("span");
+    let defaultSummary = "";
     if (stage === "source") {
       badge.className = "mockup-badge mockup-badge--concept";
-      badge.textContent = "Concept Mockup";
-      titleTxt.textContent = `${formatProjectTitle(project, 34)} · v${ver}`;
-      titleTxt.title = `${project.project_id} · v${ver}`;
+      badge.textContent = "Concept";
+      defaultSummary = `${formatProjectTitle(project, 34)} · v${ver}`;
     } else if (stage === "adapted") {
       badge.className = "mockup-badge mockup-badge--adapted";
-      badge.textContent = "Flat Cardstock Plan";
-      titleTxt.textContent = `${(project.swatches || []).length || "?"} planned planes`;
+      badge.textContent = "Cardstock Plan";
+      defaultSummary = `${(project.swatches || []).length || "?"} planned planes`;
     } else {
       if (builtSevereDefects.length > 0) {
         badge.className = "mockup-badge mockup-badge--blocked";
@@ -2833,160 +2831,16 @@
         badge.className = "mockup-badge mockup-badge--blocked";
         badge.textContent = `Blocked · ${project.qa_score || "CHECK"}`;
       }
-      titleTxt.textContent = `${project.layers || 0} layers · ~${project.est_cut_min || 0} min`;
+      defaultSummary = `${project.layers || 0} layers · ~${project.est_cut_min || 0} min`;
     }
-    titleWrap.appendChild(badge);
-    titleWrap.appendChild(titleTxt);
-    head.appendChild(titleWrap);
+    receipt.appendChild(badge);
 
-    const focusBtn = document.createElement("button");
-    focusBtn.type = "button";
-    focusBtn.className = "btn btn-ghost btn-xs";
-    focusBtn.textContent = "Inspect →";
-    focusBtn.addEventListener("click", () => {
-      switchPreviewTab("25d");
-      if (stage === "source") focusStageArtifact("source_img", false);
-      else if (stage === "adapted") focusStageArtifact("adapted_img", true);
-      else focusStageArtifact("preview_25d", false);
-    });
-    head.appendChild(focusBtn);
-    card.appendChild(head);
-
-    // Media area
-    if (stage === "source" && files.source_img) {
-      const img = document.createElement("img");
-      img.className = "mockup-media-single";
-      applyMediaUrl(img, withCacheBust(files.source_img, ver));
-      img.alt = "Concept artwork mockup";
-      img.addEventListener("click", () => {
-        switchPreviewTab("25d");
-        focusStageArtifact("source_img", false);
-      });
-      card.appendChild(img);
-    } else if (stage === "adapted" && files.adapted_img) {
-      if (files.source_img) {
-        const pair = document.createElement("div");
-        pair.className = "mockup-media-pair";
-        const f1 = document.createElement("figure");
-        const i1 = document.createElement("img");
-        applyMediaUrl(i1, withCacheBust(files.source_img, ver));
-        i1.alt = "Concept artwork";
-        const c1 = document.createElement("figcaption");
-        c1.textContent = "Concept";
-        f1.appendChild(i1);
-        f1.appendChild(c1);
-        f1.addEventListener("click", () => {
-          switchPreviewTab("25d");
-          focusStageArtifact("adapted_img", true);
-        });
-        const f2 = document.createElement("figure");
-        const i2 = document.createElement("img");
-        applyMediaUrl(i2, withCacheBust(files.adapted_img, ver));
-        i2.alt = "Flat cardstock translation";
-        const c2 = document.createElement("figcaption");
-        c2.textContent = "Flat Cardstock";
-        f2.appendChild(i2);
-        f2.appendChild(c2);
-        f2.addEventListener("click", () => {
-          switchPreviewTab("25d");
-          focusStageArtifact("adapted_img", true);
-        });
-        pair.appendChild(f1);
-        pair.appendChild(f2);
-        card.appendChild(pair);
-      } else {
-        const img = document.createElement("img");
-        img.className = "mockup-media-single";
-        applyMediaUrl(img, withCacheBust(files.adapted_img, ver));
-        img.alt = "Flat cardstock plan";
-        card.appendChild(img);
-      }
-    } else if (files.preview_25d) {
-      const img = document.createElement("img");
-      img.className = "mockup-media-single";
-      applyMediaUrl(img, withCacheBust(files.preview_25d, ver));
-      img.alt = "2.5D layered cardstock shadow box preview";
-      img.addEventListener("click", () => {
-        switchPreviewTab("25d");
-        focusStageArtifact("preview_25d", false);
-      });
-      card.appendChild(img);
-    }
-
-    // Body: Hero Objects / Swatches / Trust Badges / CTAs
-    const body = document.createElement("div");
-    body.className = "mockup-card-body";
-
-    const cardHeroes = (Array.isArray(project.hero_objects) && project.hero_objects.length ? project.hero_objects : state.heroObjects) || [];
-    if ((stage === "source" || stage === "adapted") && cardHeroes.length) {
-      const hRow = document.createElement("div");
-      hRow.className = "mockup-hero-strip";
-      cardHeroes.forEach((hName) => {
-        const hp = document.createElement("span");
-        hp.className = "hero-obj-pill";
-        hp.textContent = `✓ ${hName}`;
-        hRow.appendChild(hp);
-      });
-      body.appendChild(hRow);
-    }
-
-    if (stage === "adapted" && Array.isArray(project.swatches) && project.swatches.length) {
-      const swStrip = document.createElement("div");
-      swStrip.className = "mockup-swatch-strip";
-      project.swatches.forEach((sw) => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "inline-swatch-btn";
-        btn.title = `Click to customize L${String(sw.layer_idx).padStart(2, "0")} ${sw.swatch_name} (${sw.swatch_hex})`;
-        const dot = document.createElement("span");
-        dot.className = "inline-swatch-dot";
-        if (dot.style) dot.style.background = sw.swatch_hex;
-        const txt = document.createElement("span");
-        txt.textContent = `L${sw.layer_idx} ${sw.swatch_name}`;
-        btn.appendChild(dot);
-        btn.appendChild(txt);
-        btn.addEventListener("click", () => {
-          switchPreviewTab("bom");
-          state.activeSwapLayerIdx = Number(sw.layer_idx);
-          renderSwatchesList(state.currentProject);
-        });
-        swStrip.appendChild(btn);
-      });
-      body.appendChild(swStrip);
-    }
+    const summaryEl = document.createElement("span");
+    summaryEl.className = "chat-stage-receipt-summary";
+    summaryEl.textContent = cleanSummary || defaultSummary;
+    receipt.appendChild(summaryEl);
 
     if (stage === "built") {
-      if (builtSevereDefects.length > 0) {
-        body.appendChild(buildChatSevereAlertEl(builtSevereDefects));
-      }
-      const trust = document.createElement("div");
-      trust.className = "trust-badges-row";
-      const badges = [];
-      if (builtSevereDefects.length > 0) {
-        badges.push({ label: `Blocked · ${builtSevereDefects.length} Severe`, status: "fail" });
-      }
-      badges.push(
-        { label: `QA ${project.qa_score || "—"}`, status: project.qa_overall === "PASS" && !builtBlocked ? "pass" : builtBlocked ? "warn" : "fail" },
-        { label: project.wasm_pass ? "WASM 0.000 mm ✓" : "WASM Check", status: project.wasm_pass ? "pass" : "muted" },
-        { label: project.pen_layers > 0 ? `${project.pen_layers} Joy Pen` : "Cut-Only", status: project.pen_layers === 0 ? "pass" : "muted" },
-        { label: `${project.mats || 0} Mats · ${project.svg_kb || 0} KB`, status: "muted" }
-      );
-      const pa = project.perceptual_audit;
-      if (pa && typeof pa === "object") {
-        if (pa.aesthetic_score != null) {
-          badges.push({ label: `Aesthetic ${Number(pa.aesthetic_score).toFixed(1)}/10`, status: Number(pa.aesthetic_score) >= 7.5 ? "pass" : "fail" });
-        }
-        if (pa.blind_eye_score != null) {
-          badges.push({ label: `Blind-Eye ${Number(pa.blind_eye_score).toFixed(1)}/10`, status: Number(pa.blind_eye_score) >= 7.5 ? "pass" : "fail" });
-        }
-      }
-      badges.forEach((b) => {
-        const s = document.createElement("span");
-        const mod = b.status === "pass" ? " trust-badge--pass" : b.status === "warn" ? " trust-badge--warn" : b.status === "fail" ? " trust-badge--fail" : "";
-        s.className = `trust-badge${mod}`;
-        s.textContent = b.label;
-        trust.appendChild(s);
-      });
       const cachedReadiness = state.readinessCache[readinessCacheKey(project.project_id, ver)];
       const vmSummary = project.virtual_cricut_vm || (cachedReadiness && cachedReadiness.virtual_cricut_vm) || null;
       const vmPill = document.createElement("span");
@@ -2994,101 +2848,28 @@
       vmPill.dataset.vmPillProject = String(project.project_id || "");
       vmPill.dataset.vmPillVersion = String(ver);
       applyVirtualCricutTrustBadge(vmPill, vmSummary, "Virtual Cricut: Checking…");
-      trust.appendChild(vmPill);
+      receipt.appendChild(vmPill);
       state.vmChatBadgeEls.push({ projectId: project.project_id, version: ver, el: vmPill });
-      body.appendChild(trust);
     }
 
-    const actions = document.createElement("div");
-    actions.className = "mockup-card-actions";
-    if (stage === "source") {
-      const adaptBtn = document.createElement("button");
-      adaptBtn.type = "button";
-      adaptBtn.className = "btn btn-primary btn-xs";
-      adaptBtn.textContent = "Translate to Flat Cardstock →";
-      adaptBtn.addEventListener("click", () => {
-        if (!state.busy) executeAssistantTool("adapt_to_cardstock_plan", { stage: "adapted" }, "Translate to flat cardstock layers");
-      });
-      const buildNowBtn = document.createElement("button");
-      buildNowBtn.type = "button";
-      buildNowBtn.className = "btn btn-secondary btn-xs";
-      buildNowBtn.textContent = "Build Cut-Ready Now";
-      buildNowBtn.addEventListener("click", () => {
-        if (!state.busy) executeAssistantTool("build_and_validate_shadowbox", { stage: "build" }, "Build cut-ready shadow box");
-      });
-      actions.appendChild(adaptBtn);
-      actions.appendChild(buildNowBtn);
-    } else if (stage === "adapted") {
-      const buildBtn = document.createElement("button");
-      buildBtn.type = "button";
-      buildBtn.className = "btn btn-primary btn-xs";
-      buildBtn.textContent = "Build Physical Cut Layers & Validate →";
-      buildBtn.addEventListener("click", () => {
-        if (!state.busy) executeAssistantTool("build_and_validate_shadowbox", { stage: "build" }, "Build physical cut layers");
-      });
-      const swapBtn = document.createElement("button");
-      swapBtn.type = "button";
-      swapBtn.className = "btn btn-secondary btn-xs";
-      swapBtn.textContent = "Swap Paper Colors";
-      swapBtn.addEventListener("click", () => switchPreviewTab("bom"));
-      actions.appendChild(buildBtn);
-      actions.appendChild(swapBtn);
-    } else {
-      if (builtSevereDefects.length > 0) {
-        const fixBtn = document.createElement("button");
-        fixBtn.type = "button";
-        fixBtn.className = "btn btn-severe btn-xs";
-        fixBtn.textContent = "Auto-Fix & Re-stage";
-        fixBtn.addEventListener("click", () => handleAutoFixSevere());
-        actions.appendChild(fixBtn);
-      }
-      if (files.bundle_zip) {
-        const dl = document.createElement("a");
-        dl.className = builtSevereDefects.length > 0 ? "btn btn-secondary btn-xs" : "btn btn-primary btn-xs";
-        dl.href = withDownloadParam(withCacheBust(files.bundle_zip, ver));
-        dl.textContent = builtSevereDefects.length > 0 ? "Download ZIP (Inspection Only)" : "Download Bundle (ZIP)";
-        dl.addEventListener("click", (e) => {
-          if (IS_MCP_APP_HOST) {
-            e.preventDefault();
-            triggerMcpDownload(dl.href);
-          }
-        });
-        actions.appendChild(dl);
-      }
-      const btn3d = document.createElement("button");
-      btn3d.type = "button";
-      btn3d.className = "btn btn-secondary btn-xs";
-      btn3d.textContent = "Inspect 3D Stack";
-      btn3d.addEventListener("click", () => switchPreviewTab("3d"));
-      const btnBp = document.createElement("button");
-      btnBp.type = "button";
-      btnBp.className = "btn btn-secondary btn-xs";
-      btnBp.textContent = "Foam Guide";
-      btnBp.addEventListener("click", () => switchPreviewTab("blueprint"));
-      const btnDs = document.createElement("button");
-      btnDs.type = "button";
-      btnDs.className = "btn btn-outline-accent btn-xs";
-      btnDs.textContent = "Send to Design Space (Dry-Run)";
-      if (builtSevereDefects.length > 0) {
-        btnDs.disabled = true;
-        btnDs.title = CRICUT_SEND_BLOCKED_TOOLTIP;
-      } else {
-        btnDs.addEventListener("click", () => {
-          switchPreviewTab("export");
-          handleCricutSend();
-        });
-      }
-      actions.appendChild(btn3d);
-      actions.appendChild(btnBp);
-      actions.appendChild(btnDs);
-    }
-
-    body.appendChild(actions);
-    card.appendChild(body);
-    row.appendChild(card);
+    const focusBtn = document.createElement("button");
+    focusBtn.type = "button";
+    focusBtn.className = "btn btn-ghost btn-xs";
+    focusBtn.textContent = "Inspect →";
+    focusBtn.addEventListener("click", () => {
+      state.chatThreadOpen = false;
+      syncWorkspaceLayout();
+      switchPreviewTab("25d");
+      if (stage === "source") focusStageArtifact("source_img", false);
+      else if (stage === "adapted") focusStageArtifact("adapted_img", true);
+      else focusStageArtifact("preview_25d", false);
+    });
+    receipt.appendChild(focusBtn);
+    row.appendChild(receipt);
 
     if (quickReplies) appendQuickReplies(row, quickReplies);
     els.chatMessages.appendChild(row);
+    syncWorkspaceLayout();
     scrollChatToBottom();
   }
 
@@ -3605,7 +3386,6 @@
     if (!els.artifactFlipStrip) return;
     els.artifactFlipStrip.innerHTML = "";
     const files = (proj && proj.files) || {};
-    const ver = (proj && proj.version) || 1;
     const slots = [
       { key: "source_img", label: "Concept Art" },
       { key: "adapted_img", label: "Cardstock Plan" },
@@ -3617,14 +3397,13 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `artifact-thumb-btn${state.focusedArtifactKey === slot.key ? " active" : ""}`;
-      const img = document.createElement("img");
-      applyMediaUrl(img, withCacheBust(files[slot.key], ver));
-      img.alt = slot.label;
-      const span = document.createElement("span");
-      span.textContent = slot.label;
-      btn.appendChild(img);
-      btn.appendChild(span);
-      btn.addEventListener("click", () => focusStageArtifact(slot.key, slot.key === "adapted_img" && Boolean(files.source_img)));
+      btn.textContent = slot.label;
+      btn.addEventListener("click", () => {
+        focusStageArtifact(slot.key, slot.key === "adapted_img" && Boolean(files.source_img));
+        if (instruments && typeof instruments.closeInspectMenu === "function") {
+          instruments.closeInspectMenu();
+        }
+      });
       els.artifactFlipStrip.appendChild(btn);
     });
   }
@@ -4136,6 +3915,9 @@
       if (seq !== state.requestSeq) return;
       renderProject(bundle);
       const spLoaded = bundle.spec || {};
+      state.sidebarOpen = false;
+      state.sidebarPinnedManual = false;
+      state.sidebarAutoCollapsed = false;
       revealControls([
         "size",
         "frame_shape",
@@ -4143,8 +3925,10 @@
         ...(spLoaded.custom_text ? ["custom_text"] : []),
         ...(spLoaded.filigree_style && spLoaded.filigree_style !== "none" ? ["filigree_style"] : []),
         ...(inferProjectStage(bundle) === "built" ? ["layer_count"] : []),
-      ]);
+      ], { openSidebar: false });
       hydrateChatForLoadedProject(bundle);
+      state.chatThreadOpen = false;
+      syncWorkspaceLayout();
       if (els.savedProjectsStrip) els.savedProjectsStrip.classList.add("hidden");
       if (els.toggleProjectsBtn) els.toggleProjectsBtn.setAttribute("aria-expanded", "false");
     } catch (err) {
@@ -4907,6 +4691,9 @@
     state.heroObjects = [];
     state.showAllControls = false;
     state.sidebarOpen = false;
+    state.sidebarPinnedManual = false;
+    state.sidebarAutoCollapsed = false;
+    state.chatThreadOpen = false;
     state.loaded3dKey = "";
     clearUploadedFile(false);
     clearOptimizedPrompt();
@@ -4973,8 +4760,18 @@
       els.mcpToggleChatDeckBtn.addEventListener("click", () => {
         if (!els.atelierMain) return;
         const expanded = els.atelierMain.classList.toggle("mcp-chat-expanded");
-        els.mcpToggleChatDeckBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+        if (typeof els.mcpToggleChatDeckBtn.setAttribute === "function") {
+          els.mcpToggleChatDeckBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+        }
         els.mcpToggleChatDeckBtn.textContent = expanded ? "Stage" : "Chat";
+        syncWorkspaceLayout();
+      });
+    }
+    if (els.chatThreadToggleBtn) {
+      els.chatThreadToggleBtn.addEventListener("click", () => {
+        state.chatThreadOpen = !state.chatThreadOpen;
+        syncWorkspaceLayout();
+        if (state.chatThreadOpen) scrollChatToBottom();
       });
     }
     if (els.themeToggleBtn) {
@@ -5137,6 +4934,9 @@
     if (els.compareSplitBtn) {
       els.compareSplitBtn.addEventListener("click", () => {
         focusStageArtifact(state.focusedArtifactKey, !state.compareSplitMode);
+        if (instruments && typeof instruments.closeInspectMenu === "function") {
+          instruments.closeInspectMenu();
+        }
       });
     }
     if (els.btnAutofixSevere) {
@@ -5277,7 +5077,7 @@
       if (linkEl) {
         linkEl.addEventListener("click", (e) => {
           if (!IS_MCP_APP_HOST) return;
-          const href = linkEl.getAttribute("href");
+          const href = typeof linkEl.getAttribute === "function" ? linkEl.getAttribute("href") : linkEl.href;
           if (href && href !== "#") {
             e.preventDefault();
             triggerMcpDownload(href);

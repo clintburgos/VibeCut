@@ -442,190 +442,259 @@
         </div>
       </aside>
 
-      <!-- Student Centered Entry / Quiet Conversation & Edit Rail -->
+      <!-- Student Centered Entry / Floating Bottom Prompt Bar & Collapsible Thread -->
       <section class="chat-pane" id="chat-pane" aria-label="Craft Conversation">
-        <div class="chat-scroll" id="chat-scroll">
-          <!-- Student Lens Welcome View (Centered, calm, zero jargon) -->
-          <div id="chat-welcome" class="chat-welcome">
-            <div class="welcome-emblem" aria-hidden="true">
-              <svg width="56" height="56" viewBox="0 0 64 64" fill="none">
-                <rect x="6" y="10" width="44" height="46" rx="8" fill="var(--paper-elevated)" stroke="var(--paper-border-strong)" stroke-width="1.5"/>
-                <path d="M14 50V26C14 19.9 18.9 15 25 15H42V50H14Z" fill="var(--pine)" opacity="0.9"/>
-                <path d="M21 50V30C21 25.6 24.6 22 29 22H47V50H21Z" fill="var(--vc-signal)" opacity="0.92"/>
-                <path d="M28 50V35C28 31.7 30.7 29 34 29H50V50H28Z" fill="var(--paper-card)" stroke="var(--paper-border)" stroke-width="1.2"/>
-              </svg>
-            </div>
-            <h2 class="welcome-title">Turn an idea into layered cuttable paper.</h2>
-            <p class="welcome-lead">
-              Describe a shadow box, lit paper lantern, or cake topper&mdash;or drop in artwork&mdash;to inspect real cardstock layers before cutting.
-            </p>
-          </div>
+        <div class="t0-entry-center">
+          <div class="chat-scroll" id="chat-scroll">
+            <!-- Student Lens Welcome View (Sculpted 6-layer paper diorama, zero jargon, zero boxes) -->
+            <div id="chat-welcome" class="chat-welcome">
+              <div class="t0-diorama-stage">
+                <div id="t0-paper-diorama" class="t0-paper-diorama" data-scene="hearth" data-diorama-light="daylight" role="img" aria-label="Six-layer sculpted paper-cut shadow box diorama">
+                  <svg class="t0-diorama-svg" viewBox="0 0 340 240" fill="none">
+                    <defs>
+                      <radialGradient id="diorama-warm-glow" cx="50%" cy="62%" r="55%">
+                        <stop offset="0%" stop-color="#FFD479" stop-opacity="0.95"/>
+                        <stop offset="42%" stop-color="#F29B38" stop-opacity="0.58"/>
+                        <stop offset="100%" stop-color="#C7492E" stop-opacity="0"/>
+                      </radialGradient>
+                      <radialGradient id="diorama-hearth-fire" cx="50%" cy="72%" r="52%">
+                        <stop offset="0%" stop-color="#FFF2B8" stop-opacity="0.98"/>
+                        <stop offset="55%" stop-color="#F29932" stop-opacity="0.88"/>
+                        <stop offset="100%" stop-color="#C7492E" stop-opacity="0.45"/>
+                      </radialGradient>
+                    </defs>
 
-          <!-- Active Conversational Stream -->
-          <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+                    <!-- Layer 1: Deep Sky / Backdrop Sheet -->
+                    <g class="diorama-layer diorama-layer--1" data-depth="0.06">
+                      <rect x="26" y="16" width="288" height="208" rx="10" fill="var(--diorama-c1, #1B2A4A)"/>
+                      <circle cx="118" cy="68" r="2.2" fill="#F8F3E6" opacity="0.72"/>
+                      <circle cx="172" cy="54" r="3" fill="#F8F3E6" opacity="0.82"/>
+                      <circle cx="222" cy="70" r="2" fill="#F8F3E6" opacity="0.65"/>
+                      <circle cx="204" cy="90" r="1.7" fill="#F8F3E6" opacity="0.55"/>
+                      <ellipse class="diorama-backlight-glow" cx="170" cy="144" rx="116" ry="86" fill="url(#diorama-warm-glow)"/>
+                    </g>
 
-          <!-- Inline Working Indicator -->
-          <div id="chat-tool-activity" class="tool-activity-card hidden" aria-live="polite">
-            <div class="tool-activity-top">
-              <span class="tool-spinner" aria-hidden="true"></span>
-              <div class="tool-activity-copy">
-                <strong id="tool-activity-label">Preparing your paper layers&hellip;</strong>
-                <span id="tool-activity-detail">Checking layer spacing and cut paths</span>
+                    <!-- Layer 2: Far Ridges & Distant Canopy -->
+                    <g class="diorama-layer diorama-layer--2" data-depth="0.14">
+                      <path d="M26 172 L64 114 L98 144 L138 92 L176 134 L216 96 L254 142 L288 116 L314 156 V224 H26 Z" fill="var(--diorama-c2, #254E41)"/>
+                    </g>
+
+                    <!-- Layer 3: Sculpted Midground Arch / Hearth & Ember Aperture -->
+                    <g class="diorama-layer diorama-layer--3" data-depth="0.24">
+                      <path fill-rule="evenodd" d="M84 224 V134 Q170 76 256 134 V224 Z M136 224 V162 A34 32 0 0 1 204 162 V224 Z" fill="var(--diorama-c3, #5A3524)"/>
+                      <path class="diorama-hearth-core" d="M138 220 V164 A32 30 0 0 1 202 164 V220 Z" fill="url(#diorama-hearth-fire)"/>
+                      <path d="M156 218 C156 196 164 186 170 176 C176 186 184 196 184 218 Z" fill="#FFF0BA" opacity="0.88"/>
+                    </g>
+
+                    <!-- Layer 4: Foreground Pines, Garland & Focal Accents -->
+                    <g class="diorama-layer diorama-layer--4" data-depth="0.33">
+                      <path d="M36 224 L58 148 L72 174 L84 134 L104 184 L118 164 L134 224 Z" fill="var(--diorama-c4, #1B432C)"/>
+                      <path d="M206 224 L222 164 L236 184 L256 134 L268 174 L282 148 L304 224 Z" fill="var(--diorama-c4, #1B432C)"/>
+                      <path d="M108 134 Q140 150 170 138 Q200 150 232 134 L232 146 Q200 162 170 150 Q140 162 108 146 Z" fill="var(--diorama-c4, #1B432C)"/>
+                      <rect x="122" y="144" width="12" height="24" rx="3" fill="var(--diorama-accent, #C7492E)"/>
+                      <rect x="206" y="144" width="12" height="24" rx="3" fill="var(--diorama-accent, #C7492E)"/>
+                      <circle cx="170" cy="144" r="5" fill="var(--diorama-gold, #D4962A)"/>
+                    </g>
+
+                    <!-- Layer 5: Inner Cream Shadowbox Liner -->
+                    <g class="diorama-layer diorama-layer--5" data-depth="0.42">
+                      <path fill-rule="evenodd" d="M26 16 H314 V224 H26 Z M62 214 V116 A108 88 0 0 1 278 116 V214 Z" fill="var(--diorama-c5, #EAE2D0)"/>
+                    </g>
+
+                    <!-- Layer 6: Outer Archival Cardstock Frame Mat -->
+                    <g class="diorama-layer diorama-layer--6" data-depth="0.52">
+                      <path fill-rule="evenodd" d="M26 16 H314 V224 H26 Z M50 212 V112 A120 94 0 0 1 290 112 V212 Z" fill="var(--diorama-c6, #FAF7F0)" stroke="var(--diorama-rim, rgba(29,27,24,0.12))" stroke-width="1"/>
+                      <path d="M40 30 H62 M40 30 V52 M300 30 H278 M300 30 V52" stroke="var(--diorama-rim, rgba(29,27,24,0.14))" stroke-width="1" stroke-linecap="round"/>
+                    </g>
+                  </svg>
+                </div>
+
+                <button id="t0-diorama-light-toggle" type="button" class="t0-diorama-light-toggle" aria-pressed="false" title="Toggle warm 2700K LED backlight">
+                  <span class="t0-light-dot" aria-hidden="true"></span>
+                  <span class="t0-light-label">Daylight &middot; 2700K Lit</span>
+                </button>
               </div>
-              <span id="tool-activity-elapsed" class="tool-activity-elapsed">0s</span>
-              <button id="progress-cancel-btn" type="button" class="btn btn-ghost btn-xs">Cancel</button>
-            </div>
-            <div class="tool-progress-track">
-              <div id="tool-progress-fill" class="tool-progress-fill" style="width: 12%"></div>
-            </div>
-            <div id="tool-activity-physics" class="tool-physics-strip hidden"></div>
-          </div>
-        </div>
 
-        <!-- Composer (Centered on t=0 entry; quiet bottom rail once active) -->
-        <div class="chat-composer-wrap" id="chat-composer-wrap">
-          <div id="chat-drop-hint" class="chat-drop-overlay hidden">
-            Drop an illustration or photo to bring it into your craft
-          </div>
-          <div id="composer-region-pins" class="composer-region-pins hidden" aria-label="Highlighted Areas"></div>
-          <div class="chat-brief-strip hidden" id="chat-brief-strip">
-            <span id="composer-brief-summary" class="composer-brief-summary">5&times;7&Prime; Card &middot; Arch Frame &middot; 10 layers</span>
-            <button id="composer-controls-link" type="button" class="link-btn">Options</button>
-          </div>
-          <form id="chat-form" class="chat-composer" novalidate>
-            <input id="chat-file-input" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" class="sr-only" />
-            <button id="chat-upload-btn" type="button" class="composer-icon-btn" title="Attach or drop artwork (PNG, JPG, WebP)" aria-label="Upload artwork">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/>
-              </svg>
-            </button>
-            <textarea
-              id="chat-input"
-              rows="2"
-              placeholder="Describe a shadow box, lit paper lantern, or cake topper..."
-              aria-label="Describe your paper craft"
-            ></textarea>
-            <button id="chat-send-btn" type="submit" class="btn btn-primary composer-send-btn">
-              Create
-            </button>
-          </form>
+              <h2 class="welcome-title">Turn an idea into layered cuttable paper.</h2>
+              <p class="welcome-lead">
+                Describe a shadow box, lit paper lantern, or cake topper&mdash;or drop in artwork&mdash;to inspect real cardstock layers before cutting.
+              </p>
+            </div>
 
-          <!-- 4 Soft-Tinted Starter Choices -->
-          <div id="starter-inspiration-row" class="starter-inspiration-row">
-            <div class="starter-section-label">Or start from a seasonal scene</div>
-            <div class="starter-chips-grid" id="starter-idea-chips">
-              <button
-                type="button"
-                class="idea-card"
-                data-idea-prompt="5x7 Christmas card shadow box with an arched frame, cozy glowing stone fireplace, crimson stockings hanging on the mantel, evergreen pine garland, and warm flickering candles"
-                data-idea-preset="5x7"
-                data-idea-frame="arch"
-                data-idea-palette="#1B432C,#C8232C,#F6F1E3,#D4962A,#4E2B18,#1B2A4A"
-              >
-                <span class="idea-card-thumb" aria-hidden="true">
-                  <svg class="idea-preview-svg" width="42" height="54" viewBox="0 0 60 80">
-                    <rect width="60" height="80" rx="4" fill="#1B2A4A"/>
-                    <circle cx="30" cy="48" r="14" fill="#D4962A" opacity="0.92"/>
-                    <path d="M12 34H48V74H12Z" fill="#4E2B18"/>
-                    <path d="M21 74V50A9 9 0 0 1 39 50V74Z" fill="#D4962A"/>
-                    <rect x="19" y="34" width="6" height="13" fill="#C8232C"/>
-                    <rect x="35" y="34" width="6" height="13" fill="#C8232C"/>
-                    <path fill-rule="evenodd" fill="#F6F1E3" d="M0 0H60V80H0ZM8 73V28A22 22 0 0 1 52 28V73Z"/>
-                  </svg>
-                </span>
-                <span class="idea-card-body">
-                  <strong>Christmas Eve Fireplace Card</strong>
-                  <span class="idea-card-spec">5&times;7&Prime; Arch</span>
-                  <span class="idea-dots" aria-hidden="true">
-                    <i style="background:#1B432C"></i><i style="background:#C8232C"></i><i style="background:#D4962A"></i><i style="background:#F6F1E3"></i>
-                  </span>
-                </span>
+            <!-- Active Conversational Stream -->
+            <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+          </div>
+
+          <!-- Composer (Centered on t=0 entry; sleek floating bottom bar at t>0) -->
+          <div class="chat-composer-wrap" id="chat-composer-wrap">
+            <!-- Inline Working Indicator (Outside collapsed #chat-scroll so progress & cancel stay visible) -->
+            <div id="chat-tool-activity" class="tool-activity-card hidden" aria-live="polite">
+              <div class="tool-activity-top">
+                <span class="tool-spinner" aria-hidden="true"></span>
+                <div class="tool-activity-copy">
+                  <strong id="tool-activity-label">Preparing your paper layers&hellip;</strong>
+                  <span id="tool-activity-detail">Checking layer spacing and cut paths</span>
+                </div>
+                <span id="tool-activity-elapsed" class="tool-activity-elapsed">0s</span>
+                <button id="progress-cancel-btn" type="button" class="btn btn-ghost btn-xs">Cancel</button>
+              </div>
+              <div class="tool-progress-track">
+                <div id="tool-progress-fill" class="tool-progress-fill" style="width: 12%"></div>
+              </div>
+              <div id="tool-activity-physics" class="tool-physics-strip hidden"></div>
+            </div>
+
+            <div id="chat-drop-hint" class="chat-drop-overlay hidden">
+              Drop an illustration or photo to bring it into your craft
+            </div>
+            <div id="composer-region-pins" class="composer-region-pins hidden" aria-label="Highlighted Areas"></div>
+            <div class="chat-brief-strip hidden" id="chat-brief-strip">
+              <span id="composer-brief-summary" class="composer-brief-summary">5&times;7&Prime; Card &middot; Arch Frame &middot; 10 layers</span>
+              <button id="composer-controls-link" type="button" class="link-btn">Options</button>
+            </div>
+            <form id="chat-form" class="chat-composer" novalidate>
+              <input id="chat-file-input" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" class="sr-only" />
+              <button id="chat-upload-btn" type="button" class="composer-icon-btn" title="Attach or drop artwork (PNG, JPG, WebP)" aria-label="Upload artwork">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/>
+                </svg>
               </button>
-              <button
-                type="button"
-                class="idea-card"
-                data-idea-prompt="5x7 festive Christmas shadow box with a grand decorated pine tree, golden baubles, crimson poinsettias, wrapped gifts, and a classic wooden nutcracker"
-                data-idea-preset="5x7"
-                data-idea-frame="arch"
-                data-idea-palette="#6E1E29,#1B432C,#D4962A,#F6F1E3,#1B2A4A,#C8232C"
-              >
-                <span class="idea-card-thumb" aria-hidden="true">
-                  <svg class="idea-preview-svg" width="42" height="54" viewBox="0 0 60 80">
-                    <rect width="60" height="80" rx="4" fill="#1B2A4A"/>
-                    <circle cx="30" cy="20" r="6" fill="#D4962A"/>
-                    <polygon points="30,22 14,46 46,46" fill="#1B432C"/>
-                    <polygon points="30,34 11,60 49,60" fill="#1B432C"/>
-                    <polygon points="30,45 9,72 51,72" fill="#1B432C"/>
-                    <circle cx="25" cy="44" r="2.6" fill="#D4962A"/>
-                    <circle cx="35" cy="54" r="2.8" fill="#C8232C"/>
-                    <path fill-rule="evenodd" fill="#6E1E29" d="M0 0H60V80H0ZM7 74V27A23 23 0 0 1 53 27V74Z"/>
-                    <path fill-rule="evenodd" fill="#F6F1E3" d="M3 3H57V77H3ZM10 72V28A20 20 0 0 1 50 28V72Z"/>
-                  </svg>
-                </span>
-                <span class="idea-card-body">
-                  <strong>Nutcracker &amp; Poinsettia Tree</strong>
-                  <span class="idea-card-spec">5&times;7&Prime; Arch</span>
-                  <span class="idea-dots" aria-hidden="true">
-                    <i style="background:#6E1E29"></i><i style="background:#1B432C"></i><i style="background:#D4962A"></i><i style="background:#F6F1E3"></i>
-                  </span>
-                </span>
+              <textarea
+                id="chat-input"
+                rows="2"
+                placeholder="Describe a shadow box, lit paper lantern, or cake topper..."
+                aria-label="Describe your paper craft"
+              ></textarea>
+              <button id="chat-thread-toggle-btn" type="button" class="composer-thread-btn hidden" aria-expanded="false" aria-controls="chat-scroll" title="Toggle conversation thread">
+                <span>Thread</span>
+                <span id="chat-thread-count" class="count-badge">0</span>
               </button>
-              <button
-                type="button"
-                class="idea-card"
-                data-idea-prompt="6x6 square holiday shadow box with an oval frame featuring a bright crimson cardinal perched on snowy pine boughs framed by holly leaves, berries, and a velvet bow"
-                data-idea-preset="6in"
-                data-idea-frame="oval"
-                data-idea-palette="#1B2A4A,#C8232C,#1B432C,#F6F1E3,#86BEE0,#D4962A"
-              >
-                <span class="idea-card-thumb" aria-hidden="true">
-                  <svg class="idea-preview-svg" width="44" height="44" viewBox="0 0 64 64">
-                    <rect width="64" height="64" rx="4" fill="#1B2A4A"/>
-                    <circle cx="38" cy="22" r="11" fill="#86BEE0" opacity="0.88"/>
-                    <path d="M8 46Q32 34 56 44L56 58L8 58Z" fill="#1B432C"/>
-                    <path d="M22 39L32 23L43 35L35 45L17 48Z" fill="#C8232C"/>
-                    <polygon points="43,31 49,33 43,35" fill="#D4962A"/>
-                    <path fill-rule="evenodd" fill="#F6F1E3" d="M0 0H64V64H0ZM32 8A23 24 0 1 0 32.01 8Z"/>
-                  </svg>
-                </span>
-                <span class="idea-card-body">
-                  <strong>Winter Cardinal &amp; Holly Wreath</strong>
-                  <span class="idea-card-spec">6&times;6&Prime; Oval</span>
-                  <span class="idea-dots" aria-hidden="true">
-                    <i style="background:#1B2A4A"></i><i style="background:#C8232C"></i><i style="background:#1B432C"></i><i style="background:#86BEE0"></i>
-                  </span>
-                </span>
+              <button id="chat-send-btn" type="submit" class="btn btn-primary composer-send-btn">
+                Create
               </button>
-              <button
-                type="button"
-                class="idea-card"
-                data-idea-prompt="5x7 winter shadow box with an arched frame of a cozy snow-covered log cabin with glowing golden windows tucked among pine trees under a starry aurora sky"
-                data-idea-preset="5x7"
-                data-idea-frame="arch"
-                data-idea-palette="#1B2A4A,#156B70,#7CC3C8,#F6F1E3,#8FAE8B,#D4962A"
-              >
-                <span class="idea-card-thumb" aria-hidden="true">
-                  <svg class="idea-preview-svg" width="42" height="54" viewBox="0 0 60 80">
-                    <rect width="60" height="80" rx="4" fill="#1B2A4A"/>
-                    <path d="M4 26Q26 12 56 22L56 34Q28 24 4 38Z" fill="#7CC3C8" opacity="0.9"/>
-                    <path d="M4 36Q32 22 56 33L56 44Q30 34 4 46Z" fill="#156B70" opacity="0.88"/>
-                    <polygon points="15,36 6,66 24,66" fill="#8FAE8B"/>
-                    <polygon points="46,34 36,66 56,66" fill="#8FAE8B"/>
-                    <polygon points="31,42 18,53 44,53" fill="#F6F1E3"/>
-                    <rect x="21" y="53" width="20" height="15" fill="#3B2416"/>
-                    <rect x="26" y="57" width="4" height="5" fill="#D4962A"/>
-                    <rect x="32" y="57" width="4" height="5" fill="#D4962A"/>
-                    <path fill-rule="evenodd" fill="#F6F1E3" d="M0 0H60V80H0ZM8 73V28A22 22 0 0 1 52 28V73Z"/>
-                  </svg>
-                </span>
-                <span class="idea-card-body">
-                  <strong>Snowy Cabin Under Aurora</strong>
-                  <span class="idea-card-spec">5&times;7&Prime; Arch</span>
-                  <span class="idea-dots" aria-hidden="true">
-                    <i style="background:#1B2A4A"></i><i style="background:#156B70"></i><i style="background:#7CC3C8"></i><i style="background:#D4962A"></i>
+            </form>
+
+            <!-- 4 Whisper-Minimal Unboxed Paper-Tab Scene Starters -->
+            <div id="starter-inspiration-row" class="starter-inspiration-row">
+              <div class="starter-section-label">Or start from a seasonal scene</div>
+              <div class="starter-chips-grid" id="starter-idea-chips">
+                <button
+                  type="button"
+                  class="idea-card"
+                  data-idea-scene="hearth"
+                  data-idea-prompt="5x7 Christmas card shadow box with an arched frame, cozy glowing stone fireplace, crimson stockings hanging on the mantel, evergreen pine garland, and warm flickering candles"
+                  data-idea-preset="5x7"
+                  data-idea-frame="arch"
+                  data-idea-palette="#1B432C,#C8232C,#F6F1E3,#D4962A,#4E2B18,#1B2A4A"
+                >
+                  <span class="idea-card-thumb" aria-hidden="true">
+                    <svg class="idea-preview-svg" width="36" height="46" viewBox="0 0 60 80">
+                      <rect width="60" height="80" rx="3" fill="#1B2A4A"/>
+                      <circle cx="30" cy="48" r="14" fill="#D4962A" opacity="0.92"/>
+                      <path d="M12 34H48V74H12Z" fill="#4E2B18"/>
+                      <path d="M21 74V50A9 9 0 0 1 39 50V74Z" fill="#D4962A"/>
+                      <rect x="19" y="34" width="6" height="13" fill="#C8232C"/>
+                      <rect x="35" y="34" width="6" height="13" fill="#C8232C"/>
+                      <path fill-rule="evenodd" fill="#F6F1E3" d="M0 0H60V80H0ZM8 73V28A22 22 0 0 1 52 28V73Z"/>
+                    </svg>
                   </span>
-                </span>
-              </button>
+                  <span class="idea-card-body">
+                    <strong>Christmas Eve Fireplace</strong>
+                    <span class="idea-card-spec">5&times;7&Prime; Arch</span>
+                    <span class="idea-dots" aria-hidden="true">
+                      <i style="background:#1B432C"></i><i style="background:#C8232C"></i><i style="background:#D4962A"></i><i style="background:#F6F1E3"></i>
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="idea-card"
+                  data-idea-scene="pine"
+                  data-idea-prompt="5x7 festive Christmas shadow box with a grand decorated pine tree, golden baubles, crimson poinsettias, wrapped gifts, and a classic wooden nutcracker"
+                  data-idea-preset="5x7"
+                  data-idea-frame="arch"
+                  data-idea-palette="#6E1E29,#1B432C,#D4962A,#F6F1E3,#1B2A4A,#C8232C"
+                >
+                  <span class="idea-card-thumb" aria-hidden="true">
+                    <svg class="idea-preview-svg" width="36" height="46" viewBox="0 0 60 80">
+                      <rect width="60" height="80" rx="3" fill="#1B2A4A"/>
+                      <circle cx="30" cy="20" r="6" fill="#D4962A"/>
+                      <polygon points="30,22 14,46 46,46" fill="#1B432C"/>
+                      <polygon points="30,34 11,60 49,60" fill="#1B432C"/>
+                      <polygon points="30,45 9,72 51,72" fill="#1B432C"/>
+                      <circle cx="25" cy="44" r="2.6" fill="#D4962A"/>
+                      <circle cx="35" cy="54" r="2.8" fill="#C8232C"/>
+                      <path fill-rule="evenodd" fill="#6E1E29" d="M0 0H60V80H0ZM7 74V27A23 23 0 0 1 53 27V74Z"/>
+                      <path fill-rule="evenodd" fill="#F6F1E3" d="M3 3H57V77H3ZM10 72V28A20 20 0 0 1 50 28V72Z"/>
+                    </svg>
+                  </span>
+                  <span class="idea-card-body">
+                    <strong>Nutcracker &amp; Pine Tree</strong>
+                    <span class="idea-card-spec">5&times;7&Prime; Arch</span>
+                    <span class="idea-dots" aria-hidden="true">
+                      <i style="background:#6E1E29"></i><i style="background:#1B432C"></i><i style="background:#D4962A"></i><i style="background:#F6F1E3"></i>
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="idea-card"
+                  data-idea-scene="cardinal"
+                  data-idea-prompt="6x6 square holiday shadow box with an oval frame featuring a bright crimson cardinal perched on snowy pine boughs framed by holly leaves, berries, and a velvet bow"
+                  data-idea-preset="6in"
+                  data-idea-frame="oval"
+                  data-idea-palette="#1B2A4A,#C8232C,#1B432C,#F6F1E3,#86BEE0,#D4962A"
+                >
+                  <span class="idea-card-thumb" aria-hidden="true">
+                    <svg class="idea-preview-svg" width="38" height="38" viewBox="0 0 64 64">
+                      <rect width="64" height="64" rx="3" fill="#1B2A4A"/>
+                      <circle cx="38" cy="22" r="11" fill="#86BEE0" opacity="0.88"/>
+                      <path d="M8 46Q32 34 56 44L56 58L8 58Z" fill="#1B432C"/>
+                      <path d="M22 39L32 23L43 35L35 45L17 48Z" fill="#C8232C"/>
+                      <polygon points="43,31 49,33 43,35" fill="#D4962A"/>
+                      <path fill-rule="evenodd" fill="#F6F1E3" d="M0 0H64V64H0ZM32 8A23 24 0 1 0 32.01 8Z"/>
+                    </svg>
+                  </span>
+                  <span class="idea-card-body">
+                    <strong>Winter Cardinal Wreath</strong>
+                    <span class="idea-card-spec">6&times;6&Prime; Oval</span>
+                    <span class="idea-dots" aria-hidden="true">
+                      <i style="background:#1B2A4A"></i><i style="background:#C8232C"></i><i style="background:#1B432C"></i><i style="background:#86BEE0"></i>
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="idea-card"
+                  data-idea-scene="aurora"
+                  data-idea-prompt="5x7 winter shadow box with an arched frame of a cozy snow-covered log cabin with glowing golden windows tucked among pine trees under a starry aurora sky"
+                  data-idea-preset="5x7"
+                  data-idea-frame="arch"
+                  data-idea-palette="#1B2A4A,#156B70,#7CC3C8,#F6F1E3,#8FAE8B,#D4962A"
+                >
+                  <span class="idea-card-thumb" aria-hidden="true">
+                    <svg class="idea-preview-svg" width="36" height="46" viewBox="0 0 60 80">
+                      <rect width="60" height="80" rx="3" fill="#1B2A4A"/>
+                      <path d="M4 26Q26 12 56 22L56 34Q28 24 4 38Z" fill="#7CC3C8" opacity="0.9"/>
+                      <path d="M4 36Q32 22 56 33L56 44Q30 34 4 46Z" fill="#156B70" opacity="0.88"/>
+                      <polygon points="15,36 6,66 24,66" fill="#8FAE8B"/>
+                      <polygon points="46,34 36,66 56,66" fill="#8FAE8B"/>
+                      <polygon points="31,42 18,53 44,53" fill="#F6F1E3"/>
+                      <rect x="21" y="53" width="20" height="15" fill="#3B2416"/>
+                      <rect x="26" y="57" width="4" height="5" fill="#D4962A"/>
+                      <rect x="32" y="57" width="4" height="5" fill="#D4962A"/>
+                      <path fill-rule="evenodd" fill="#F6F1E3" d="M0 0H60V80H0ZM8 73V28A22 22 0 0 1 52 28V73Z"/>
+                    </svg>
+                  </span>
+                  <span class="idea-card-body">
+                    <strong>Snowy Cabin Aurora</strong>
+                    <span class="idea-card-spec">5&times;7&Prime; Arch</span>
+                    <span class="idea-dots" aria-hidden="true">
+                      <i style="background:#1B2A4A"></i><i style="background:#156B70"></i><i style="background:#7CC3C8"></i><i style="background:#D4962A"></i>
+                    </span>
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -696,31 +765,11 @@
                   <strong id="stage-artifact-title">Layered Paper Preview</strong>
                   <span id="stage-artifact-caption" class="stage-artifact-caption">Inspect lighting, paper separation, and localized edits</span>
                 </div>
-                <div class="artifact-stage-controls">
-                  <button id="compare-split-btn" type="button" class="btn btn-ghost btn-xs hidden" aria-pressed="false">
-                    Side-by-Side
-                  </button>
-                  <a id="open-artifact-full-link" href="#" target="_blank" rel="noopener" class="btn btn-ghost btn-xs hidden">
-                    Full Res
-                  </a>
-                </div>
               </div>
 
-              <!-- Calm Floating Stage Toolbar -->
+              <!-- Single-Row Floating Instrument Capsule -->
               <div id="light-table-toolbar" class="light-table-toolbar" role="toolbar" aria-label="Preview Controls">
                 <div class="lt-tool-cluster">
-                  <div class="lt-pill-group" role="group" aria-label="Lighting">
-                    <button type="button" class="lt-pill-btn active" data-lt-illum="daylight" aria-pressed="true" title="Natural gallery daylight">
-                      Daylight
-                    </button>
-                    <button type="button" class="lt-pill-btn lt-pill-btn--warm" data-lt-illum="warm_2700k" aria-pressed="false" title="Warm 2700K LED backlight">
-                      Warm 2700K
-                    </button>
-                    <button type="button" class="lt-pill-btn lt-pill-btn--cool" data-lt-illum="cool_6000k" aria-pressed="false" title="Cool 6000K LED backlight">
-                      Cool Light
-                    </button>
-                  </div>
-
                   <div id="lt-view-mode-cluster" class="lt-pill-group hidden" role="group" aria-label="View Mode">
                     <button type="button" class="lt-pill-btn active" data-lt-view="elevation" aria-pressed="true">
                       Image
@@ -729,30 +778,79 @@
                       3D Layers
                     </button>
                     <button type="button" class="lt-pill-btn" data-lt-view="3d_orbit" aria-pressed="false" title="Interactive 3D orbit viewer">
-                      Interactive 3D
+                      3D Orbit
                     </button>
                   </div>
 
-                  <div class="lt-pill-group" role="group" aria-label="Inspect Lens">
-                    <button type="button" class="lt-pill-btn active" data-lt-lens="normal" aria-pressed="true">
-                      Normal
-                    </button>
-                    <button type="button" class="lt-pill-btn" data-lt-lens="cut_paths" aria-pressed="false" title="Show cut and pen paths">
-                      Cut Lines
-                    </button>
-                    <button type="button" class="lt-pill-btn" data-lt-lens="squint" aria-pressed="false" title="Check grayscale contrast between adjacent layers">
-                      Squint Check
-                    </button>
-                    <button type="button" class="lt-pill-btn" data-lt-lens="tsuri_stress" aria-pressed="false" title="Check structural bridge thickness">
-                      Bridge Check
-                    </button>
-                  </div>
+                  <button type="button" id="lt-warm-toggle-btn" class="lt-pill-btn lt-pill-btn--warm" data-lt-illum-toggle="warm_2700k" aria-pressed="false" title="Toggle warm 2700K LED backlight">
+                    2700K Lit
+                  </button>
                 </div>
 
                 <div class="lt-tool-cluster">
                   <button type="button" id="stage-annotate-toggle-btn" class="lt-annotate-btn" aria-pressed="false" title="Click or drag on the artwork to highlight an area and leave an edit note">
-                    Highlight Region
+                    Highlight
                   </button>
+
+                  <div id="lt-inspect-menu-wrap" class="lt-inspect-menu-wrap">
+                    <button type="button" id="lt-inspect-menu-btn" class="lt-pill-btn lt-inspect-trigger" aria-expanded="false" aria-controls="lt-inspect-menu">
+                      Inspect &#9662;
+                    </button>
+                    <div id="lt-inspect-menu" class="lt-inspect-menu hidden" role="menu" aria-label="Inspection &amp; Lighting Options">
+                      <div class="lt-inspect-section">
+                        <span class="lt-inspect-heading">Inspect Lens</span>
+                        <div class="lt-pill-group lt-pill-group--wrap" role="group" aria-label="Inspect Lens">
+                          <button type="button" class="lt-pill-btn active" data-lt-lens="normal" aria-pressed="true">
+                            Normal
+                          </button>
+                          <button type="button" class="lt-pill-btn" data-lt-lens="cut_paths" aria-pressed="false" title="Show cut and pen paths">
+                            Cut Lines
+                          </button>
+                          <button type="button" class="lt-pill-btn" data-lt-lens="squint" aria-pressed="false" title="Check grayscale contrast between adjacent layers">
+                            Squint Check
+                          </button>
+                          <button type="button" class="lt-pill-btn" data-lt-lens="tsuri_stress" aria-pressed="false" title="Check structural bridge thickness">
+                            Bridge Check
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="lt-inspect-section">
+                        <span class="lt-inspect-heading">Lighting Preset</span>
+                        <div class="lt-pill-group lt-pill-group--wrap" role="group" aria-label="Lighting">
+                          <button type="button" class="lt-pill-btn active" data-lt-illum="daylight" aria-pressed="true" title="Natural gallery daylight">
+                            Daylight
+                          </button>
+                          <button type="button" class="lt-pill-btn lt-pill-btn--warm" data-lt-illum="warm_2700k" aria-pressed="false" title="Warm 2700K LED backlight">
+                            Warm 2700K
+                          </button>
+                          <button type="button" class="lt-pill-btn lt-pill-btn--cool" data-lt-illum="cool_6000k" aria-pressed="false" title="Cool 6000K LED backlight">
+                            Cool Light
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="lt-inspect-section">
+                        <span class="lt-inspect-heading">View Tools</span>
+                        <div class="lt-inspect-tools-row">
+                          <button id="compare-split-btn" type="button" class="btn btn-ghost btn-xs hidden" aria-pressed="false">
+                            Side-by-Side
+                          </button>
+                          <a id="open-artifact-full-link" href="#" target="_blank" rel="noopener" class="btn btn-ghost btn-xs hidden">
+                            Full Res
+                          </a>
+                          <button type="button" id="lt-units-toggle-btn" class="btn btn-ghost btn-xs" title="Cycle measurement display (mm / in / off)">
+                            Units: mm
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="lt-inspect-section">
+                        <span class="lt-inspect-heading">Craft Stage</span>
+                        <div id="artifact-flip-strip" class="artifact-flip-strip" aria-label="Craft Stages"></div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -836,9 +934,6 @@
                 <!-- Understated Caption Row -->
                 <div class="mat-telemetry-footer-bar">
                   <div id="mat-telemetry-footer" class="mat-telemetry-footer"></div>
-                  <button type="button" id="lt-units-toggle-btn" class="btn btn-ghost btn-xs" title="Cycle measurement display (mm / in / off)">
-                    Units: mm
-                  </button>
                 </div>
               </div>
 
@@ -851,9 +946,6 @@
                 <p id="adaptation-essence-text" class="adaptation-essence-text"></p>
                 <div id="adaptation-planned-swatches" class="adaptation-planned-swatches"></div>
               </div>
-
-              <!-- Artifact Flip Strip -->
-              <div id="artifact-flip-strip" class="artifact-flip-strip" aria-label="Craft Stages"></div>
 
               <!-- Quiet Horizontal Swatch Dock -->
               <div id="stage-swatch-dock" class="stage-swatch-dock hidden" aria-label="Paper Swatches">
@@ -967,16 +1059,32 @@
                   <img id="preview-blueprint-img" alt="Foam-Tape Assembly Blueprint" />
                 </div>
               </div>
-              <section id="z-rebate-gauge-card" class="workbench-card hidden"></section>
-              <section id="squint-contrast-strip" class="workbench-card hidden"></section>
-              <div id="maker-tsuri-jig-mount"></div>
+              <details id="assemble-depth-disclosure" class="stage-disclosure">
+                <summary>
+                  <span>Frame Depth &amp; Squint Contrast</span>
+                  <span class="stage-disclosure-hint">SANNAHED rebate fit &amp; adjacent layer contrast</span>
+                </summary>
+                <div class="stage-disclosure-body">
+                  <section id="z-rebate-gauge-card" class="workbench-card workbench-card--unboxed hidden"></section>
+                  <section id="squint-contrast-strip" class="workbench-card workbench-card--unboxed hidden"></section>
+                </div>
+              </details>
+              <details id="assemble-jig-disclosure" class="stage-disclosure">
+                <summary>
+                  <span>Corner Alignment Tray &amp; Bridge Floor</span>
+                  <span class="stage-disclosure-hint">1:1 stacking jig &amp; minimum bridge width</span>
+                </summary>
+                <div class="stage-disclosure-body">
+                  <div id="maker-tsuri-jig-mount"></div>
+                </div>
+              </details>
             </div>
           </div>
 
           <!-- PHASE 3: CUT (Readiness Seal, Mat Queue, Stash & Test Cut, Export & Collapsible Design Space Bridge) -->
           <div id="preview-panel-export" class="stage-panel hidden" role="tabpanel">
             <div class="export-scroll">
-              <section id="virtual-cricut-preflight-card" class="workbench-card">
+              <section id="virtual-cricut-preflight-card" class="workbench-card workbench-card--unboxed">
                 <div class="workbench-card-header">
                   <div>
                     <h3>Cut Readiness &amp; Verification</h3>
@@ -989,18 +1097,9 @@
                 </div>
                 <div id="export-vm-metrics-row" class="trust-badges-row"></div>
                 <div id="export-vm-findings" class="field-hint hidden"></div>
-                <details id="qa-checks-section" class="stage-disclosure stage-disclosure--inline">
-                  <summary>
-                    <span>10-Point Verification</span>
-                    <span class="stage-disclosure-hint">Blade path, peel neck &amp; scale checks</span>
-                  </summary>
-                  <div id="qa-checks-grid" class="qa-checks-grid">
-                    <p class="empty-hint">Build cuttable layers to run 10-point physical verification.</p>
-                  </div>
-                </details>
               </section>
 
-              <section id="cricut-mat-queue-card" class="workbench-card hidden">
+              <section id="cricut-mat-queue-card" class="workbench-card workbench-card--unboxed hidden">
                 <div class="workbench-card-header">
                   <div>
                     <h3>Color-Sorted Mat Queue</h3>
@@ -1010,9 +1109,7 @@
                 <div id="cricut-mat-queue-grid" class="mat-queue-grid"></div>
               </section>
 
-              <div id="maker-stash-shield-mount"></div>
-
-              <section class="workbench-card">
+              <section id="cut-download-card" class="workbench-card workbench-card--unboxed">
                 <div class="workbench-card-header">
                   <div>
                     <h3>Download Cut Files</h3>
@@ -1039,6 +1136,26 @@
                   </ol>
                 </details>
               </section>
+
+              <details id="cut-stash-disclosure" class="stage-disclosure">
+                <summary>
+                  <span>US Letter Trim &amp; 20&times;20mm Test Coupon</span>
+                  <span class="stage-disclosure-hint">6.35 mm trim guide &amp; blade-pressure test cut</span>
+                </summary>
+                <div class="stage-disclosure-body">
+                  <div id="maker-stash-shield-mount"></div>
+                </div>
+              </details>
+
+              <details id="qa-checks-section" class="stage-disclosure">
+                <summary>
+                  <span>10-Point Verification</span>
+                  <span class="stage-disclosure-hint">Blade path, peel neck &amp; scale checks</span>
+                </summary>
+                <div id="qa-checks-grid" class="qa-checks-grid">
+                  <p class="empty-hint">Build cuttable layers to run 10-point physical verification.</p>
+                </div>
+              </details>
 
               <details id="cricut-export-details" class="stage-disclosure">
                 <summary>

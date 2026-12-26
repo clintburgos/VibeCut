@@ -115,11 +115,11 @@
       }
 
       .vc-tsuri-card {
-        background: var(--paper-surface, #fcfbf8);
-        border: 1px solid var(--paper-border, #ddd6c7);
-        border-radius: var(--radius-md, 10px);
-        padding: 14px 16px;
-        box-shadow: var(--shadow-paper, 0 2px 8px rgba(29, 27, 24, 0.06));
+        background: transparent;
+        border: none;
+        border-radius: 0;
+        padding: 2px 0 0;
+        box-shadow: none;
         display: flex;
         flex-direction: column;
         gap: 11px;
@@ -178,10 +178,11 @@
         gap: 8px;
       }
       .vc-tsuri-kpi {
-        padding: 8px 10px;
-        border-radius: var(--radius-sm, 6px);
-        border: 1px solid var(--paper-border, #ddd6c7);
-        background: var(--paper-card, #ffffff);
+        padding: 2px 0 2px 10px;
+        border-radius: 0;
+        border: none;
+        border-left: 2px solid var(--paper-border-strong, #b8af9e);
+        background: transparent;
         font-variant-numeric: tabular-nums;
       }
       .vc-tsuri-kpi-lbl {
@@ -216,10 +217,11 @@
         grid-template-columns: 12px 58px 1fr 56px 54px;
         align-items: center;
         gap: 6px;
-        padding: 4px 8px;
-        border-radius: var(--radius-sm, 6px);
-        border: 1px solid transparent;
-        background: var(--paper-elevated, #efeae0);
+        padding: 5px 4px;
+        border-radius: 0;
+        border: none;
+        border-bottom: 1px solid var(--paper-border, #ddd6c7);
+        background: transparent;
         font-family: var(--font-mono, ui-monospace, monospace);
         font-variant-numeric: tabular-nums;
         font-size: 10.5px;
@@ -227,8 +229,8 @@
       }
       .vc-tsuri-bar-row:hover,
       .vc-tsuri-bar-row.is-active {
-        border-color: var(--paper-border-strong, #b8af9e);
-        background: var(--paper-card, #ffffff);
+        border-bottom-color: var(--vc-signal, #c7492e);
+        background: var(--hover-tint, rgba(29, 27, 24, 0.045));
       }
       .vc-tsuri-swatch {
         width: 10px;
@@ -288,10 +290,11 @@
         grid-template-columns: 126px minmax(0, 1fr);
         gap: 12px;
         align-items: center;
-        padding: 10px;
-        border-radius: var(--radius-sm, 6px);
-        border: 1px solid var(--paper-border, #ddd6c7);
-        background: var(--paper-elevated, #efeae0);
+        padding: 12px 0 2px;
+        border-radius: 0;
+        border: none;
+        border-top: 1px solid var(--paper-border, #ddd6c7);
+        background: transparent;
       }
       .vc-jig-schematic-wrap {
         border-radius: var(--radius-sm, 6px);

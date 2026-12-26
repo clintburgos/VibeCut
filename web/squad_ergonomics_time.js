@@ -429,11 +429,11 @@
     style.id = STYLE_ELEMENT_ID;
     style.textContent = `
       .vc-ergo-card {
-        background: var(--paper-card, #ffffff);
-        border: 1px solid var(--paper-border, #ddd6c7);
-        border-radius: var(--radius-md, 10px);
-        padding: 12px 13px;
-        box-shadow: var(--shadow-paper, 0 2px 8px rgba(29, 27, 24, 0.06));
+        background: transparent;
+        border: none;
+        border-radius: 0;
+        padding: 2px 0;
+        box-shadow: none;
         display: flex;
         flex-direction: column;
         gap: 10px;
@@ -533,10 +533,11 @@
         display: flex;
         flex-direction: column;
         gap: 6px;
-        padding: 9px 10px;
-        background: var(--paper-surface, #fcfbf8);
-        border: 1px solid var(--paper-border, #ddd6c7);
-        border-radius: var(--radius-sm, 6px);
+        padding: 9px 0 2px;
+        background: transparent;
+        border: none;
+        border-top: 1px solid var(--paper-border, #ddd6c7);
+        border-radius: 0;
       }
       .vc-ergo-meter-top {
         display: flex;
@@ -652,10 +653,11 @@
         font-size: 10px;
         font-weight: 600;
         font-variant-numeric: tabular-nums;
-        padding: 5px 7px;
-        border-radius: var(--radius-sm, 6px);
-        border: 1px solid var(--paper-border, #ddd6c7);
-        background: var(--paper-surface, #fcfbf8);
+        padding: 5px 2px;
+        border-radius: 0;
+        border: none;
+        border-bottom: 1px solid var(--paper-border, #ddd6c7);
+        background: transparent;
         color: var(--ink-secondary, #585248);
         display: flex;
         justify-content: space-between;

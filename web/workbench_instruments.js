@@ -227,6 +227,7 @@
       hoveredLayerIdx: null,
       soloLayerIdx: null,
       dockSwapLayerIdx: null,
+      inspectMenuOpen: false,
 
       // Spatial Region Highlighter (Visual region callouts)
       annotating: false,
@@ -259,6 +260,138 @@
 
     const $ = (id) => (typeof document !== "undefined" ? document.getElementById(id) : null);
 
+    function setInspectMenuOpen(open) {
+      instState.inspectMenuOpen = Boolean(open);
+      const menu = $("lt-inspect-menu");
+      const btn = $("lt-inspect-menu-btn");
+      if (menu) menu.classList.toggle("hidden", !instState.inspectMenuOpen);
+      if (btn && typeof btn.setAttribute === "function") {
+        btn.setAttribute("aria-expanded", instState.inspectMenuOpen ? "true" : "false");
+      }
+    }
+
+    function applyPaletteToDiorama(diorama, scene, palRaw) {
+      if (!diorama) return;
+      if (diorama.dataset) diorama.dataset.scene = scene || "hearth";
+      if (!diorama.style || typeof diorama.style.setProperty !== "function") return;
+      const hexes = String(palRaw || "")
+        .split(",")
+        .map((s) => s.trim().toUpperCase())
+        .filter((s) => /^#[0-9A-F]{6}$/.test(s));
+      if (hexes.length < 4) return;
+      const byL = [...hexes].sort((a, b) => rgbToCieLStar(a) - rgbToCieLStar(b));
+      const c1 = byL[0];
+      const c6 = byL[byL.length - 1];
+      const c5 = byL[Math.max(0, byL.length - 2)];
+      const mids = byL.slice(1, Math.max(2, byL.length - 2));
+      const c2 = mids[0] || byL[1] || c1;
+      const c3 = mids[1] || c2;
+      const c4 = mids[2] || c2;
+      const accent = hexes.find((h) => h !== c1 && h !== c6 && h !== c5) || c3;
+      const gold = hexes.find((h) => {
+        const [r, g, b] = hexToRgb(h);
+        return r > 180 && g > 120 && b < 110;
+      }) || "#D4962A";
+      diorama.style.setProperty("--diorama-c1", c1);
+      diorama.style.setProperty("--diorama-c2", c2);
+      diorama.style.setProperty("--diorama-c3", c3);
+      diorama.style.setProperty("--diorama-c4", c4);
+      diorama.style.setProperty("--diorama-c5", c5);
+      diorama.style.setProperty("--diorama-c6", c6);
+      diorama.style.setProperty("--diorama-accent", accent);
+      diorama.style.setProperty("--diorama-gold", gold);
+    }
+
+    function resetDioramaPreview(diorama) {
+      if (!diorama) return;
+      if (diorama.dataset) diorama.dataset.scene = "hearth";
+      if (diorama.style && typeof diorama.style.removeProperty === "function") {
+        [
+          "--diorama-c1",
+          "--diorama-c2",
+          "--diorama-c3",
+          "--diorama-c4",
+          "--diorama-c5",
+          "--diorama-c6",
+          "--diorama-accent",
+          "--diorama-gold",
+        ].forEach((prop) => diorama.style.removeProperty(prop));
+      }
+    }
+
+    function initDioramaInteractions() {
+      if (typeof document === "undefined") return;
+      const diorama = $("t0-paper-diorama");
+      const lightBtn = $("t0-diorama-light-toggle");
+
+      if (diorama && typeof diorama.addEventListener === "function") {
+        const svg = typeof diorama.querySelector === "function" ? diorama.querySelector(".t0-diorama-svg") : null;
+        const layers = typeof diorama.querySelectorAll === "function"
+          ? Array.from(diorama.querySelectorAll(".diorama-layer[data-depth]"))
+          : [];
+        diorama.addEventListener("mousemove", (e) => {
+          if (typeof document.getElementById === "function" && document.getElementById("__cs_freeze_css")) return;
+          if (typeof diorama.getBoundingClientRect !== "function") return;
+          const r = diorama.getBoundingClientRect();
+          if (!r || !r.width || !r.height) return;
+          const nx = clamp(((e.clientX - r.left) / r.width - 0.5) * 2, -1, 1);
+          const ny = clamp(((e.clientY - r.top) / r.height - 0.5) * 2, -1, 1);
+          layers.forEach((layer) => {
+            const depth = Number((layer.dataset && layer.dataset.depth) || 0);
+            if (!layer.style) return;
+            const dx = (nx * depth * 22).toFixed(2);
+            const dy = (ny * depth * 14).toFixed(2);
+            layer.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+          });
+          if (svg && svg.style) {
+            svg.style.transform = `rotateX(${(-ny * 3.0).toFixed(2)}deg) rotateY(${(nx * 4.2).toFixed(2)}deg)`;
+          }
+        });
+        diorama.addEventListener("mouseleave", () => {
+          layers.forEach((layer) => {
+            if (layer.style) layer.style.transform = "";
+          });
+          if (svg && svg.style) svg.style.transform = "";
+        });
+      }
+
+      if (lightBtn && typeof lightBtn.addEventListener === "function") {
+        lightBtn.addEventListener("click", () => {
+          const cur = (diorama && diorama.dataset && diorama.dataset.dioramaLight) || "daylight";
+          const next = cur === "warm_2700k" ? "daylight" : "warm_2700k";
+          if (diorama && diorama.dataset) diorama.dataset.dioramaLight = next;
+          const isWarm = next === "warm_2700k";
+          if (typeof lightBtn.setAttribute === "function") {
+            lightBtn.setAttribute("aria-pressed", isWarm ? "true" : "false");
+          }
+          const lbl = typeof lightBtn.querySelector === "function" ? lightBtn.querySelector(".t0-light-label") : null;
+          if (lbl) lbl.textContent = isWarm ? "2700K Lit" : "Daylight";
+        });
+      }
+
+      if (typeof document.querySelectorAll === "function") {
+        document.querySelectorAll(".idea-card").forEach((card) => {
+          if (typeof card.addEventListener !== "function") return;
+          const previewCard = () => {
+            const ds = card.dataset || {};
+            const getAttr = (k) => (typeof card.getAttribute === "function" ? card.getAttribute(k) : "") || "";
+            const scene = ds.ideaScene || getAttr("data-idea-scene") || "hearth";
+            const pal = ds.ideaPalette || getAttr("data-idea-palette") || "";
+            applyPaletteToDiorama(diorama, scene, pal);
+          };
+          const restoreIfIdle = (ev) => {
+            const nextTgt = ev && ev.relatedTarget;
+            if (nextTgt && typeof nextTgt.closest === "function" && nextTgt.closest(".idea-card")) return;
+            resetDioramaPreview(diorama);
+          };
+          card.addEventListener("mouseenter", previewCard);
+          card.addEventListener("focus", previewCard);
+          card.addEventListener("mouseleave", restoreIfIdle);
+          card.addEventListener("blur", restoreIfIdle);
+        });
+      }
+    }
+
     /* ----------------------------------------------------------------
      * Starter Specimen Folios (Inline 4-Layer SVGs + Stepped Colorplan)
      * ---------------------------------------------------------------- */
@@ -274,7 +407,7 @@
           .filter((s) => /^#[0-9a-fA-F]{6}$/.test(s));
 
         const strongEl = card.querySelector("strong");
-        const spanEl = card.querySelector("span");
+        const spanEl = card.querySelector(".idea-card-spec") || card.querySelector("span");
         if (strongEl && spanEl) {
           spanEl.classList.add("idea-card-spec");
           const thumbWrap = document.createElement("span");
@@ -329,32 +462,39 @@
           instState.matUnits === "off"
             ? "Joy Xtra 1:1 Scale"
             : instState.matUnits === "in"
-              ? `${wIn} × ${hIn} in · Max ${(JOY_XTRA_SAFE_W_MM / 25.4).toFixed(1)}×${(JOY_XTRA_SAFE_H_MM / 25.4).toFixed(1)} in`
+              ? `${wIn} × ${hIn} in (Max ${(JOY_XTRA_SAFE_W_MM / 25.4).toFixed(1)}×${(JOY_XTRA_SAFE_H_MM / 25.4).toFixed(1)}")`
               : `${wMm.toFixed(1)} × ${hMm.toFixed(1)} mm (${wIn} × ${hIn}")`;
-        footer.innerHTML = `
-          <span>${dimCaption}</span>
-          <span class="mat-telemetry-pills">
-            <span class="mat-cal-badge">${wasmOk ? "Verified 1:1 Scale ✓" : "1:1 Joy Xtra Scale"}</span>
-            <span class="mat-stock-badge">${stockFit}</span>
-            <span class="mat-stock-badge">${topol}</span>
-          </span>
-        `;
+        footer.textContent = `${dimCaption} · ${wasmOk ? "Verified 1:1 Scale" : "1:1 Joy Xtra Scale"} · ${stockFit} · ${topol}`;
       }
 
       document.querySelectorAll("[data-lt-illum]").forEach((b) => {
         const act = b.dataset.ltIllum === instState.illumination;
         b.classList.toggle("active", act);
-        b.setAttribute("aria-pressed", act ? "true" : "false");
+        if (typeof b.setAttribute === "function") b.setAttribute("aria-pressed", act ? "true" : "false");
       });
+      const warmToggleBtn = $("lt-warm-toggle-btn");
+      if (warmToggleBtn) {
+        const warmOn = instState.illumination === "warm_2700k";
+        warmToggleBtn.classList.toggle("active", warmOn);
+        if (typeof warmToggleBtn.setAttribute === "function") {
+          warmToggleBtn.setAttribute("aria-pressed", warmOn ? "true" : "false");
+        }
+      }
+      const inspectBtn = $("lt-inspect-menu-btn");
+      if (inspectBtn) {
+        const hasCompare = typeof bridge.isCompareSplit === "function" && bridge.isCompareSplit();
+        const inspectActive = instState.xrayLens !== "normal" || instState.illumination !== "daylight" || Boolean(hasCompare);
+        inspectBtn.classList.toggle("active", inspectActive);
+      }
       document.querySelectorAll("[data-lt-view]").forEach((b) => {
         const act = b.dataset.ltView === instState.stageViewMode;
         b.classList.toggle("active", act);
-        b.setAttribute("aria-pressed", act ? "true" : "false");
+        if (typeof b.setAttribute === "function") b.setAttribute("aria-pressed", act ? "true" : "false");
       });
       document.querySelectorAll("[data-lt-lens]").forEach((b) => {
         const act = b.dataset.ltLens === instState.xrayLens;
         b.classList.toggle("active", act);
-        b.setAttribute("aria-pressed", act ? "true" : "false");
+        if (typeof b.setAttribute === "function") b.setAttribute("aria-pressed", act ? "true" : "false");
       });
       const unitBtn = $("lt-units-toggle-btn");
       if (unitBtn) {
@@ -1193,6 +1333,13 @@
         const rec = materialRecipeForFinish(g.finish);
         const item = document.createElement("div");
         item.className = "mat-queue-item";
+        if (item.style && typeof item.style.setProperty === "function") {
+          item.style.setProperty("--mat-swatch-hex", g.hex);
+        }
+        if (item.dataset) {
+          item.dataset.swatchHex = g.hex;
+          item.dataset.finish = g.finish;
+        }
         const multiNote =
           g.steps.length > 1
             ? ` · Pencil #${g.steps.join("/#")}↑ on back before unloading`
@@ -1614,12 +1761,56 @@
 
     function bindInstrumentEvents() {
       decorateStarterCards();
+      initDioramaInteractions();
+
+      const inspectMenuBtn = $("lt-inspect-menu-btn");
+      const inspectMenuWrap = $("lt-inspect-menu-wrap");
+      const inspectMenu = $("lt-inspect-menu");
+      setInspectMenuOpen(false);
+      if (inspectMenuBtn) {
+        inspectMenuBtn.addEventListener("click", (e) => {
+          if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+          setInspectMenuOpen(!instState.inspectMenuOpen);
+        });
+      }
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("click", (e) => {
+          if (!instState.inspectMenuOpen) return;
+          if (inspectMenuWrap && e && e.target && typeof inspectMenuWrap.contains === "function" && inspectMenuWrap.contains(e.target)) {
+            return;
+          }
+          setInspectMenuOpen(false);
+        });
+        document.addEventListener("keydown", (e) => {
+          if (e && e.key === "Escape" && instState.inspectMenuOpen) {
+            setInspectMenuOpen(false);
+          }
+        });
+      }
+      if (inspectMenu) {
+        inspectMenu.addEventListener("click", (e) => {
+          const tgt = e && e.target;
+          if (tgt && typeof tgt.closest === "function" && tgt.closest("#artifact-flip-strip button, #compare-split-btn, #open-artifact-full-link")) {
+            setInspectMenuOpen(false);
+          }
+        });
+      }
+
+      const warmToggleBtn = $("lt-warm-toggle-btn");
+      if (warmToggleBtn) {
+        warmToggleBtn.addEventListener("click", () => {
+          instState.illumination = instState.illumination === "warm_2700k" ? "daylight" : "warm_2700k";
+          renderMatRulersAndTelemetry(bridge.getCurrentProject(), bridge.getDraftSpec());
+          bridge.saveUiPrefs({ illumination_mode: instState.illumination });
+        });
+      }
 
       document.querySelectorAll("[data-lt-illum]").forEach((btn) => {
         btn.addEventListener("click", () => {
           instState.illumination = btn.dataset.ltIllum || "daylight";
           renderMatRulersAndTelemetry(bridge.getCurrentProject(), bridge.getDraftSpec());
           bridge.saveUiPrefs({ illumination_mode: instState.illumination });
+          setInspectMenuOpen(false);
         });
       });
 
@@ -1649,6 +1840,7 @@
           }
           renderMatRulersAndTelemetry(bridge.getCurrentProject(), bridge.getDraftSpec());
           syncTsuriStressOverlay(bridge.getCurrentProject());
+          setInspectMenuOpen(false);
         });
       });
 
@@ -1659,6 +1851,7 @@
           instState.matUnits = order[(order.indexOf(instState.matUnits) + 1) % order.length];
           renderMatRulersAndTelemetry(bridge.getCurrentProject(), bridge.getDraftSpec());
           bridge.saveUiPrefs({ mat_units: instState.matUnits });
+          setInspectMenuOpen(false);
         });
       }
 
@@ -1813,6 +2006,7 @@
       },
       onProjectRendered(proj, { prevProjectId = null } = {}) {
         if (!proj) {
+          setInspectMenuOpen(false);
           instState.regionPins = [];
           instState.selectedPinId = null;
           instState.parsedSvg = null;
@@ -1828,6 +2022,7 @@
           return;
         }
         if (prevProjectId !== proj.project_id) {
+          setInspectMenuOpen(false);
           instState.benchStepIdx = 0;
           instState.benchFlippedBack = false;
           instState.dockSwapLayerIdx = null;
@@ -1886,6 +2081,7 @@
         syncAnnotatorBounds();
       },
       onTabSwitched(tabId) {
+        setInspectMenuOpen(false);
         if (tabId === "25d") {
           setTimeout(() => syncAnnotatorBounds(), 20);
         } else if (tabId === "blueprint") {
@@ -1909,6 +2105,9 @@
       },
       getActiveRegionAnnotations() {
         return instState.regionPins.map((p) => ({ ...p, bbox_1000: [...p.bbox_1000] }));
+      },
+      closeInspectMenu() {
+        setInspectMenuOpen(false);
       },
       clearRegionAnnotations() {
         instState.regionPins = [];
