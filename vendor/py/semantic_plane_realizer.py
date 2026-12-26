@@ -34,7 +34,8 @@ _LANDFORM_OR_BG_ROLE_RE = re.compile(
     r"landform|landscape|mesa|mesas|butte|buttes|mountain|mountains|peak|peaks|"
     r"hill|hills|ridge|ridges|canyon|canyons|cliff|cliffs|valley|valleys|"
     r"horizon|sky|skies|cloud|clouds|water|ocean|sea|river|lake|pond|waves?|"
-    r"backdrop|background|terrain|ground|meadow|forest|headland|headlands|pavement"
+    r"backdrop|background|terrain|ground|meadow|forest|headland|headlands|pavement|"
+    r"snow|snowbank|snowbanks|snowdrift|snowdrifts|terrace|terraces|ice|frost|bank|banks|shore|stream|brook"
     r")(?:$|[_\W])",
     re.IGNORECASE,
 )
@@ -611,18 +612,16 @@ def _close_micro_pinholes(
             c_frac = float((hm & contrast_protect_mask).sum()) / float(max(area_px, 1))
             if c_frac >= 0.35 and _max_inscribed_width_mm(hm, ppm) >= 1.05:
                 continue
-        if not has_glow and near_extra is None:
-            continue
         glow_frac = float((hm & glow_protect_mask).sum()) / float(max(area_px, 1)) if has_glow else 0.0
         if glow_frac >= 0.35 and area_mm2 >= 2.6:
             # Preserve legitimate backed-through glowing windows, lantern glass, moon, and cloud stars (>= 2.6 mm^2),
             # while sealing sub-cuttable <= 2.5 mm^2 confetti pinholes (e.g. tiny vehicle blinker specks).
             continue
-        if has_glow and area_mm2 < float(non_glow_pinhole_mm2):
+        if area_mm2 < float(non_glow_pinhole_mm2):
             out[hm] = True
             continue
         w_mm = _max_inscribed_width_mm(hm, ppm)
-        if has_glow and w_mm <= float(non_glow_slit_width_mm):
+        if w_mm <= float(non_glow_slit_width_mm):
             out[hm] = True
             continue
         if near_extra is not None and w_mm <= float(extra_slit_width_mm) and (hm & near_extra).any():
@@ -1354,6 +1353,32 @@ def _reassign_dropped_orphans_to_adjacent_lower(
         if not touching:
             touching = [max(eligible, key=lambda item: item[1])[0]]
         target_d = min(touching, key=lambda d: (round(float(np.linalg.norm(pal_lab[k] - pal_lab[d])), 3), -d))
+        touch_de = float(np.linalg.norm(pal_lab[k] - pal_lab[target_d]))
+        # Prevent severe color-clash orphan reassignment (e.g. disconnected snow roof falling onto a turquoise river
+        # when a light snow/ice structural sheet d_low already backs >=85% of orph_exp cleanly underneath!).
+        if touch_de > 28.0:
+            better_lows: List[Tuple[float, int]] = []
+            for d_low in range(k - 1, -1, -1):
+                if d_low == target_d or is_applique[d_low] or (is_centered_hero is not None and d_low < len(is_centered_hero) and is_centered_hero[d_low]):
+                    continue
+                de_low = float(np.linalg.norm(pal_lab[k] - pal_lab[d_low]))
+                if de_low > 22.0 or de_low > touch_de - 15.0:
+                    continue
+                if float((orph_exp & masks[d_low]).sum()) < 0.85 * float(exp_px):
+                    continue
+                can_carve = True
+                for jc in range(d_low + 1, k):
+                    if is_applique[jc] or (is_centered_hero is not None and jc < len(is_centered_hero) and is_centered_hero[jc]):
+                        continue
+                    rem_jc = masks[jc] & (~orph_exp)
+                    if not rem_jc.any() or int(cv2.connectedComponents(rem_jc.astype(np.uint8), connectivity=8)[0] - 1) > 1:
+                        can_carve = False
+                        break
+                if can_carve:
+                    better_lows.append((round(de_low, 3), -d_low))
+            if better_lows:
+                better_lows.sort()
+                target_d = -better_lows[0][1]
         z_struct_full[orph_exp] = target_d
         if target_d < k - 1:
             for j in range(target_d + 1, k):
@@ -1382,9 +1407,15 @@ def _resolve_structural_sheet(
     border_ring: Optional[np.ndarray] = None,
     is_centered_hero: Optional[Sequence[bool]] = None,
     reassign_orphans: bool = False,
+    is_landform_role: bool = False,
 ) -> Tuple[int, int, int, Optional[np.ndarray]]:
     """Enforce strictly 1 connected component on structural sheet k; return (bridges, promoted, dropped, detached_applique_mask)."""
     mk = masks[k]
+    non_glow_pin_lim = (
+        42.0
+        if (is_framed and is_landform_role)
+        else (9.0 if is_framed else _MIN_NON_GLOW_PINHOLE_MM2)
+    )
     n_cc, lbls, stats, _ = cv2.connectedComponentsWithStats(mk.astype(np.uint8), connectivity=8)
     if n_cc <= 1:
         return 0, 0, 0, None
@@ -1392,7 +1423,19 @@ def _resolve_structural_sheet(
         if k > 0 and (not is_framed) and float(stats[1, cv2.CC_STAT_AREA]) / max(ppm * ppm, 1e-6) < _MIN_NOISE_AREA_MM2:
             masks[k] = np.zeros_like(mk, dtype=bool)
             return 0, 0, 1, None
-        masks[k] = _close_micro_pinholes(mk, ppm, glow_protect_mask=glow_protect_mask)
+        h_mk2, w_mk2 = mk.shape[:2]
+        hb_prot2 = None
+        if hero_boxes_k:
+            hb_prot2 = np.zeros((h_mk2, w_mk2), dtype=bool)
+            for y0_b, x0_b, y1_b, x1_b in hero_boxes_k:
+                hb_prot2[max(0, min(h_mk2, int(y0_b))):max(0, min(h_mk2, int(y1_b))), max(0, min(w_mk2, int(x0_b))):max(0, min(w_mk2, int(x1_b)))] = True
+        masks[k] = _close_micro_pinholes(
+            mk,
+            ppm,
+            glow_protect_mask=glow_protect_mask,
+            contrast_protect_mask=hb_prot2,
+            non_glow_pinhole_mm2=non_glow_pin_lim,
+        )
         return 0, 0, 0, None
 
     main_id = int(lbls[0, 0]) if (is_framed and lbls[0, 0] > 0) else (
@@ -1654,14 +1697,13 @@ def _resolve_structural_sheet(
             to_bridge.append(isl)
 
     avoid_hero_bridge = glow_protect_mask
-    if k >= 2 and z_struct_full is not None and z_struct_full.shape == mk.shape:
+    if k >= 2 and z_struct_full is not None and z_struct_full.shape == mk.shape and hero_mask_k.any():
         # Penalize bridging across contrasting lower hero layers (e.g. ivory V-nose/bumper under teal van body)
         contrast_low = np.zeros_like(mk, dtype=bool)
         for d_c in range(1, k):
             if float(np.linalg.norm(pal_lab[k] - pal_lab[d_c])) >= 22.0:
                 contrast_low |= (z_struct_full == d_c)
-        if hero_mask_k.any():
-            contrast_low &= hero_mask_k
+        contrast_low &= hero_mask_k
         if contrast_low.any():
             avoid_hero_bridge = contrast_low if avoid_hero_bridge is None else (avoid_hero_bridge | contrast_low)
 
@@ -1670,7 +1712,11 @@ def _resolve_structural_sheet(
     )
     bridges += hidden_bridges
     body = _close_micro_pinholes(
-        body, ppm, glow_protect_mask=glow_protect_mask, contrast_protect_mask=avoid_hero_bridge
+        body,
+        ppm,
+        glow_protect_mask=glow_protect_mask,
+        contrast_protect_mask=avoid_hero_bridge,
+        non_glow_pinhole_mm2=non_glow_pin_lim,
     )
 
     n_chk, chk_lbls, chk_stats, _ = cv2.connectedComponentsWithStats(body.astype(np.uint8), connectivity=8)
@@ -1763,14 +1809,22 @@ def _extract_applique_pieces(
         if area_mm2 < min_area_mm2:
             continue
         cx, cy = float(centroids[cid][0]), float(centroids[cid][1])
-        if is_framed and area_mm2 < 25.0:
-            if cx < margin_px or cx > (float(w) - margin_px) or cy < margin_px or cy > (float(h) - margin_px):
+        if is_framed and area_mm2 < 45.0:
+            bezel_clip_px = 10.5 * ppm_f if area_mm2 < 32.0 else margin_px
+            if cx < bezel_clip_px or cx > (float(w) - bezel_clip_px) or cy < bezel_clip_px or cy > (float(h) - bezel_clip_px):
                 continue
         if is_framed and area_mm2 < 35.0 and _in_frame_corner_deadzone(cx, cy, w, h, frame_shape):
             continue
         max_w_mm = _max_inscribed_width_mm(comp, ppm_f)
         bw_c = int(stats[cid, cv2.CC_STAT_WIDTH])
         bh_c = int(stats[cid, cv2.CC_STAT_HEIGHT])
+        if is_framed and bw_c >= int(0.84 * float(w)) and bh_c >= int(0.84 * float(h)):
+            cy0_m, cy1_m = int(0.25 * float(h)), max(int(0.25 * float(h)) + 1, int(0.75 * float(h)))
+            cx0_m, cx1_m = int(0.25 * float(w)), max(int(0.25 * float(w)) + 1, int(0.75 * float(w)))
+            center_fill = float(comp[cy0_m:cy1_m, cx0_m:cx1_m].mean())
+            if center_fill < 0.22:
+                # Drop redundant hollow outer border-frame wrapper on framed multipiece applique layers
+                continue
         sol_c = _comp_solidity_u8(comp.astype(np.uint8)) if allow_spoked_thin else 1.0
         is_spoked_or_ribbon = bool(
             allow_spoked_thin
@@ -1785,7 +1839,20 @@ def _extract_applique_pieces(
             comp = _reinforce_spoked_applique_piece(comp, ppm_f, target_w_mm=1.32)
             max_w_mm = _max_inscribed_width_mm(comp, ppm_f)
             area_mm2 = float(comp.sum()) / (ppm_f * ppm_f)
-        clean_comp = _close_micro_pinholes(comp, ppm_f, glow_protect_mask=glow_protect_mask) if not is_spoked_or_ribbon else comp
+        is_concave_motif = is_spoked_or_ribbon or (area_mm2 <= 500.0 and _comp_solidity_u8(comp.astype(np.uint8)) <= 0.82)
+        if is_concave_motif:
+            # Fill only enclosed sub-1.0 mm^2 interior pinholes — NEVER run exterior MORPH_CLOSE across star/snowflake/holly V-notches!
+            holes_cm = binary_fill_holes(comp) & (~comp)
+            if holes_cm.any():
+                clean_comp = comp.copy()
+                nh_c, hlbl_c, hst_c, _ = cv2.connectedComponentsWithStats(holes_cm.astype(np.uint8), connectivity=8)
+                for h_i in range(1, nh_c):
+                    if float(hst_c[h_i, cv2.CC_STAT_AREA]) / max(ppm_f * ppm_f, 1e-6) < 1.0:
+                        clean_comp |= (hlbl_c == h_i)
+            else:
+                clean_comp = comp
+        else:
+            clean_comp = _close_micro_pinholes(comp, ppm_f, glow_protect_mask=glow_protect_mask)
         kept.append((
             clean_comp,
             {
@@ -2171,6 +2238,22 @@ def _filter_applique_sheet(
             and lab_full.shape[:2] == (h, w)
         )
 
+        b_edge_px_all = max(3, int(round(4.0 * ppm_f)))
+        tot_kept_mm2 = sum(float(m_k["area_mm2"]) for _, m_k in kept)
+        edge_kept_mm2 = sum(
+            float(m_k["area_mm2"])
+            for _, m_k in kept
+            if (
+                int(m_k["bbox_px"][0]) <= b_edge_px_all
+                or int(m_k["bbox_px"][1]) <= b_edge_px_all
+                or (int(m_k["bbox_px"][0]) + int(m_k["bbox_px"][2])) >= (w - b_edge_px_all)
+                or (int(m_k["bbox_px"][1]) + int(m_k["bbox_px"][3])) >= (h - b_edge_px_all)
+            )
+        )
+        is_border_framing_sheet = bool(
+            is_framed and tot_kept_mm2 >= 350.0 and (edge_kept_mm2 / max(tot_kept_mm2, 1e-6)) >= 0.72
+        )
+
         ranked_primary: List[Tuple[int, float, np.ndarray, Dict[str, Any]]] = []
         ranked_fallback: List[Tuple[int, float, np.ndarray, Dict[str, Any]]] = []
         for comp, meta in kept:
@@ -2244,9 +2327,9 @@ def _filter_applique_sheet(
                 if area_mm2 >= hero_floor:
                     ranked_primary.append((2 if (area_mm2 >= 22.0 or is_spoked_sf) else 1, area_mm2, comp, meta))
                 continue
-            # On framed shadowboxes with declared focal heroes, suppress small/irregular floating dark blotches
-            # (e.g. Rorschach cliff shadow spots on canyon walls) outside hero boxes that don't anchor to the frame border.
-            if is_framed and has_own_hero:
+            # On framed shadowboxes with declared focal heroes or border-anchored framing masses (e.g. flank pines),
+            # suppress small/irregular floating Rorschach shadow blotches outside hero boxes that don't anchor to the border.
+            if is_framed and (has_own_hero or is_border_framing_sheet):
                 bx0, by0, bw0, bh0 = [int(v) for v in meta["bbox_px"]]
                 b_edge_px = max(3, int(round(4.0 * ppm_f)))
                 touches_frame_edge = (
@@ -2257,12 +2340,13 @@ def _filter_applique_sheet(
                 )
                 if not touches_frame_edge:
                     solidity_f = float(meta.get("solidity", _comp_solidity_u8(comp.astype(np.uint8))))
-                    # Keep crisp symmetric 5/6-pt stars & snowflakes (>= 14 mm^2) even when low solidity; suppress blobby cliff blotches
+                    # Keep crisp symmetric 5/6/8-pt stars & snowflakes (>= 14 mm^2) even when low solidity; suppress blobby cliff/forest blotches
                     is_crisp_star = (
-                        (0.20 <= solidity_f <= 0.70 and area_mm2 >= 45.0 and max_w_mm >= 1.8)
-                        or (0.14 <= solidity_f <= 0.65 and area_mm2 >= 14.0 and max_w_mm >= 1.05)
+                        is_sym_m
+                        or (0.20 <= solidity_f <= 0.70 and area_mm2 >= 45.0 and max_w_mm >= 1.8 and not is_border_framing_sheet)
+                        or (0.14 <= solidity_f <= 0.65 and area_mm2 >= 14.0 and max_w_mm >= 1.05 and (is_sym_m or not is_border_framing_sheet))
                     )
-                    if (area_mm2 < 160.0 and not is_crisp_star) or solidity_f < 0.14:
+                    if (area_mm2 < 180.0 and not is_crisp_star) or solidity_f < 0.14:
                         continue
             if area_mm2 >= 55.0 and max_w_mm >= 2.2 and 0.20 <= float(meta.get("solidity", 1.0)) <= 0.72:
                 # Prominent non-border star/accent motif (e.g. tree-topper star just above hero bbox): rank with tier 2 if spoked
@@ -2633,13 +2717,14 @@ def _restore_bezel_anchored_foreground_masses(
 
 
 def _weld_near_bezel_framing_seams(interior_mask: np.ndarray, ppm: float) -> np.ndarray:
-    """Extend substantial foreground framing masses within <=2 mm of outer edges to touch the border_ring before 1-CC pruning."""
+    """Extend substantial foreground framing masses within <=4.2 mm of outer edges to touch the border_ring with sturdy >=2.2 mm tabs."""
     if not interior_mask.any():
         return interior_mask
     h, w = interior_mask.shape[:2]
     ppm_f = max(float(ppm), 1e-6)
     p2 = ppm_f * ppm_f
-    seam_px = max(2, int(round(2.0 * ppm_f)))
+    seam_px = max(3, int(round(4.2 * ppm_f)))
+    tab_r = max(1, int(round(1.1 * ppm_f)))
     total_mm2 = float(interior_mask.sum()) / p2
     n_cc, lbls, stats, _ = cv2.connectedComponentsWithStats(interior_mask.astype(np.uint8), connectivity=8)
     if n_cc <= 1:
@@ -2647,33 +2732,32 @@ def _weld_near_bezel_framing_seams(interior_mask: np.ndarray, ppm: float) -> np.
     out = interior_mask.copy()
     for cid in range(1, n_cc):
         a_mm2 = float(stats[cid, cv2.CC_STAT_AREA]) / p2
-        if a_mm2 < _BEZEL_FRAMING_MIN_AREA_MM2 or (a_mm2 / max(total_mm2, 1.0)) < _BEZEL_FRAMING_MIN_SHARE:
+        if a_mm2 < _BEZEL_FRAMING_MIN_AREA_MM2 or (a_mm2 / max(total_mm2, 1.0)) < min(_BEZEL_FRAMING_MIN_SHARE, 0.08):
             continue
         x0 = int(stats[cid, cv2.CC_STAT_LEFT])
         y0 = int(stats[cid, cv2.CC_STAT_TOP])
         bw = int(stats[cid, cv2.CC_STAT_WIDTH])
         bh = int(stats[cid, cv2.CC_STAT_HEIGHT])
         x1, y1 = x0 + bw - 1, y0 + bh - 1
-        # Already flush with an outer edge -> directly 8-connected to border_ring!
-        if x0 == 0 or y0 == 0 or x1 >= w - 1 or y1 >= h - 1:
-            continue
         comp = lbls == cid
         if y0 <= seam_px:
-            xs = np.nonzero(comp[y0, :])[0]
-            if len(xs) > 0:
-                out[:y0 + 1, xs] = True
+            ys_hit, xs_hit = np.where(comp[:min(h, seam_px + 1), :])
+            for yh, xh in zip(ys_hit.tolist(), xs_hit.tolist()):
+                out[:yh + 1, max(0, xh - tab_r):min(w, xh + tab_r + 1)] = True
         if (h - 1 - y1) <= seam_px:
-            xs = np.nonzero(comp[y1, :])[0]
-            if len(xs) > 0:
-                out[y1:, xs] = True
+            y_start = max(0, h - 1 - seam_px)
+            ys_hit, xs_hit = np.where(comp[y_start:, :])
+            for yh, xh in zip(ys_hit.tolist(), xs_hit.tolist()):
+                out[y_start + yh:, max(0, xh - tab_r):min(w, xh + tab_r + 1)] = True
         if x0 <= seam_px:
-            ys = np.nonzero(comp[:, x0])[0]
-            if len(ys) > 0:
-                out[ys, :x0 + 1] = True
+            ys_hit, xs_hit = np.where(comp[:, :min(w, seam_px + 1)])
+            for yh, xh in zip(ys_hit.tolist(), xs_hit.tolist()):
+                out[max(0, yh - tab_r):min(h, yh + tab_r + 1), :xh + 1] = True
         if (w - 1 - x1) <= seam_px:
-            ys = np.nonzero(comp[:, x1])[0]
-            if len(ys) > 0:
-                out[ys, x1:] = True
+            x_start = max(0, w - 1 - seam_px)
+            ys_hit, xs_hit = np.where(comp[:, x_start:])
+            for yh, xh in zip(ys_hit.tolist(), xs_hit.tolist()):
+                out[max(0, yh - tab_r):min(h, yh + tab_r + 1), x_start + xh:] = True
     return out
 
 
@@ -2861,7 +2945,13 @@ def realize_semantic_layers(
     in_h_px = max(16, int(round(max(10.0, hf - 2.0 * pad_mm) * ppm_eff)))
     full_w, full_h = in_w_px + 2 * pad_px, in_h_px + 2 * pad_px
 
-    interior_rgb = _fit_cover_rgb(rgb_u8, in_w_px, in_h_px)
+    src_ar_in = float(rgb_u8.shape[1]) / max(1.0, float(rgb_u8.shape[0]))
+    dst_ar_in = float(in_w_px) / max(1.0, float(in_h_px))
+    if is_framed and max(src_ar_in / max(dst_ar_in, 1e-6), dst_ar_in / max(src_ar_in, 1e-6)) <= 1.15:
+        interp_rgb = cv2.INTER_AREA if (rgb_u8.shape[1] >= in_w_px and rgb_u8.shape[0] >= in_h_px) else cv2.INTER_LINEAR
+        interior_rgb = cv2.resize(rgb_u8, (in_w_px, in_h_px), interpolation=interp_rgb)
+    else:
+        interior_rgb = _fit_cover_rgb(rgb_u8, in_w_px, in_h_px)
     colors = [_normalize_hex(p.get("swatch_hex")) for p in z_planes]
     pal_lab = np.stack([_hex_to_lab(hx) for hx in colors], axis=0)
     n_planes = len(z_planes)
@@ -3096,6 +3186,87 @@ def realize_semantic_layers(
     )
     if luminous_win_in.any():
         z_map = np.where(luminous_win_in, 0, z_map)
+    # Rescue isolated night-sky z=0 starlight cutouts (0.4-22 mm^2 in adapted_rgb) that fall below the 5.5 mm^2
+    # architectural window floor so starry midnight skies retain crisp cuttable >=2.5 mm golden star apertures.
+    if is_framed and z0_is_glow and n_planes >= 2:
+        z0_role_s = str(z_planes[0].get("role") or "").lower()
+        z1_role_s = str(z_planes[1].get("role") or "").lower()
+        if (
+            float(pal_lab[1, 0]) <= 40.0
+            and (float(pal_lab[0, 0]) - float(pal_lab[1, 0])) >= 35.0
+            and any(t in z1_role_s for t in ("sky", "night", "star", "twilight", "backdrop"))
+        ):
+            p2_st = max(ppm_eff * ppm_eff, 1e-6)
+            # Sample un-averaged full-res rgb_u8 via INTER_NEAREST so crisp 3-6px golden stars in dark navy sky
+            # are not dimmed below L* threshold by INTER_AREA downsampling!
+            if max(src_ar_in / max(dst_ar_in, 1e-6), dst_ar_in / max(src_ar_in, 1e-6)) <= 1.15:
+                nn_rgb_st = cv2.resize(rgb_u8, (in_w_px, in_h_px), interpolation=cv2.INTER_NEAREST)
+            else:
+                nn_rgb_st = interior_rgb
+            nn_lab_st = rgb_to_true_lab(nn_rgb_st).astype(np.float32)
+            nn_d0_st = np.linalg.norm(nn_lab_st - pal_lab[0][None, None, :], axis=2)
+            nn_d1_st = np.linalg.norm(nn_lab_st - pal_lab[1][None, None, :], axis=2)
+            star_cand = (
+                fg_mask
+                & (~luminous_win_in)
+                & (
+                    ((dists_in[:, :, 0] <= 26.0) & (lab_in[:, :, 0] >= max(56.0, float(pal_lab[0, 0]) - 20.0)) & ((dists_in[:, :, 0] + 3.0) < dists_in[:, :, 1]))
+                    | ((nn_d0_st <= 26.0) & (nn_lab_st[:, :, 0] >= max(54.0, float(pal_lab[0, 0]) - 22.0)) & ((nn_d0_st + 3.0) < nn_d1_st))
+                )
+            )
+            if star_cand.any():
+                r_clr = max(2, int(round(1.5 * ppm_eff)))
+                k_clr = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_clr + 1, 2 * r_clr + 1))
+                fg_hi_dil = cv2.dilate(((z_map >= 2) & fg_mask).astype(np.uint8), k_clr) > 0
+                r_stamp = max(3, int(math.ceil(1.20 * ppm_eff)))
+                margin_st = max(7, int(round(7.5 * ppm_eff)))
+                min_sep_px = 4.6 * ppm_eff
+                n_sc, sc_lbl, sc_st, sc_cent = cv2.connectedComponentsWithStats(star_cand.astype(np.uint8), connectivity=8)
+                star_hits: List[Tuple[float, float, float]] = []
+                for sc_i in range(1, n_sc):
+                    a_mm2 = float(sc_st[sc_i, cv2.CC_STAT_AREA]) / p2_st
+                    if not (0.12 <= a_mm2 <= 22.0):
+                        continue
+                    cx_s, cy_s = float(sc_cent[sc_i][0]), float(sc_cent[sc_i][1])
+                    if (
+                        cx_s < margin_st
+                        or cx_s > (in_w_px - margin_st)
+                        or cy_s < margin_st
+                        or cy_s > min(in_h_px - margin_st, int(0.68 * in_h_px))
+                    ):
+                        continue
+                    bw_s = max(1, int(sc_st[sc_i, cv2.CC_STAT_WIDTH]))
+                    bh_s = max(1, int(sc_st[sc_i, cv2.CC_STAT_HEIGHT]))
+                    if max(bw_s, bh_s) / float(min(bw_s, bh_s)) > 2.8:
+                        continue
+                    comp_s = sc_lbl == sc_i
+                    if (comp_s & fg_hi_dil).any():
+                        continue
+                    ring_s = (cv2.dilate(comp_s.astype(np.uint8), k_clr) > 0) & (~comp_s) & fg_mask
+                    if not ring_s.any():
+                        continue
+                    if float((z_map[ring_s] == 1).sum()) / float(max(1, int(ring_s.sum()))) < 0.75:
+                        continue
+                    star_hits.append((a_mm2, cx_s, cy_s))
+                star_hits.sort(key=lambda t: t[0], reverse=True)
+                placed_xy: List[Tuple[float, float]] = []
+                stamp_u8 = np.zeros((in_h_px, in_w_px), dtype=np.uint8)
+                for _a_s, cx_s, cy_s in star_hits:
+                    if len(placed_xy) >= 10:
+                        break
+                    if any(math.hypot(cx_s - px, cy_s - py) < min_sep_px for px, py in placed_xy):
+                        continue
+                    ix_s, iy_s = int(round(cx_s)), int(round(cy_s))
+                    tmp_s = np.zeros((in_h_px, in_w_px), dtype=np.uint8)
+                    cv2.circle(tmp_s, (ix_s, iy_s), r_stamp, 1, -1, lineType=cv2.LINE_8)
+                    if ((tmp_s > 0) & fg_hi_dil).any():
+                        continue
+                    stamp_u8 |= tmp_s
+                    placed_xy.append((cx_s, cy_s))
+                if placed_xy:
+                    star_open = (stamp_u8 > 0) & fg_mask
+                    luminous_win_in |= star_open
+                    z_map = np.where(star_open, 0, z_map)
     # Prevent giant lower-half L00 glow leaks behind foliage on dark night-sky shadowboxes (when z=0 is stars/moon glow)
     if is_framed and z0_is_glow and n_planes >= 3:
         z0_role_l = str(z_planes[0].get("role") or "").lower()
@@ -3297,15 +3468,26 @@ def realize_semantic_layers(
                     is_centered_hero[k_ch] = False
                 else:
                     # Also promote when one hero silhouette's swatch splits across >=2 major disconnected parts
-                    # separated by contrasting foreground layers (e.g. Nutcracker dark hat + belt + boots)!
+                    # INSIDE its declared hero bbox(es) (e.g. Nutcracker dark hat + belt + boots), never for a
+                    # stray background boulder/rock blob outside the hero's bbox!
                     p2_ch_sp = max(ppm_eff * ppm_eff, 1e-6)
                     k_sp_gap = max(3, int(round(4.0 * ppm_eff)) | 1)
                     closed_sp = cv2.morphologyEx(mk_ch.astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_sp_gap, k_sp_gap)))
-                    n_sp, _, st_sp, _ = cv2.connectedComponentsWithStats(closed_sp, connectivity=8)
-                    major_sp = sum(
-                        1 for sc_i in range(1, n_sp)
-                        if (float(st_sp[sc_i, cv2.CC_STAT_AREA]) / p2_ch_sp) >= 45.0
-                    )
+                    n_sp, sp_lbl, st_sp, _ = cv2.connectedComponentsWithStats(closed_sp, connectivity=8)
+                    ch_box_mask_sp: Optional[np.ndarray] = None
+                    if ch_boxes_for_k:
+                        ch_box_mask_sp = np.zeros_like(mk_ch, dtype=bool)
+                        for hy0_s, hx0_s, hy1_s, hx1_s in ch_boxes_for_k:
+                            ch_box_mask_sp[max(0, hy0_s):min(in_h_px, hy1_s), max(0, hx0_s):min(in_w_px, hx1_s)] = True
+                    major_sp = 0
+                    for sc_i in range(1, n_sp):
+                        sc_px = int(st_sp[sc_i, cv2.CC_STAT_AREA])
+                        if (float(sc_px) / p2_ch_sp) < 45.0:
+                            continue
+                        if ch_box_mask_sp is not None:
+                            if float(((sp_lbl == sc_i) & ch_box_mask_sp).sum()) < 0.25 * float(max(sc_px, 1)):
+                                continue
+                        major_sp += 1
                     if major_sp >= 2:
                         is_applique[k_ch] = True
                         is_centered_hero[k_ch] = False
@@ -3355,6 +3537,76 @@ def realize_semantic_layers(
         if z0_is_glow or any(tok in z1_role_l for tok in ("sky", "night", "backdrop", "background", "water", "ocean", "pond", "horizon")):
             bg_struct_ids.add(1)
     floating_ids = [k for k in range(1, n_planes) if is_applique[k] or is_centered_hero[k]]
+    # Prevent hero-wormhole floating wings on framed structural landform/terrace layers: when a frame-anchored
+    # structural plane k_s >= 5 already has >= 60% of its pixels anchored to the frame border (outside floating_ids),
+    # reassign ONLY minor (<= 18%) un-anchored distant color-alias islands that WOULD tunnel through an overlapping
+    # floating hero silhouette (connected with flt_all_in, disconnected without flt_all_in) and are >= 60% enclosed
+    # along their non-hero perimeter by a single lower structural non-glow/non-aurora landform plane!
+    if is_framed and (not diecut_cumulative_mode) and floating_ids:
+        flt_all_in = np.isin(z_map, floating_ids) & fg_mask
+        seam_r_px = max(2, int(round(2.0 * ppm_eff)))
+        edge_band_in = np.zeros((in_h_px, in_w_px), dtype=bool)
+        edge_band_in[:seam_r_px, :] = edge_band_in[-seam_r_px:, :] = True
+        edge_band_in[:, :seam_r_px] = edge_band_in[:, -seam_r_px:] = True
+        _glow_role_re = re.compile(r"(?:^|[_\W])(aurora|glow|beam|curtain|star|stars|reflection)(?:$|[_\W])", re.IGNORECASE)
+        for k_s in range(n_planes - 1, 4, -1):
+            if is_applique[k_s] or is_centered_hero[k_s]:
+                continue
+            pzi_s = int(z_planes[k_s].get("z_idx", k_s))
+            if hero_boxes_in_by_z.get(pzi_s):
+                continue
+            role_ks = str(z_planes[k_s].get("role") or "")
+            if not _LANDFORM_OR_BG_ROLE_RE.search(role_ks):
+                continue
+            own_ks = (z_map == k_s) & fg_mask
+            tot_own_ks = int(own_ks.sum())
+            if tot_own_ks < 64:
+                continue
+            supp_no_flt = (z_map >= k_s) & (~flt_all_in) & fg_mask
+            n_sk, lbl_sk = cv2.connectedComponents(supp_no_flt.astype(np.uint8), connectivity=8)
+            if n_sk <= 2:
+                continue
+            anch_lbls = np.unique(lbl_sk[supp_no_flt & edge_band_in])
+            anch_lbls = anch_lbls[anch_lbls > 0]
+            if anch_lbls.size == 0:
+                continue
+            anch_mask = np.isin(lbl_sk, anch_lbls)
+            if float((own_ks & anch_mask).sum()) < 0.60 * float(tot_own_ks):
+                continue
+            supp_with_flt = ((z_map >= k_s) | flt_all_in) & fg_mask
+            _, lbl_wf = cv2.connectedComponents(supp_with_flt.astype(np.uint8), connectivity=8)
+            wf_anch_lbls = np.unique(lbl_wf[anch_mask])
+            wf_anch_lbls = wf_anch_lbls[wf_anch_lbls > 0]
+            wf_anch_mask = np.isin(lbl_wf, wf_anch_lbls)
+            orph_ks = own_ks & (~anch_mask) & wf_anch_mask
+            if not orph_ks.any():
+                continue
+            n_ok, lbl_ok, st_ok, _ = cv2.connectedComponentsWithStats(orph_ks.astype(np.uint8), connectivity=8)
+            for ocid in range(1, n_ok):
+                area_ok = int(st_ok[ocid, cv2.CC_STAT_AREA])
+                if area_ok < 4 or float(area_ok) > 0.18 * float(tot_own_ks):
+                    continue
+                ocomp = lbl_ok == ocid
+                if not bool(((cv2.dilate(ocomp.astype(np.uint8), np.ones((5, 5), dtype=np.uint8)) > 0) & flt_all_in).any()):
+                    continue
+                oring = (cv2.dilate(ocomp.astype(np.uint8), np.ones((5, 5), dtype=np.uint8)) > 0) & (~ocomp) & fg_mask & (~flt_all_in) & (z_map < k_s)
+                if not oring.any():
+                    continue
+                ovals, ocnts = np.unique(z_map[oring], return_counts=True)
+                non_z0 = [
+                    (int(v), int(c))
+                    for v, c in zip(ovals.tolist(), ocnts.tolist())
+                    if int(v) > 0
+                    and not is_applique[int(v)]
+                    and not is_centered_hero[int(v)]
+                    and not _glow_role_re.search(str(z_planes[int(v)].get("role") or ""))
+                ]
+                if non_z0:
+                    tot_or = float(ocnts.sum())
+                    dom_v, dom_c = max(non_z0, key=lambda t: t[1])
+                    if float(dom_c) / max(tot_or, 1.0) >= 0.60:
+                        z_map[ocomp] = dom_v
+
     z_struct = z_map.copy()
     sky_fill_all = np.zeros((in_h_px, in_w_px), dtype=bool)
     if floating_ids:
@@ -3499,10 +3751,20 @@ def realize_semantic_layers(
                             best_cnt = cnt_j
                             dom_host = j_h
                     if dom_host > 0:
+                        # Only place coplanar foam landing pads inside >=4.4 mm-wide sturdy hero body masses
+                        # (where >=4.0x4.0 mm foam pads actually fit!), NEVER up inside slender <4.4 mm antlers/legs/spires!
                         r_pad = max(1, int(round(0.6 * ppm_eff)))
                         k_pad = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_pad + 1, 2 * r_pad + 1))
-                        hero_core = cv2.erode(kept_k.astype(np.uint8), k_pad) > 0
-                        dom_touch = (cv2.dilate((ring_k & (z_struct >= dom_host)).astype(np.uint8), k_pad) > 0) & kept_k
+                        r_foam_body = max(2, int(round(2.2 * ppm_eff)))
+                        k_foam_body = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_foam_body + 1, 2 * r_foam_body + 1))
+                        r_foam_exp = max(1, int(round(1.1 * ppm_eff)))
+                        k_foam_exp = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_foam_exp + 1, 2 * r_foam_exp + 1))
+                        hero_body_seed = cv2.erode(kept_k.astype(np.uint8), k_foam_body) > 0
+                        if hero_body_seed.any():
+                            hero_core = (cv2.dilate(hero_body_seed.astype(np.uint8), k_foam_exp) > 0) & (cv2.erode(kept_k.astype(np.uint8), k_pad) > 0)
+                        else:
+                            hero_core = cv2.erode(kept_k.astype(np.uint8), k_pad) > 0
+                        dom_touch = (cv2.dilate((ring_k & (z_struct >= dom_host)).astype(np.uint8), k_pad) > 0) & kept_k & hero_core
                         # Open a clean +1.0 mm backlit clearance aperture in z_struct behind enclosed z=0 glowing
                         # windows (tucked strictly inside kept_k) so lower backing sheets never peek into lit windows!
                         glow_clear = glow_z0_in
@@ -3581,6 +3843,21 @@ def realize_semantic_layers(
                 in_app_k = (z_map == k) & fg_mask
                 if back_k is not None:
                     in_app_k = (in_app_k | back_k) & fg_mask
+                # Solid backed nested appliques: fill enclosed interior holes covered >= 85% by strictly HIGHER layers
+                # (z_map > k, e.g. gold medallion on red bauble or white starburst on gold medallion) while preserving
+                # every true open cutout loop/aperture (bow loops, cap eyelets) where lower layers (z_map < k) show through!
+                if in_app_k.any() and k + 1 < n_planes:
+                    holes_ak = binary_fill_holes(in_app_k) & (~in_app_k) & fg_mask
+                    if holes_ak.any():
+                        max_nest_px = int(round(0.35 * float(in_h_px * in_w_px)))
+                        nh_ak, hlbl_ak, hst_ak, _ = cv2.connectedComponentsWithStats(holes_ak.astype(np.uint8), connectivity=8)
+                        for hid_a in range(1, nh_ak):
+                            ha_px = int(hst_ak[hid_a, cv2.CC_STAT_AREA])
+                            if ha_px <= 0 or ha_px > max_nest_px:
+                                continue
+                            h_m = hlbl_ak == hid_a
+                            if float((z_map[h_m] > k).sum()) >= 0.85 * float(ha_px):
+                                in_app_k = in_app_k | h_m
                 canvas[pad_px:pad_px + in_h_px, pad_px:pad_px + in_w_px] = in_app_k
                 filtered, pieces = _filter_applique_sheet(
                     canvas,
@@ -3727,6 +4004,7 @@ def realize_semantic_layers(
                 border_ring=(border_ring if is_framed else None),
                 is_centered_hero=is_centered_hero,
                 reassign_orphans=(not diecut_cumulative_mode),
+                is_landform_role=bool(_LANDFORM_OR_BG_ROLE_RE.search(str(z_planes[k].get("role") or ""))),
             )
             bridges_added += b
             islands_promoted += pr
@@ -3974,9 +4252,19 @@ def realize_semantic_layers(
         vis_mm2[k] = float((mk_in & (~occ_in)).sum()) / max(ppm_eff * ppm_eff, 1e-6)
         occ_in |= mk_in
 
+    large_canvas_single_scrap_floor = 68.0 if (is_framed and wf >= 150.0 and hf >= 150.0) else 28.0
+    hero_plane_set = {
+        zidx_to_plane[hz]
+        for hz, bxs in hero_boxes_by_z.items()
+        if bxs and hz in zidx_to_plane
+    }
     keep_idx = [0] + [
         k for k in range(1, n_planes)
-        if vis_mm2[k] >= (28.0 if is_applique[k] else _MIN_VISIBLE_SHEET_MM2)
+        if vis_mm2[k] >= (
+            (large_canvas_single_scrap_floor if (len(raw_mp_meta.get(k) or ()) <= 1 and k not in hero_plane_set) else 28.0)
+            if is_applique[k]
+            else _MIN_VISIBLE_SHEET_MM2
+        )
         and ((not is_applique[k]) or (bool(raw_mp_meta.get(k)) and sum(float(p.get("area_mm2", 0.0)) for p in raw_mp_meta[k]) >= 28.0))
     ]
     keep_set = set(keep_idx)

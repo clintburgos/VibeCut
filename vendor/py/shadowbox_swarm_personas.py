@@ -24,6 +24,7 @@ from contracts import (
     MAX_LAYERS,
     MIN_LAYERS,
     PLACEMENT_GUIDE_HEX,
+    RAMP_INTRA_MIN_DE,
     CraftSpec,
     frame_layer_overhead,
     prompt_requests_pen_accents,
@@ -494,12 +495,13 @@ def synthesize_hybrid_interior_planes(
         else bool(spec.allow_multipiece_applique or spec.medium_autonomy)
     )
     eff_pen = bool(spec.enable_pen_accents or prompt_requests_pen_accents(spec.prompt, spec.adaptation_notes))
+    sem_ppm = float(ppm)
     sem = realize_semantic_layers(
         src,
         plan,
         w_mm=target_w_mm,
         h_mm=target_h_mm,
-        ppm=ppm,
+        ppm=sem_ppm,
         mode=spec.mode,
         allow_multipiece_applique=eff_allow_mp,
         enable_pen_accents=eff_pen,
@@ -508,7 +510,16 @@ def synthesize_hybrid_interior_planes(
     raw_masks = list(sem.get("masks") or [])
     raw_colors = list(sem.get("colors") or [])
     raw_bondings = list(sem.get("bondings") or [])
-    raw_pens = list(sem.get("pen_draw_paths") or [])
+    raw_pens = []
+    px_scale = float(ppm) / max(sem_ppm, 1e-6)
+    for pp_raw in (sem.get("pen_draw_paths") or []):
+        pc_raw = dict(pp_raw)
+        if abs(px_scale - 1.0) > 1e-4 and pc_raw.get("polylines_px") is not None:
+            pc_raw["polylines_px"] = [
+                [(float(px) * px_scale, float(py) * px_scale) for px, py in poly]
+                for poly in pc_raw["polylines_px"]
+            ]
+        raw_pens.append(pc_raw)
     raw_mp_layers = list(sem.get("multipiece_layers") or [])
     raw_pad_px = int(sem.get("pad_px", 0))
     mp_indices = sorted({
@@ -533,7 +544,7 @@ def synthesize_hybrid_interior_planes(
                 li_h = int(m_ent["layer_idx"])
                 hero_protected_idxs.add(li_h)
                 primary_hero_idxs.add(li_h)
-        p2_hyb = max(float(ppm) * float(ppm), 1e-6)
+        p2_hyb = max(float(sem_ppm) * float(sem_ppm), 1e-6)
         for idx_h in range(1, len(raw_masks)):
             hx_i = str(raw_colors[idx_h]).strip().upper() if idx_h < len(raw_colors) else ""
             if hx_i and hx_i in hero_target_hexes:
@@ -599,13 +610,20 @@ def synthesize_hybrid_interior_planes(
                 i for i in selected_idxs
                 if i != 0 and color_counts.get(str(raw_colors[i]).upper() if i < len(raw_colors) else "", 0) == 1
             }
+            canvas_px_sel = max(1, int(raw_masks[0].size))
+            minor_dup_lim_px = int(round(0.08 * float(canvas_px_sel)))
             dup_app_cands = [
                 i for i in selected_idxs
-                if i in all_applique_raw and i != 0 and color_counts.get(str(raw_colors[i]).upper(), 0) > 1
+                if i in all_applique_raw
+                and i != 0
+                and color_counts.get(str(raw_colors[i]).upper(), 0) > 1
+                and vis_px_by_i.get(i, 0) <= minor_dup_lim_px
             ]
             any_dup_cands = [
                 i for i in selected_idxs
-                if i not in (0, top_struct_idx) and color_counts.get(str(raw_colors[i]).upper(), 0) > 1
+                if i not in (0, top_struct_idx)
+                and color_counts.get(str(raw_colors[i]).upper(), 0) > 1
+                and vis_px_by_i.get(i, 0) <= minor_dup_lim_px
             ]
             app_cands = [i for i in selected_idxs if i in all_applique_raw and i != 0]
             mid_cands = [i for i in selected_idxs if i not in (0, top_struct_idx)]
@@ -676,13 +694,16 @@ def synthesize_hybrid_interior_planes(
             for mk in ("ramp_group", "texture_op", "depth_zone_id", "sub_stack_bonding", "layer_thickness_mm", "paper_finish"):
                 if mk not in row_meta and matched_zp.get(mk) is not None:
                     row_meta[mk] = matched_zp[mk]
-        if "paper_finish" not in row_meta and col_m in spec_finishes_hyb:
+        if col_m in spec_finishes_hyb:
             row_meta["paper_finish"] = spec_finishes_hyb[col_m]
+            if spec_finishes_hyb[col_m] == "glitter":
+                row_meta["layer_thickness_mm"] = 0.34
         raw_meta_by_old[old_idx_m] = row_meta
     _crisp_role_re = re.compile(
         r"(snowflake|bauble|ornament|candle|pine|holly|bow|nutcracker|cardinal|peacock|balloon|wreath|starburst|filigree"
         r"|castle|turret|keep|rampart|gateway|spire|crenellation|cloud|star|starry|camper|van|vehicle|surfboard|wave|palm|cactus|sun"
-        r"|stocking|fireplace|hearth|garland|bird|branch|ribbon|medallion|gift|present|face)",
+        r"|stocking|fireplace|hearth|garland|bird|branch|ribbon|medallion|gift|present|face"
+        r"|stag|deer|elk|reindeer|buck|moose|antler|cabin|cottage|chalet|cathedral|chapel|rose_window|tracery|lantern|arch|gothic|mandala)",
         re.IGNORECASE,
     )
     old_to_new_hyb: Dict[int, int] = {}
@@ -738,21 +759,47 @@ def synthesize_hybrid_interior_planes(
             is_mp = old_i in mp_set_raw
             touches_any_edge = bool(m_b[0, :].any() or m_b[-1, :].any() or m_b[:, 0].any() or m_b[:, -1].any())
             is_centered_piece = (not is_mp) and (not touches_any_edge)
+            hyb_neck_mm = (
+                1.44
+                if str(fin_i).strip().lower() == "glitter"
+                else (1.22 if (eff_style_hyb == "contour_relief" and not is_mp) else 1.12)
+            )
+            vis_region_i: Optional[np.ndarray] = None
+            if tex_op_i and not is_mp:
+                occ_lat_ab = np.zeros_like(m_b, dtype=bool)
+                for uj_l in selected_idxs:
+                    if uj_l > old_i and uj_l < len(raw_masks):
+                        occ_lat_ab |= (raw_masks[uj_l] > 0)
+                if occ_lat_ab.any():
+                    r_lat_o = max(2, int(round(1.6 * float(ppm))))
+                    k_lat_o = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_lat_o + 1, 2 * r_lat_o + 1))
+                    occ_lat_ab = cv2.dilate(occ_lat_ab.astype(np.uint8), k_lat_o) > 0
+                vis_cand = m_b & (~occ_lat_ab)
+                if is_framed_mode:
+                    rab_l = max(4, int(round(5.4 * float(ppm))))
+                    if vis_cand.shape[0] > 2 * rab_l + 16 and vis_cand.shape[1] > 2 * rab_l + 16:
+                        ap_l = np.zeros_like(vis_cand, dtype=bool)
+                        ap_l[rab_l : vis_cand.shape[0] - rab_l, rab_l : vis_cand.shape[1] - rab_l] = True
+                        vis_cand = vis_cand & ap_l
+                if int(vis_cand.sum()) >= max(48, int(round(8.0 * float(ppm) * float(ppm)))):
+                    vis_region_i = vis_cand
             pl = condition_organic_silhouette_16ppm(
                 m,
                 w_mm=target_w_mm,
                 h_mm=target_h_mm,
                 src_ppm=ppm,
                 target_ppm=16.0,
-                min_neck_mm=0.80,
+                min_neck_mm=hyb_neck_mm,
                 anchor_to_bottom_or_frame=(not is_diecut_mode) and (not is_centered_piece),
                 allow_applique_islands=is_mp,
                 fill_hex=col,
                 name=f"L{new_i:02d}_Hybrid_Organic",
                 crisp_hero_mask=crisp_mask_i,
-                rings_mm_override=rings_i,
-                texture_op=None if rings_i else tex_op_i,
+                rings_mm_override=None if tex_op_i else rings_i,
+                texture_op=tex_op_i,
                 paper_finish=fin_i,
+                region_mask=vis_region_i,
+                phase_offset=0.95 * float(new_i),
             )
             pl["bonding"] = bond
             if is_mp and float((pl["mask"] > 0).sum()) / max(float(ppm) ** 2, 1e-6) < 28.0:
@@ -764,6 +811,116 @@ def synthesize_hybrid_interior_planes(
         old_to_new_hyb[old_i] = len(planes)
         planes.append(pl)
         out_layer_metadata.append(meta_old)
+
+    # Recess purely-hidden cumulative structural backing 0.25 mm inside upper foreground silhouettes (preserving 100% of
+    # visible interior apertures via RETR_CCOMP holes!) and open hidden backing by peel-neck radius so lower sheets never
+    # peek out as unintended edge halos around upper pine treetops or hero antlers.
+    if is_framed_mode and len(planes) >= 3 and raw_masks:
+        mp_new_set_pre = set(new_mp_indices)
+        new_to_old_pre = {nv: ok for ok, nv in old_to_new_hyb.items()}
+        r_keep_px = max(2, int(round(1.45 * float(ppm))))
+        k_keep_el = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_keep_px + 1, 2 * r_keep_px + 1))
+        rab_px = max(4, int(round(5.4 * float(ppm))))
+        occ_geom_above: Optional[Any] = None
+        occ_raw_above = np.zeros_like(raw_masks[0], dtype=bool)
+        for ni_b in range(len(planes) - 1, 0, -1):
+            g_cur = planes[ni_b].get("geom_mm")
+            oi_b = new_to_old_pre.get(ni_b)
+            if (
+                ni_b not in mp_new_set_pre
+                and occ_geom_above is not None
+                and not getattr(occ_geom_above, "is_empty", True)
+                and isinstance(g_cur, Polygon)
+                and not g_cur.is_empty
+                and oi_b is not None
+                and 0 <= oi_b < len(raw_masks)
+            ):
+                tex_b = str((out_layer_metadata[ni_b] if ni_b < len(out_layer_metadata) else {}).get("texture_op") or "")
+                if tex_b not in ("wave_lattice", "aurora_comb", "arch_mullions", "arch_pickets"):
+                    own_vis = (raw_masks[oi_b] > 0) & (~occ_raw_above)
+                    keep_m = (cv2.dilate(own_vis.astype(np.uint8), k_keep_el) > 0) if own_vis.any() else np.zeros_like(own_vis)
+                    keep_m[:rab_px, :] = keep_m[-rab_px:, :] = True
+                    keep_m[:, :rab_px] = keep_m[:, -rab_px:] = True
+                    back_only_m = (planes[ni_b]["mask"] > 0) & (~keep_m)
+                    if back_only_m.any():
+                        bh_m, bw_m = keep_m.shape[:2]
+                        sx_b = float(target_w_mm) / float(max(bw_m, 1))
+                        sy_b = float(target_h_mm) / float(max(bh_m, 1))
+                        cnts_kp, hier_kp = cv2.findContours(keep_m.astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+                        kp_polys: List[Polygon] = []
+                        if cnts_kp and hier_kp is not None:
+                            h_arr = hier_kp[0]
+                            for idx_kp, c_kp in enumerate(cnts_kp):
+                                if int(h_arr[idx_kp][3]) != -1 or len(c_kp) < 3:
+                                    continue
+                                ext_pts = [(float(pt[0][0]) * sx_b, float(pt[0][1]) * sy_b) for pt in c_kp]
+                                holes_pts: List[List[Tuple[float, float]]] = []
+                                ch_i = int(h_arr[idx_kp][2])
+                                while ch_i != -1:
+                                    if len(cnts_kp[ch_i]) >= 3:
+                                        holes_pts.append([(float(pt[0][0]) * sx_b, float(pt[0][1]) * sy_b) for pt in cnts_kp[ch_i]])
+                                    ch_i = int(h_arr[ch_i][0])
+                                try:
+                                    p_kp = Polygon(ext_pts, holes_pts).buffer(0.18, quad_segs=2)
+                                    if not p_kp.is_empty and float(p_kp.area) >= 0.4:
+                                        kp_polys.append(p_kp)
+                                except Exception:
+                                    pass
+                        if kp_polys:
+                            try:
+                                keep_union = unary_union(kp_polys).simplify(0.06, preserve_topology=True)
+                                rec_occ = occ_geom_above.buffer(-0.25, quad_segs=3)
+                                allowed_env = keep_union if rec_occ.is_empty else unary_union([keep_union, rec_occ])
+                                cand_g = g_cur.intersection(allowed_env).simplify(0.035, preserve_topology=True)
+                                if not cand_g.is_valid:
+                                    cand_g = cand_g.buffer(0)
+                                fin_b = str((out_layer_metadata[ni_b] if ni_b < len(out_layer_metadata) else {}).get("paper_finish") or "matte").lower()
+                                r_open_b = 0.70 if fin_b == "glitter" else 0.53
+                                er_g = cand_g.buffer(-r_open_b, quad_segs=3)
+                                er_parts = (
+                                    [er_g]
+                                    if isinstance(er_g, Polygon) and not er_g.is_empty
+                                    else [gp for gp in getattr(er_g, "geoms", ()) if isinstance(gp, Polygon) and float(gp.area) >= 1.0]
+                                )
+                                if er_parts:
+                                    c0_b = max(er_parts, key=lambda gp: float(gp.area))
+                                    # Anti-extensive opening trims narrow hidden pine/antler backing tips while preserving visible keep_union
+                                    opened_b = c0_b.buffer(r_open_b, quad_segs=3)
+                                    cand_clean = unary_union([opened_b, cand_g.intersection(keep_union)]).simplify(0.03, preserve_topology=True)
+                                    if not cand_clean.is_valid:
+                                        cand_clean = cand_clean.buffer(0)
+                                    if isinstance(cand_clean, Polygon) and not cand_clean.is_empty and float(g_cur.area - cand_clean.area) >= 0.15:
+                                        er_chk = cand_clean.buffer(-(0.69 if fin_b == "glitter" else 0.53), quad_segs=3)
+                                        chk_parts = (
+                                            [er_chk]
+                                            if isinstance(er_chk, Polygon) and not er_chk.is_empty
+                                            else [gp for gp in getattr(er_chk, "geoms", ()) if isinstance(gp, Polygon) and float(gp.area) >= 1.0]
+                                        )
+                                        if len(chk_parts) == 1:
+                                            cand_pl = build_plane_artifact(
+                                                planes[ni_b]["name"],
+                                                cand_clean,
+                                                planes[ni_b]["color"],
+                                                target_w_mm,
+                                                target_h_mm,
+                                                ppm=ppm,
+                                                bonding=planes[ni_b].get("bonding", "FLAT_GLUE"),
+                                            )
+                                            vis_lost = int((own_vis & (planes[ni_b]["mask"] > 0) & (~(cand_pl["mask"] > 0))).sum())
+                                            if vis_lost <= max(12, int(round(0.008 * float(max(1, int(own_vis.sum())))))):
+                                                planes[ni_b] = cand_pl
+                                                g_cur = planes[ni_b]["geom_mm"]
+                            except Exception:
+                                pass
+            if ni_b not in mp_new_set_pre:
+                if oi_b is not None and 0 <= oi_b < len(raw_masks):
+                    occ_raw_above |= (raw_masks[oi_b] > 0)
+                if g_cur is not None and not getattr(g_cur, "is_empty", True):
+                    try:
+                        g_s = g_cur.simplify(0.05, preserve_topology=True)
+                        occ_geom_above = g_s if occ_geom_above is None else unary_union([occ_geom_above, g_s])
+                    except Exception:
+                        pass
 
     # Deduplicate any consecutive identical masks produced by 16-ppm conditioning so duplicate_layers == 0 always holds
     dedup_changed = True
@@ -921,6 +1078,26 @@ def synthesize_hybrid_interior_planes(
     out_meta_trimmed = list(out_layer_metadata[:len(planes)])
     while len(out_meta_trimmed) < len(planes):
         out_meta_trimmed.append({})
+    # Sanitize ramp_group across spatial same-swatch splits or < RAMP_INTRA_MIN_DE cv2-Lab neighbors
+    for li_rg in range(1, min(len(out_colors), len(out_meta_trimmed))):
+        m_prev_rg = out_meta_trimmed[li_rg - 1] if isinstance(out_meta_trimmed[li_rg - 1], dict) else {}
+        m_cur_rg = out_meta_trimmed[li_rg] if isinstance(out_meta_trimmed[li_rg], dict) else {}
+        rg_a = m_prev_rg.get("ramp_group")
+        rg_b = m_cur_rg.get("ramp_group")
+        if rg_a and rg_b and str(rg_a).strip() == str(rg_b).strip():
+            ca = str(out_colors[li_rg - 1]).lstrip("#")
+            cb = str(out_colors[li_rg]).lstrip("#")
+            if len(ca) == 6 and len(cb) == 6:
+                rgb_pair = np.array(
+                    [[[int(ca[0:2], 16), int(ca[2:4], 16), int(ca[4:6], 16)],
+                      [int(cb[0:2], 16), int(cb[2:4], 16), int(cb[4:6], 16)]]],
+                    dtype=np.float32,
+                ) / 255.0
+                lab_pair = cv2.cvtColor(rgb_pair, cv2.COLOR_RGB2Lab)[0]
+                if float(np.linalg.norm(lab_pair[0] - lab_pair[1])) < float(RAMP_INTRA_MIN_DE) + 0.15:
+                    m_cur_rg = dict(m_cur_rg)
+                    m_cur_rg.pop("ramp_group", None)
+                    out_meta_trimmed[li_rg] = m_cur_rg
     has_sub_stack_hyb = bool(
         eff_style_hyb == "contour_relief"
         or sem.get("sub_stack_bondings") is not None
@@ -928,6 +1105,102 @@ def synthesize_hybrid_interior_planes(
     )
     out_sub_stack_bondings: Optional[List[str]] = None
     if has_sub_stack_hyb and planes:
+        if eff_style_hyb == "contour_relief":
+            # Deterministic contour_relief Z-budget (<= 8.90 mm) & zero-straddle FOAM_SPACER planner:
+            # prevents LLM Director FOAM_SPACER hallucinations from exceeding 9.0 mm or creating interior foam-over-air cliffs.
+            zf_mm = max(0.40, float(getattr(spec, "zone_foam_mm", 0.80) or 0.80))
+            n_fr = max(0, int(frame_only_overhead))
+            extra_banner = 2 if (is_framed_mode and (len(planes) + n_fr) <= 14) else 0
+            paper_sum_mm = sum(
+                0.34 if str((out_meta_trimmed[i] or {}).get("paper_finish") or "").strip().lower() == "glitter" else 0.28
+                for i in range(len(planes))
+            ) + float(n_fr + extra_banner) * 0.28
+            n_tot_est = len(planes) + n_fr + extra_banner
+            base_no_foam_mm = paper_sum_mm + float(max(0, n_tot_est - 1)) * 0.05
+            max_total_foam = max(0, int((8.90 - base_no_foam_mm) // max(zf_mm - 0.05, 0.20)))
+            max_int_foam = max(0, max_total_foam - (1 if n_fr > 0 else 0))
+
+            from itertools import combinations
+
+            min_foam_area_px = max(64, int(round(180.0 * max(float(ppm) ** 2, 1e-6))))
+            cand_indices = [
+                k_f for k_f in range(1, len(planes))
+                if k_f not in mp_set_final and int((out_masks[k_f] > 0).sum()) >= min_foam_area_px
+            ]
+            dir_want_set = {
+                k_f for k_f in cand_indices
+                if (
+                    str((out_meta_trimmed[k_f] or {}).get("sub_stack_bonding") or "").upper() == "FOAM_SPACER"
+                    or str(out_bondings[k_f]).upper() == "FOAM_TAPE"
+                )
+            }
+            # Downsample masks to 128x128 for <2ms exact multi-zone z_foam_floor subset search, then verify winner at full res
+            ds_masks = [
+                cv2.resize((m > 0).astype(np.uint8), (128, 128), interpolation=cv2.INTER_NEAREST) > 0
+                for m in out_masks
+            ]
+
+            def _subset_zero_straddle(f_set: set[int], full_res: bool = False) -> bool:
+                ms_use = out_masks if full_res else ds_masks
+                tol_px = 12 if full_res else 0
+                zf_sim = np.zeros(ms_use[0].shape[:2], dtype=np.int16)
+                for idx_s in range(1, len(ms_use)):
+                    m_s = (ms_use[idx_s] > 0) if full_res else ms_use[idx_s]
+                    if not m_s.any():
+                        continue
+                    if idx_s in f_set:
+                        zf_sim[m_s] = idx_s
+                    elif idx_s not in mp_set_final:
+                        vals_s, cnts_s = np.unique(zf_sim[m_s], return_counts=True)
+                        if len(vals_s) > 1:
+                            non_dom = int(cnts_s.sum()) - int(cnts_s.max())
+                            if non_dom > tol_px:
+                                return False
+                return True
+
+            chosen_int_foam: set[int] = set()
+            for sz_try in range(min(max_int_foam, len(cand_indices), 3), 0, -1):
+                ranked_subs: List[Tuple[Tuple[int, int, int], Tuple[int, ...]]] = []
+                for comb in combinations(cand_indices, sz_try):
+                    c_set = set(comb)
+                    if not _subset_zero_straddle(c_set, full_res=False):
+                        continue
+                    dir_hits = sum(1 for x in comb if x in dir_want_set)
+                    spread = (comb[-1] - comb[0]) if len(comb) >= 2 else (10 if comb[0] in (1, len(planes) - 1) else comb[0])
+                    ranked_subs.append(((dir_hits, spread, sum(comb)), comb))
+                ranked_subs.sort(reverse=True)
+                found_full = False
+                for _sc, comb_win in ranked_subs[:12]:
+                    c_win_set = set(comb_win)
+                    if _subset_zero_straddle(c_win_set, full_res=True):
+                        chosen_int_foam = c_win_set
+                        found_full = True
+                        break
+                if found_full:
+                    break
+
+            cur_zone_hyb = 0
+            for i_z in range(len(planes)):
+                meta_z = dict(out_meta_trimmed[i_z] if isinstance(out_meta_trimmed[i_z], dict) else {})
+                if i_z == 0:
+                    ssb_z = "FLAT_GLUE"
+                    bond_z = "BASE_SHEET"
+                elif i_z in chosen_int_foam:
+                    cur_zone_hyb += 1
+                    ssb_z = "FOAM_SPACER"
+                    bond_z = "FOAM_TAPE"
+                elif i_z in mp_set_final:
+                    ssb_z = "FLAT_GLUE"
+                    bond_z = "FLAT_GLUE"
+                else:
+                    ssb_z = "ADHESIVE_SHEET"
+                    bond_z = "FLAT_GLUE"
+                meta_z["sub_stack_bonding"] = ssb_z
+                meta_z["depth_zone_id"] = cur_zone_hyb
+                out_meta_trimmed[i_z] = meta_z
+                out_bondings[i_z] = bond_z
+                planes[i_z]["bonding"] = bond_z
+
         out_sub_stack_bondings = [
             str(
                 (out_meta_trimmed[i] if isinstance(out_meta_trimmed[i], dict) else {}).get("sub_stack_bonding")
@@ -1286,7 +1559,12 @@ def _director_synthesize_mutations(
                             else "Promote floating island layer to FLAT_GLUE applique (cut-only)."
                         ),
                     })
-        if not foam_adv.get("parallax_ok", True):
+        if (
+            not foam_adv.get("parallax_ok", True)
+            and float(foam_adv.get("total_stack_height_mm") or 0.0)
+            + float(getattr(spec, "zone_foam_mm", 0.80) or 0.80)
+            <= 8.95
+        ):
             muts.append({
                 "tool": "reinforce_hidden_foam_pad",
                 "reason": "Ensure >= 3 distinct FOAM_TAPE Z-levels for shadowbox parallax.",
@@ -1322,9 +1600,13 @@ def apply_director_mutations(
     protect_top_layers: int = 0,
     enable_pen_accents: bool = False,
     mode: str = "shadowbox_framed",
+    style_profile: str = "classic",
+    zone_foam_mm: float = 0.80,
 ) -> Dict[str, Any]:
     """Apply surgical director tool mutations to the cardstock stack and record autonomy_applied."""
     is_led = str(mode or "").strip() == "led_lightbox"
+    is_contour = str(style_profile or "").strip().lower() == "contour_relief"
+    eff_foam_mm = max(0.80, float(zone_foam_mm or (1.50 if is_contour else 0.80)))
     out_m = [m.copy() for m in masks]
     out_c = list(colors)
     out_b = list(bondings)
@@ -1333,6 +1615,32 @@ def apply_director_mutations(
     autonomy_applied: List[str] = []
     actions_taken: List[str] = []
     max_editable_idx = len(out_m) - int(protect_top_layers) - 1
+
+    def _est_stack_h_mm(b_seq: Sequence[str]) -> float:
+        if not b_seq:
+            return 0.0
+        h_tot = 0.22
+        for bi_chk in range(1, len(b_seq)):
+            b_u = str(b_seq[bi_chk] or "").strip().upper()
+            if b_u == "FOAM_TAPE":
+                h_tot += (0.27 if is_contour else 0.22) + eff_foam_mm
+            else:
+                h_tot += 0.27
+        return h_tot
+
+    def _can_safely_promote_foam(cand_i: int, b_seq: Sequence[str]) -> bool:
+        if cand_i <= 0 or cand_i >= len(out_m) or cand_i in out_mp:
+            return False
+        if _est_stack_h_mm(b_seq) + eff_foam_mm > 8.90:
+            return False
+        m_cand = out_m[cand_i] > 0
+        for u_chk in range(cand_i + 1, len(out_m)):
+            if u_chk in out_mp:
+                continue
+            if str(b_seq[u_chk] or "").strip().upper() != "FOAM_TAPE":
+                if bool(((out_m[u_chk] > 0) & (~m_cand)).any()):
+                    return False
+        return True
 
     for mut in mutations:
         tool = str(mut.get("tool", ""))
@@ -1394,7 +1702,7 @@ def apply_director_mutations(
         elif tool == "reinforce_hidden_foam_pad" and medium_autonomy and len(out_m) >= 3:
             promoted = 0
             for i in range(1, max(1, max_editable_idx + 1)):
-                if out_b[i] == "FLAT_GLUE" and i not in out_mp:
+                if out_b[i] == "FLAT_GLUE" and i not in out_mp and _can_safely_promote_foam(i, out_b):
                     # Only promote back to FOAM_TAPE if layer has enough area to hide a 4x4 mm pad
                     area_mm2 = float((out_m[i] > 0).sum()) / max(float(ppm) ** 2, 1e-6)
                     if area_mm2 >= 180.0:
@@ -1483,7 +1791,8 @@ def apply_director_mutations(
                 k_chk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_chk + 1, 2 * r_chk + 1))
                 opened_chk = cv2.morphologyEx(m_cur_b.astype(np.uint8), cv2.MORPH_OPEN, k_chk) > 0
                 pinch_frac = float((m_cur_b & (~opened_chk)).sum()) / max(orig_area, 1.0)
-                if pinch_frac < 0.008:
+                min_pinch_frac = 0.035 if float(ppm) <= 6.0 else 0.008
+                if pinch_frac < min_pinch_frac:
                     continue
                 touches_any = bool(
                     m_cur_b[0, :].any() or m_cur_b[-1, :].any() or m_cur_b[:, 0].any() or m_cur_b[:, -1].any()
@@ -1515,12 +1824,19 @@ def apply_director_mutations(
         elif tool == "plan_hybrid_storyboard" and medium_autonomy:
             promote_idxs = params.get("promote_layers") or []
             if isinstance(promote_idxs, list):
+                prom_cnt = 0
                 for pi in promote_idxs:
-                    if isinstance(pi, int) and 1 <= pi < len(out_b) and out_b[pi] == "FLAT_GLUE":
+                    if (
+                        isinstance(pi, int)
+                        and 1 <= pi <= max_editable_idx
+                        and out_b[pi] == "FLAT_GLUE"
+                        and _can_safely_promote_foam(pi, out_b)
+                    ):
                         out_b[pi] = "FOAM_TAPE"
-                if promote_idxs:
-                    autonomy_applied.append(f"plan_hybrid_storyboard({len(promote_idxs)}_layers)")
-                    actions_taken.append(f"Updated hybrid storyboard depth plan for {len(promote_idxs)} layer(s)")
+                        prom_cnt += 1
+                if prom_cnt > 0:
+                    autonomy_applied.append(f"plan_hybrid_storyboard({prom_cnt}_layers)")
+                    actions_taken.append(f"Updated hybrid storyboard depth plan for {prom_cnt} layer(s)")
 
         elif tool == "adjust_layer_count" and medium_autonomy and len(out_m) > MIN_LAYERS:
             delta = int(params.get("delta", -1))
@@ -1667,6 +1983,8 @@ def run_swarm_round(
         protect_top_layers=protect_top_layers,
         enable_pen_accents=eff_pen,
         mode=spec.mode,
+        style_profile=str(getattr(spec, "style_profile", "classic") or "classic"),
+        zone_foam_mm=float(getattr(spec, "zone_foam_mm", 0.80) or 0.80),
     )
 
     spirit = next((c for c in critiques if c.get("persona") == "spirit_critic"), None)

@@ -827,12 +827,173 @@ def test_4_15l_studio_bus_framed_contour_relief() -> None:
     print("[PASS] Test 4 §11-R1 full 15L 8x8 STUDIO_BUS framed contour_relief QA & VM verified")
 
 
+def test_5_r4_frame_guard_colorimetry_and_loop_preservation() -> None:
+    """Verify R4 15L contour_relief frame foam guard (<=9.0mm, 0 air), winter-snow pink rejection, and 16-ppm bow-loop preservation."""
+    import time
+    from engine import orchestrator
+    from vendor.py.hybrid_plane_csg import condition_organic_silhouette_16ppm
+    from vendor.py.cardstock_swatches_v2 import CARDSTOCK_72
+    from vendor.py.semantic_adaptation_director import (
+        _hex_to_lab,
+        _validate_and_enforce_plan,
+    )
+    from vendor.py.stepped_contour_relief import _pick_midpoint_swatch
+
+    def _is_pink_lab(hx: str) -> bool:
+        lv, av, bv = [float(x) for x in _hex_to_lab(hx)]
+        return bool(lv >= 62.0 and (av >= 4.0 or (av >= 2.6 and av > 0.60 * max(0.0, bv))))
+
+    # 1. Colorimetric winter-white guard: Petal Blush (#F5D9DE) & Blush Pink rejected on snow/frost/cloud ramps
+    assert _is_pink_lab("#F5D9DE") is True
+    assert _is_pink_lab("#FFFFFF") is False
+    assert _is_pink_lab("#CDE4F2") is False
+    assert _is_pink_lab("#F6F1E3") is False
+
+    raw_plan = {
+        "style_profile": "contour_relief",
+        "z_planes": [
+            {"z_idx": 0, "role": "midnight_sky", "swatch_hex": "#1B2A4A", "ramp_group": "sky_ramp"},
+            {"z_idx": 1, "role": "shaded_snowbank", "swatch_hex": "#CDE4F2", "ramp_group": "snow_ramp"},
+            {"z_idx": 2, "role": "mid_snow_terrace", "swatch_hex": "#F5D9DE", "ramp_group": "snow_ramp"},
+            {"z_idx": 3, "role": "foreground_snow_drift", "swatch_hex": "#FFFFFF", "ramp_group": "snow_ramp"},
+        ],
+    }
+    enforced_plan = _validate_and_enforce_plan(
+        raw_plan,
+        catalog=list(CARDSTOCK_72),
+        palette_locked=False,
+        max_layers=8,
+        mode="shadowbox_framed",
+        adaptation_latitude="balanced",
+        allow_multipiece_applique=True,
+        iterative_notes="",
+        engine_used="unit_test",
+        style_profile="contour_relief",
+    )
+    snow_hexes = [zp["swatch_hex"] for zp in enforced_plan["z_planes"][1:]]
+    assert len(snow_hexes) == 3 and all(not _is_pink_lab(hx) for hx in snow_hexes), snow_hexes
+
+    mid_hx = _pick_midpoint_swatch("#F6F1E3", "#FFFFFF", used_colors={"#F6F1E3", "#FFFFFF"})
+    assert mid_hx is not None and not _is_pink_lab(mid_hx), f"Midpoint picked pink swatch: {mid_hx}"
+
+    # 2. Orchestrator 15L contour_relief frame guard: zone_foam_mm=2.0 (1 interior FOAM_SPACER + 1 frame FOAM_SPACER)
+    # stays [FOAM_SPACER, ADHESIVE_SHEET, ADHESIVE_SHEET] on L12..L14 with total_stack_height_mm = 8.80 <= 9.00 mm!
+    masks16, cols16, bonds16, ssb16, meta16 = _make_16l_contour_masks_and_meta()
+    masks15 = [m.copy() for m in (masks16[:12] + masks16[13:])]
+    # Give interior FOAM_SPACER L04 a hidden 5mm outer rabbet border (matching converters.py rabbet continuity)
+    masks15[4][:25, :] = True
+    masks15[4][-25:, :] = True
+    masks15[4][:, :25] = True
+    masks15[4][:, -25:] = True
+    cols15 = cols16[:12] + cols16[13:]
+    ssb15 = [
+        "FLAT_GLUE" if idx == 0 else ("FOAM_SPACER" if idx in (4, 12) else "ADHESIVE_SHEET")
+        for idx in range(15)
+    ]
+    bonds15 = [
+        "BASE_SHEET" if idx == 0 else ("FOAM_TAPE" if ssb15[idx] == "FOAM_SPACER" else "FLAT_GLUE")
+        for idx in range(15)
+    ]
+    meta15 = [
+        dict(m, layer_idx=idx, sub_stack_bonding=ssb15[idx], depth_zone_id=(0 if idx < 4 else (1 if idx < 12 else 2)))
+        for idx, m in enumerate(meta16[:12] + meta16[13:])
+    ]
+    sp15 = validate_and_normalize_spec(
+        CraftSpec(
+            prompt="8x8 contour relief aurora cabin",
+            mode="shadowbox_framed",
+            w_mm=203.2,
+            h_mm=203.2,
+            frame_shape="arch",
+            max_layers=15,
+            style_profile="contour_relief",
+            zone_foam_mm=2.0,
+        )
+    )
+    ctx15: Dict[str, Any] = {
+        "spec": sp15,
+        "masks": masks15,
+        "colors": cols15,
+        "bondings": list(bonds15),
+        "desired_bondings": list(bonds15),
+        "sub_stack_bondings": list(ssb15),
+        "layer_metadata": meta15,
+        "ppm": 5.0,
+        "pad_px": 25,
+    }
+    orchestrator._plan_foam_with_frame_guard(ctx15, preserve=False, is_led=False, has_frame=True)
+    assert ctx15["bondings"][-3:] == ["FOAM_TAPE", "FLAT_GLUE", "FLAT_GLUE"], ctx15["bondings"][-3:]
+    assert ctx15["sub_stack_bondings"][-3:] == ["FOAM_SPACER", "ADHESIVE_SHEET", "ADHESIVE_SHEET"], ctx15["sub_stack_bondings"][-3:]
+    assert orchestrator._has_frame_foam_defect(ctx15) is False
+    assert all(int(pl.get("foam_over_air_px", 0)) == 0 for pl in ctx15["placements"]), ctx15["placements"]
+    with tempfile.TemporaryDirectory() as td15:
+        tdp15 = Path(td15)
+        res15 = cricut_exporter.compile_svg(
+            ctx15["masks"], ctx15["colors"], [f"L{i:02d}_R4" for i in range(15)],
+            ctx15["bondings"], [], 5.0, 203.2, 203.2, tdp15 / "r.svg", tdp15 / "c.svg",
+        )
+        cert15 = quality_gate.certify(
+            Path(res15["svg_path"]),
+            ctx15["placements"],
+            1,
+            203.2,
+            203.2,
+            15,
+            0,
+            _stub_wasm_row,
+            masks=ctx15["masks"],
+            ppm=5.0,
+            colors=ctx15["colors"],
+            frame_tail=3,
+            mode="shadowbox_framed",
+            max_layers=15,
+            min_neck_mm=CONTOUR_MATTE_MIN_PEEL_NECK_MM,
+            style_profile="contour_relief",
+            zone_foam_mm=2.0,
+            sub_stack_bondings=ctx15["sub_stack_bondings"],
+            layer_meta=ctx15["layer_metadata"],
+        )
+        assert cert15["qa"]["overall"] == "PASS", cert15["qa"]
+        assert cert15["qa"]["checks"]["6_foam_zero_defect"] is True
+        assert float(cert15["qa"]["metrics"]["total_stack_height_mm"]) <= MAX_STACK_HEIGHT_MM
+
+    # 3. 16-ppm outward loop-ribbon reinforcement preserves open bow-loop apertures with thin 0.8mm drawn ribbons in < 5s
+    bow_m = np.zeros((400, 400), dtype=np.uint8)
+    cv2.ellipse(bow_m, (165, 200), (36, 22), -12, 0, 360, 255, -1)
+    cv2.ellipse(bow_m, (235, 200), (36, 22), 12, 0, 360, 255, -1)
+    cv2.circle(bow_m, (200, 200), 14, 255, -1)
+    # Carve two open loop holes leaving ~0.8mm (8px at 10ppm) outer ribbon walls
+    cv2.ellipse(bow_m, (162, 200), (20, 13), -12, 0, 360, 0, -1)
+    cv2.ellipse(bow_m, (238, 200), (20, 13), 12, 0, 360, 0, -1)
+    t0 = time.perf_counter()
+    bow_art = condition_organic_silhouette_16ppm(
+        bow_m > 0,
+        w_mm=40.0,
+        h_mm=40.0,
+        src_ppm=5.0,
+        target_ppm=16.0,
+        min_neck_mm=1.05,
+        allow_applique_islands=True,
+        fill_hex="#C8232C",
+        name="L01_Bow_Test",
+        crisp_hero_mask=(bow_m > 0),
+    )
+    dt = time.perf_counter() - t0
+    g_bow = bow_art["geom_mm"]
+    bow_polys = [g_bow] if g_bow.geom_type == "Polygon" else list(getattr(g_bow, "geoms", ()))
+    n_bow_holes = sum(len(p.interiors) for p in bow_polys)
+    assert dt < 5.0 and n_bow_holes == 2, f"Expected 2 preserved bow loop holes in <5s, got holes={n_bow_holes} in {dt:.2f}s"
+
+    print("[PASS] Test 5 R4 15L frame foam guard (<=9.0mm), winter-snow pink rejection & 16-ppm bow-loop preservation verified")
+
+
 def main() -> None:
     test_1_16l_ramp_zone_z_math_and_vm()
     test_2_braided_lattice_and_vector_rings_continuity()
     test_3_dual_driver_aesthetic_contour_and_layers_resume()
     test_4_15l_studio_bus_framed_contour_relief()
-    print("\nALL CONTOUR-RELIEF & DUAL-DRIVER E2E TESTS PASSED (4/4)!")
+    test_5_r4_frame_guard_colorimetry_and_loop_preservation()
+    print("\nALL CONTOUR-RELIEF & DUAL-DRIVER E2E TESTS PASSED (5/5)!")
 
 
 if __name__ == "__main__":

@@ -240,8 +240,10 @@ _DEPTH_WALL_QUALIFIER_TOKENS = frozenset({
 _DEPTH_STRICT_HERO_TOKENS = frozenset({
     "tower", "towers", "turret", "turrets", "spire", "spires", "keep", "citadel",
     "lighthouse", "lighthouses", "cabin", "cabins", "cottage", "cottages",
+    "cathedral", "chapel", "lantern", "gazebo",
     "locomotive", "locomotives", "train", "trains", "sailboat", "sailboats",
     "boat", "boats", "ship", "ships", "wolf", "wolves", "fox", "foxes",
+    "stag", "stags", "deer", "elk", "reindeer", "buck", "moose",
     "owl", "owls", "peacock", "peacocks", "cat", "cats", "koi",
     "turtle", "turtles", "whale", "whales", "balloon", "balloons",
     "hummingbird", "hummingbirds", "van", "camper",
@@ -305,6 +307,8 @@ def _classify_plane_depth_tier(plane: Dict[str, Any], *, is_diecut: bool) -> Opt
         return 1
     if (has_mid or has_garden_wall) and not has_strict_hero:
         return 3
+    if (toks & (_TREE_FOLIAGE_ROLE_TOKENS | {"river", "stream", "creek", "water", "lake", "pond"})) and (not has_strict_hero) and (not has_fg):
+        return 3
     if (toks & _DEPTH_FAR_LANDFORM_TOKENS) and not has_broad_hero:
         return 2
     if has_broad_hero or ((not is_diecut) and am == "centered_foam_hero"):
@@ -316,8 +320,9 @@ def _enforce_back_to_front_depth_order(
     enforced: List[Dict[str, Any]],
     *,
     is_diecut: bool,
+    style_profile: str = "classic",
 ) -> Tuple[List[Dict[str, Any]], bool, List[str]]:
-    """Reorder inverted midground/far planes behind foreground hero planes while preserving adjacent Delta-E >= 12."""
+    """Reorder inverted midground/far planes behind foreground hero planes while preserving adjacent Delta-E."""
     if len(enforced) < 3:
         return enforced, False, []
     min_mutable = (
@@ -350,11 +355,14 @@ def _enforce_back_to_front_depth_order(
 
     if not moved_notes:
         return enforced, False, []
-    if not all(
-        delta_e_hex(cand[k - 1]["swatch_hex"], cand[k]["swatch_hex"]) >= MIN_ADJACENT_DE
-        for k in range(1, len(cand))
-    ):
-        return enforced, False, []
+    is_cr = str(style_profile or "classic").strip().lower() == "contour_relief"
+    ramp_req_de = float(RAMP_INTRA_MIN_DE) + 1.1
+    for k in range(1, len(cand)):
+        rg_prev = cand[k - 1].get("ramp_group")
+        rg_cur = cand[k].get("ramp_group")
+        req_de = ramp_req_de if (is_cr and rg_prev and rg_cur and rg_prev == rg_cur) else float(MIN_ADJACENT_DE)
+        if delta_e_hex(cand[k - 1]["swatch_hex"], cand[k]["swatch_hex"]) < req_de:
+            return enforced, False, []
     guard = (
         "Strict back-to-front depth order enforced ("
         + "; ".join(moved_notes[:3])
@@ -1438,7 +1446,21 @@ def _validate_and_enforce_plan(
     for nm, hx in catalog:
         cat_by_norm_name.setdefault(re.sub(r"[\s_-]+", " ", nm.strip().lower()), (nm, hx))
 
-    _pink_blush_hexes = frozenset({"#F5D9DE", "#F8D7DA", "#EFA1B0", "#F2B5C4", "#E89EB8", "#D98A9C"})
+    _cool_winter_white_re = re.compile(
+        r"(?:^|[_\W])(snow|snowy|snowbank|snowbanks|snowdrift|snowdrifts|snow_terrace|frost|frosty|glacier|glacial|ice|icy|icicle|blizzard|winter_white"
+        r"|stone|arch|archway|voussoir|voussoirs|tracery|pillar|pillars|column|columns|cathedral|masonry|mortar|limestone|granite|slate)(?:$|[_\W])",
+        re.IGNORECASE,
+    )
+
+    def _is_pink_or_peach_swatch(hx_val: Optional[str]) -> bool:
+        if not hx_val:
+            return False
+        lab_v = _hex_to_lab(hx_val)
+        l_v, a_v, b_v = float(lab_v[0]), float(lab_v[1]), float(lab_v[2])
+        return bool(
+            l_v >= 62.0
+            and (a_v >= 4.0 or (a_v >= 2.6 and a_v > 0.60 * max(0.0, b_v)))
+        )
 
     def _pick_catalog_swatch(
         target_hex: Optional[str],
@@ -1450,11 +1472,13 @@ def _validate_and_enforce_plan(
         avoid_pink: bool = False,
     ) -> Optional[Tuple[str, str]]:
         target_lab = _hex_to_lab(target_hex) if target_hex else np.array([50.0, 0.0, 0.0], dtype=np.float32)
+        if avoid_pink and float(target_lab[1]) > 1.5:
+            target_lab = np.array([max(86.0, float(target_lab[0])), -1.5, min(4.0, float(target_lab[2]))], dtype=np.float32)
         dists = np.linalg.norm(cat_labs - target_lab[None, :], axis=1)
         if avoid_pink:
             for i_cat, (_nm_c, hx_c) in enumerate(catalog):
-                if hx_c in _pink_blush_hexes:
-                    dists[i_cat] += 60.0
+                if _is_pink_or_peach_swatch(hx_c):
+                    dists[i_cat] += 80.0
         order = np.argsort(dists)
         prev_lab = _hex_to_lab(prev_hex) if (enforce_prev_de and prev_hex) else None
         used_labs = [_hex_to_lab(uh) for uh in used_hexes] if (min_pairwise_de > 0.0 and used_hexes) else []
@@ -1523,8 +1547,9 @@ def _validate_and_enforce_plan(
             and item_ramp
             and any(e.get("ramp_group") == item_ramp for e in enforced)
         )
-        avoid_pink_snow = bool(any(tok in role_low for tok in ("snow", "frost", "drift", "glacier", "ice", "pine", "evergreen", "cabin", "aurora")))
-        eff_adj_de = float(RAMP_INTRA_MIN_DE) if in_shared_ramp else float(MIN_ADJACENT_DE)
+        avoid_pink_snow = bool(_cool_winter_white_re.search(f"{role_low} {item_ramp or ''}"))
+        ramp_min_de = float(RAMP_INTRA_MIN_DE) + 1.1
+        eff_adj_de = ramp_min_de if in_shared_ramp else float(MIN_ADJACENT_DE)
 
         chosen: Optional[Tuple[str, str]] = None
         if palette_locked:
@@ -1553,14 +1578,14 @@ def _validate_and_enforce_plan(
                             break
         else:
             if in_shared_ramp or shares_any_ramp:
-                min_pw_target = float(RAMP_INTRA_MIN_DE)
+                min_pw_target = ramp_min_de
             else:
                 min_pw_target = MIN_PAIRWISE_DE if len(catalog) >= 12 and eff_style != "contour_relief" else eff_adj_de
-            if req_hex and req_hex in cat_by_hex and req_hex not in used:
+            if req_hex and req_hex in cat_by_hex and req_hex not in used and not (avoid_pink_snow and _is_pink_or_peach_swatch(req_hex)):
                 adj_ok = prev_hex is None or delta_e_hex(prev_hex, req_hex) >= eff_adj_de
                 pw_ok = all(
                     delta_e_hex(e_p["swatch_hex"], req_hex) >= (
-                        float(RAMP_INTRA_MIN_DE)
+                        ramp_min_de
                         if (shares_any_ramp and e_p.get("ramp_group") == item_ramp)
                         else min_pw_target
                     )
@@ -1950,7 +1975,7 @@ def _validate_and_enforce_plan(
         depth_order_guards: List[str] = []
     else:
         enforced, depth_reordered, depth_order_guards = _enforce_back_to_front_depth_order(
-            enforced, is_diecut=is_diecut
+            enforced, is_diecut=is_diecut, style_profile=eff_style
         )
     if depth_reordered:
         for z, p in enumerate(enforced):
@@ -2712,18 +2737,31 @@ def _build_director_prompt(
         eff_mode, custom_text, include_hanging_eyelet, for_planner=True
     )
     contour_relief_rule = (
-        "- CONTOUR-RELIEF 14-16 LAYER VALUE-RAMP MODE (ACTIVE): You are designing a luxury museum-grade stepped "
-        "contour-relief paper sculpture (up to 16 layers). Assign tonal value-ramp sub-stacks via `ramp_group` "
-        "(allowing subtle 4.5-10 Delta-E adjacent tonal steps inside a shared ramp_group for aurora sky, mountain "
-        "ridges, snow terraces, and evergreen depth), `depth_zone_id`, `sub_stack_bonding` (ONLY 1-2 major 'FOAM_SPACER' "
-        "transitions across interior planes so MatFrame + stack stays <= 9.0 mm, and 'ADHESIVE_SHEET'/'FLAT_GLUE' for all "
-        "flush stepped layers inside each zone), `paper_finish` ('matte', 'glitter', 'metallic', 'vellum'), and optional "
-        "procedural `texture_op` from ['wave_lattice', 'aurora_comb', 'evergreen_bough', 'snow_terrace', 'arch_logs', "
-        "'arch_mullions', 'arch_pickets', 'smoke_curl'] for continuous single-piece braided river wave ripples, combed "
-        "aurora curtains, notched cabin logs, paned cabin windows, or tiered evergreen boughs! Never clip webs below "
-        "1.15 mm matte / 1.35 mm glitter. For winter snow/frost drifts, ALWAYS use Pure White (#FFFFFF), Warm Ivory (#F6F1E3), "
-        "and Ice Blue (#CDE4F2) inside shared ramp_group='snow_terrace' — STRICTLY NEVER use Petal Blush (#F5D9DE) or pink! "
-        "For foreground pines over Deep Pine/Forest Pine, share ramp_group='evergreen_depth' rather than Charcoal gray.\n"
+        "- CONTOUR-RELIEF 14-16 LAYER CRAFT-FAIR VALUE-RAMP MODE (ACTIVE): You are designing a museum-grade stepped "
+        "contour-relief paper sculpture (11-13 interior planes + MatFrame/plaque up to 15-16 layers). Organize the palette "
+        "into 3-4 disciplined tonal value-ramp families via `ramp_group` (4.5-12 Delta-E adjacent tonal steps within each "
+        "shared ramp_group, e.g. `aurora_sky`, `alpine_mountains`, `evergreen_depth`, `snow_terrace`, `water_reflection`, "
+        "`stone_arch`), `depth_zone_id`, `sub_stack_bonding` (ONLY 1-2 major 'FOAM_SPACER' transitions across interior planes "
+        "so total stack stays <= 9.0 mm, and 'ADHESIVE_SHEET'/'FLAT_GLUE' for flush stepped layers within each zone), "
+        "`paper_finish` ('matte', 'glitter'), and procedural `texture_op` from ['wave_lattice', 'aurora_comb', 'evergreen_bough', "
+        "'snow_terrace', 'arch_logs', 'arch_mullions', 'arch_pickets', 'smoke_curl'] on 2-4 featured sheets (braided river wave "
+        "bands, combed vertical aurora curtains, notched cabin logs, tiered evergreen boughs, or snow contour terraces; keep all "
+        "webs >= 1.20 mm matte / >= 1.40 mm glitter). "
+        "WINTER SNOW PALETTE INVARIANT: For snow, frost, snow-capped roofs/peaks, and snowy ridges, use ONLY cool/neutral winter "
+        "whites & frost blues — Pure White (#FFFFFF), Warm Ivory (#F6F1E3), Cream Parchment (#EDE4D3), Ice Blue (#CDE4F2), Powder "
+        "Blue (#B5D0E6), Sky Blue (#86BEE0) inside shared `ramp_group='snow_terrace'` — STRICTLY NEVER use Petal Blush (#F5D9DE), "
+        "Blush Pink (#F4C9CE), Dusty Rose, or Peach on snow! When snow caps rest on a cabin roof, tree boughs, or gothic arch "
+        "detached from the lower snowbank, either connect them continuously via snowy terrain/trees OR set `allow_multipiece=true` "
+        "(`anchor_mode='multipiece_applique'`) on the top snow highlight plane so roof snow-caps stay crisp white! "
+        "ARCHITECTURAL, MANDALA & WILDLIFE CRAFT MASTERY: (1) Cabins/lanterns/cathedrals MUST place warm luminous glow (#F2A922 "
+        "Marigold / #E5B44B Honey Gold / #F7E49C Buttercream) on full-bleed `z_idx=0` (`base_full`) revealed through crisp recessed "
+        ">= 3.5 mm paned windows/rose-window petals framed by sturdy >= 1.8 mm dark wood/stone mullions & porch eaves; "
+        "(2) Radial Gothic rose-windows / mandalas MUST enforce exact $D_8$ 8-fold rotational & bilateral symmetry (`expected_symmetry='radial_8'` "
+        "on the rose-window hero), centered strictly inside the upper/middle arch safe zone (`x=[24%, 76%]`, `y=[16%, 64%]` — well "
+        "above `y=70%` whenever `custom_text` adds a lower greeting plaque!) with 8 identical bold >= 2.0 mm stone tracery spokes & "
+        "petal apertures; (3) Wildlife silhouettes (noble stag/deer/elk/wolf on alpine ridge) MUST position the head & antlers proudly "
+        "in front of bright aurora/moonlit sky (`Delta-E >= 35`, NEVER camouflaged in front of dark pines!), with bold >= 2.0 mm wide "
+        "antler beams/tines separated by >= 2.8 mm open gaps so every tine cuts crisply without fusing!\n"
         if eff_style == "contour_relief"
         else ""
     )
@@ -3423,10 +3461,18 @@ def _build_reillustrator_prompt(
         )
     )
     window_architectural_rule = (
-        "- CONTOUR-RELIEF ARCHITECTURAL & STEPPED RAMP ARTICULATION (ACTIVE): Render crisp flat-swatch stepped "
-        "value ramps across aurora sky curtains, distant mountain ridges, evergreen tree silhouettes, and snow "
-        "terraces (zero soft painterly airbrushing, strict sharp cardstock vector steps!), and keep cabin logs, "
-        "warm glowing paned windows, and porch rails clean and cuttable (>= 1.25 mm solid mullions/webs).\n"
+        "- CONTOUR-RELIEF CRAFT-FAIR STEPPING, SYMMETRY & SILHOUETTE ARTICULATION (ACTIVE): Render crisp flat-swatch "
+        "topographic contour bands (3-4 distinct visible stepped terraces per landform/snowbank/river/aurora curtain with "
+        "zero soft gradients or painterly airbrushing!). For winter snowbanks & roof eaves, paint crisp stepped contours in "
+        "cool/neutral winter whites & ice-blues (#FFFFFF, #F6F1E3, #CDE4F2, #86BEE0 — ZERO pink/peach tints!). For rivers & "
+        "streams, paint braided S-curve contour reflection bands reflecting the aurora/moonlight. For cabins, cathedrals & "
+        "lanterns, frame glowing `z=0` windows with crisp dark >= 1.8 mm mullions, unbroken snow-laden roof eaves (NEVER patchy "
+        "dots on the roof!), and porch depth, and ALWAYS paint chimney smoke/steam in a pale cool/neutral winter swatch "
+        "(#CDE4F2 Ice Blue, #F6F1E3 Warm Ivory, or #FFFFFF Pure White — NEVER cut chimney smoke from the dark brown cabin swatch!); "
+        "for Gothic rose-windows / mandalas, render exact 8-fold radial $D_8$ stone tracery spokes & stained-glass petals "
+        "100% unclipped inside the arch opening (and cleanly above y=68% when a bottom greeting plaque is planned!). For "
+        "wildlife heroes (noble stag/deer), stage the head and proud 6-8 point antlers clearly against bright aurora or "
+        "moonlit sky (NEVER over dark pine trees!) with bold >= 2.0 mm antler tines and >= 2.8 mm open gaps between tines.\n"
         if eff_style == "contour_relief"
         else (
             "- BOLD SINGLE-PANE ARCHITECTURAL WINDOWS & VEHICLE CAB PROFILES (CRITICAL): Mandate BOLD SINGLE-PANE "

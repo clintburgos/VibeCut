@@ -473,6 +473,7 @@ def compute_human_foam_placements(
     z_surface = np.where(below_union, base_z0, 0.0).astype(np.float32)
     # Physical occupancy ceiling (includes cantilevered FLAT_GLUE hover flanges so later FOAM layers never interpenetrate!)
     z_ceiling = z_surface.copy()
+    z_foam_floor = np.zeros((H, W), dtype=np.float32)
     top_layer_id = np.where(below_union, 0, -1).astype(np.int32)
     ceiling_layer_id = np.where(below_union, 0, -1).astype(np.int32)
 
@@ -689,18 +690,27 @@ def compute_human_foam_placements(
             if host_id is not None and 0 <= int(host_id) < len(z_cum):
                 m_area_fg = max(1, int(m_mask.sum()))
                 cur_hz_fg = float(z_cum[int(host_id)])
+                min_higher_ov_px = (
+                    max(min_c_px, int(round(2.0 * float(ppm) * float(ppm))))
+                    if canon_style == "contour_relief"
+                    else max(min_c_px, int(math.ceil(0.15 * float(m_area_fg))))
+                )
                 higher_solid_js = [
                     j for j in range(1, idx_i)
                     if float(z_cum[j]) > cur_hz_fg + COPLANAR_TOL_MM
-                    and int((contact & masks_b2f[j].astype(bool)).sum()) >= max(min_c_px, int(math.ceil(0.15 * float(m_area_fg))))
+                    and int((contact & masks_b2f[j].astype(bool)).sum()) >= min_higher_ov_px
                 ]
                 if higher_solid_js:
                     host_id = max(higher_solid_js, key=lambda j: (round(float(z_cum[j]), 3), j))
+            host_foam_floor = float(np.median(z_foam_floor[plat_fg])) if plat_fg.any() else 0.0
             # Flag physical 3D hover-flange interpenetration for meaningful (>= 1.0 mm^2) connected regions above base_z
             raw_interpen = m_mask & below_union & (z_ceiling > base_z + COPLANAR_TOL_MM)
             interpen_mask = _filter_min_region_mask(raw_interpen, min_c_px)
             air_defect = int(interpen_mask.sum())
-            lower_cliff = contact & (z_surface < base_z - 0.80)
+            if canon_style == "contour_relief":
+                lower_cliff = contact & (z_surface < base_z - 0.80) & (np.abs(z_foam_floor - host_foam_floor) > 0.20)
+            else:
+                lower_cliff = contact & (z_surface < base_z - 0.80)
             unbacked = m_mask & (~solid_support)
             # Validate EVERY connected component independently so 100%-detached air/Z-cliff islands can NEVER be waived
             # via Euclidean distance across empty air, and attached overhangs use strict geodesic distance inside comp!
@@ -719,21 +729,46 @@ def compute_human_foam_placements(
                     if not c_lower.any() and not c_unb.any():
                         continue
                     c_plat = comp_s & plat_fg[ys_s, xs_s]
+                    if canon_style == "contour_relief":
+                        c_same_zone = (
+                            comp_s
+                            & solid_support[ys_s, xs_s]
+                            & (np.abs(z_foam_floor[ys_s, xs_s] - host_foam_floor) <= 0.20)
+                            & (~interpen_mask[ys_s, xs_s])
+                        )
+                        c_seed = c_same_zone if c_same_zone.any() else c_plat
+                    else:
+                        c_seed = c_plat
                     c_unb_only = c_unb & (~interpen_mask[ys_s, xs_s])
-                    if not c_plat.any():
+                    if not c_seed.any():
                         # 100%-detached component (over empty air or dropped onto a >0.80mm lower Z-cliff): NEVER waive!
                         air_defect += int(c_lower.sum()) + int(c_unb_only.sum())
                         continue
                     c_unb_px = int(c_unb.sum())
                     c_unb_frac = float(c_unb_px) / float(max(1, int(comp_s.sum())))
-                    coplanar_lam = bool(
-                        c_unb_px >= 4
-                        and (c_unb_frac < 0.05 or canon_style == "contour_relief")
+                    in_same_fz = (
+                        (np.abs(z_foam_floor[ys_s, xs_s] - host_foam_floor) <= 0.20)
+                        & ((z_ceiling[ys_s, xs_s] - base_z) <= COPLANAR_TOL_MM)
+                        & ((base_z - z_ceiling[ys_s, xs_s]) <= 0.80)
+                    )
+                    same_foam_zone_lam = bool(
+                        canon_style == "contour_relief"
+                        and norm_sub_stack[idx_i] == "ADHESIVE_SHEET"
+                        and c_unb_px >= 4
                         and (not (c_unb & (~below_union[ys_s, xs_s])).any())
-                        and float(np.abs(z_ceiling[ys_s, xs_s][c_unb] - base_z).max()) <= COPLANAR_TOL_MM
+                        and float(in_same_fz[c_unb].mean()) >= 0.985
+                    )
+                    coplanar_lam = bool(
+                        same_foam_zone_lam
+                        or (
+                            c_unb_px >= 4
+                            and (c_unb_frac < 0.05 or canon_style == "contour_relief")
+                            and (not (c_unb & (~below_union[ys_s, xs_s])).any())
+                            and float(np.abs(z_ceiling[ys_s, xs_s][c_unb] - base_z).max()) <= COPLANAR_TOL_MM
+                        )
                     )
                     geo_mm = _geodesic_dist_from_seeds_mm(
-                        comp_s, c_plat, float(ppm), max_mm=10.5
+                        comp_s, c_seed, float(ppm), max_mm=10.5
                     )
                     c_lower_px = int(c_lower.sum())
                     if c_lower_px >= min_c_px:
@@ -758,12 +793,10 @@ def compute_human_foam_placements(
                             canon_style == "contour_relief"
                             and norm_sub_stack[idx_i] == "ADHESIVE_SHEET"
                             and coplanar_lam
-                            and _is_full_sheet_frame(m_mask)
                             and host_id is not None
                             and 0 <= int(host_id) < idx_i
-                            and _is_full_sheet_frame(masks_b2f[int(host_id)].astype(bool))
                         ):
-                            # Flush-laminated stepped outer MatFrame bezel (100% coplanar on its rigid host bezel beneath).
+                            # Flush-laminated contour_relief ADHESIVE_SHEET (100% backed by coplanar cardstock beneath with 0 air overhang).
                             is_frame_bevel_lip = True
                         elif (
                             host_id is not None
@@ -785,8 +818,18 @@ def compute_human_foam_placements(
                     m_mask & solid_support & (z_surface >= base_z - 0.75) & (~interpen_mask)
                 )
                 if canon_style == "contour_relief":
-                    flush_backed = flush_backed | (
-                        m_mask & below_union & (np.abs(z_ceiling - base_z) <= COPLANAR_TOL_MM) & (~interpen_mask)
+                    flush_backed = (
+                        flush_backed
+                        | (m_mask & solid_support & (np.abs(z_foam_floor - host_foam_floor) <= 0.20) & (~interpen_mask))
+                        | (m_mask & below_union & (np.abs(z_ceiling - base_z) <= COPLANAR_TOL_MM) & (~interpen_mask))
+                        | (
+                            m_mask
+                            & below_union
+                            & (np.abs(z_foam_floor - host_foam_floor) <= 0.20)
+                            & ((z_ceiling - base_z) <= COPLANAR_TOL_MM)
+                            & ((base_z - z_ceiling) <= 0.80)
+                            & (~interpen_mask)
+                        )
                     )
             else:
                 flush_backed = plat_fg
@@ -1801,6 +1844,8 @@ def compute_human_foam_placements(
             true_hover_i = hover_i
         z_surface = np.where(effective_sup_i, np.maximum(z_surface, layer_top_z), z_surface)
         z_ceiling = np.where(m_i, np.maximum(z_ceiling, layer_top_z), z_ceiling)
+        zone_floor_i = round(float(layer_top_z - sheet_thick_mm[i]), 3)
+        z_foam_floor = np.where(m_i, np.maximum(z_foam_floor, zone_floor_i), z_foam_floor)
         top_layer_id = np.where(effective_sup_i, i, top_layer_id)
         ceiling_layer_id = np.where(m_i, i, ceiling_layer_id)
         solid_support |= effective_sup_i

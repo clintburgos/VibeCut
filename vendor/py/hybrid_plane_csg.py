@@ -11,8 +11,9 @@ import numpy as np
 from PIL import Image
 import resvg_py
 from scipy.ndimage import binary_fill_holes, distance_transform_edt, gaussian_filter
-from shapely.affinity import scale as shp_scale, translate as shp_translate
-from shapely.geometry import MultiPolygon, Point, Polygon
+from shapely import set_precision
+from shapely.affinity import rotate as shp_rotate, scale as shp_scale, translate as shp_translate
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.ops import unary_union
 
 from contracts import (
@@ -2347,21 +2348,81 @@ def _sdf_subpixel_rings_mm(mask_bool: np.ndarray, target_ppm: float = 16.0, smoo
             step[valid] = np.clip(-sdf_sm[iy[valid], ix[valid]].astype(np.float64) / gn2[valid], -0.6, 0.6)
         sx = (xs + step * gx - float(pad) + float(rx0)) * inv_ppm
         sy = (ys + step * gy - float(pad) + float(ry0)) * inv_ppm
-        return list(zip(sx.tolist(), sy.tolist()))
+        pts = list(zip(sx.tolist(), sy.tolist()))
+        if len(pts) >= 12:
+            try:
+                ls = LineString(pts + [pts[0]]).simplify(0.038, preserve_topology=False)
+                simp = list(ls.coords)
+                if len(simp) >= 4:
+                    pts = [(float(px), float(py)) for px, py in simp[:-1]]
+            except Exception:
+                pass
+        return pts
 
     rings: List[Tuple[List[Tuple[float, float]], List[List[Tuple[float, float]]]]] = []
     for idx, cnt in enumerate(contours):
         if hier[idx][3] != -1 or len(cnt) < 3:
             continue
         ext = _subpixel_pts(cnt)
+        if len(ext) < 3:
+            continue
         holes: List[List[Tuple[float, float]]] = []
         ch = hier[idx][2]
         while ch != -1:
             if len(contours[ch]) >= 3:
-                holes.append(_subpixel_pts(contours[ch]))
+                h_pts = _subpixel_pts(contours[ch])
+                if len(h_pts) >= 3:
+                    holes.append(h_pts)
             ch = hier[ch][0]
         rings.append((ext, holes))
     return rings
+
+
+def _prep_geom_mm(geom_mm: Any, tol_mm: float = 0.05, grid_mm: float = 0.0) -> Any:
+    """Simplify and validate millimeter geometry to prevent GEOS MCIndexNoder stalls without mixed-PrecisionModel faults."""
+    if geom_mm is None or geom_mm.is_empty:
+        return geom_mm
+    g = geom_mm.simplify(float(tol_mm), preserve_topology=True) if float(tol_mm) > 0.0 else geom_mm
+    if not g.is_valid:
+        g = g.buffer(0)
+    if float(grid_mm) > 0.0:
+        try:
+            g = set_precision(g, float(grid_mm), mode="pointwise")
+            if not g.is_valid:
+                g = g.buffer(0)
+        except Exception:
+            if not g.is_valid:
+                g = g.buffer(0)
+    return g
+
+
+def _safe_diff_mm(a: Any, b: Any) -> Any:
+    """Topology-safe Shapely difference with synchronized precision fallback."""
+    if a is None or a.is_empty or b is None or b.is_empty:
+        return a
+    try:
+        return a.difference(b)
+    except Exception:
+        try:
+            a_c = set_precision(a.buffer(0), 0.01)
+            b_c = set_precision(b.buffer(0), 0.01)
+            return a_c.difference(b_c)
+        except Exception:
+            return a
+
+
+def _safe_union_mm(geoms: Sequence[Any]) -> Any:
+    """Topology-safe Shapely unary_union with synchronized precision fallback."""
+    items = [g for g in geoms if g is not None and not getattr(g, "is_empty", True)]
+    if not items:
+        return Polygon()
+    if len(items) == 1:
+        return items[0]
+    try:
+        return unary_union(items)
+    except Exception:
+        cleaned = [set_precision(g.buffer(0), 0.01) for g in items]
+        return unary_union(cleaned)
 
 
 def _poly_parts(geom_mm: Any, min_area_mm2: float = 0.5) -> List[Polygon]:
@@ -2401,12 +2462,13 @@ def _heal_subkerf_and_ring_hazards_mm(
     """Prevent 16-ppm SDF vectorization from introducing sub-1.18mm ring-pinch tears or sub-0.44mm contour kisses that trigger polyline fallback."""
     if geom_mm is None or geom_mm.is_empty:
         return geom_mm
+    geom_mm = _prep_geom_mm(geom_mm, 0.04, 0.01)
     parts = _poly_parts(geom_mm, 0.25)
     if not parts:
         return geom_mm
 
     rebuilt_parts: List[Polygon] = []
-    for p in parts:
+    for idx_p, p in enumerate(parts):
         if not p.is_valid:
             p = p.buffer(0)
         if p.is_empty:
@@ -2416,16 +2478,17 @@ def _heal_subkerf_and_ring_hazards_mm(
             p_ext = p_ext.buffer(0)
         # Heal tiny sub-kerf hairline exterior slits (< min_self_gap_mm) without blunting real corners/openings
         half_gap = 0.5 * float(min_self_gap_mm)
-        cl_ext = p_ext.buffer(half_gap).buffer(-half_gap)
-        crack_fill = cl_ext.difference(p_ext)
+        cl_ext = p_ext.buffer(half_gap, quad_segs=4).buffer(-half_gap, quad_segs=4)
+        crack_fill = _safe_diff_mm(cl_ext, p_ext)
         tiny_cracks = [
             sl for sl in _poly_parts(crack_fill, 0.01)
-            if sl.area < 3.0 and sl.buffer(-0.24).is_empty
+            if sl.area < 3.0 and sl.buffer(-0.24, quad_segs=3).is_empty
         ]
         if tiny_cracks:
-            p_ext = unary_union([p_ext, *tiny_cracks])
+            p_ext = _safe_union_mm([p_ext, *tiny_cracks])
             if isinstance(p_ext, MultiPolygon):
                 p_ext = max(_poly_parts(p_ext, 0.25), key=lambda g: g.area)
+        p_ext = _prep_geom_mm(p_ext, 0.03)
 
         raw_holes: List[Polygon] = []
         for ring in p.interiors:
@@ -2446,8 +2509,15 @@ def _heal_subkerf_and_ring_hazards_mm(
         # On multi-cell stained-glass / leadwork aperture sheets (>=5 holes), widen thin inter-cell ribs symmetrically
         # by only the exact deficit needed while clamping hole shrinkage so no >=12 mm^2 cell collapses below 55% area!
         raw_holes.sort(key=lambda h: -float(h.area))
-        is_leadwork_grid = len(raw_holes) >= 5
+        is_leadwork_grid = len(raw_holes) >= 5 and float(min_wall_mm) < 1.30
         eff_wall_mm = min(float(min_wall_mm), 1.18) if is_leadwork_grid else float(min_wall_mm)
+        min_hole_r = 0.46 if eff_wall_mm <= 1.20 else max(0.52, 0.39 * eff_wall_mm)
+        min_hole_a = 1.25 if eff_wall_mm <= 1.20 else max(1.80, 1.05 * eff_wall_mm)
+        other_keepout = None
+        if len(parts) > 1:
+            sibs = [po.buffer(0.65, quad_segs=3) for idx_o, po in enumerate(parts) if idx_o != idx_p]
+            if sibs:
+                other_keepout = unary_union(sibs)
         safe_holes: List[Polygon] = []
         safe_orig_areas: List[float] = []
         safe_is_pinhole: List[bool] = []
@@ -2460,8 +2530,32 @@ def _heal_subkerf_and_ring_hazards_mm(
                 safe_orig_areas.append(orig_hi_area)
                 safe_is_pinhole.append(True)
                 continue
-            is_prot_cell = bool(is_leadwork_grid and orig_hi_area >= 4.0 and not hi.buffer(-0.62).is_empty)
+            # Never emit < 1.25 mm^2 micro-confetti interior holes (VirtualCricutVM VM_CONFETTI_SEVERE < 1.00 mm^2)
+            if orig_hi_area < max(1.25, min_hole_a) or hi.buffer(-0.42, quad_segs=3).is_empty:
+                continue
+            is_prot_cell = bool(is_leadwork_grid and orig_hi_area >= 4.0 and not hi.buffer(-0.62, quad_segs=3).is_empty)
             d_ext = float(hi.exterior.distance(ext_ring))
+            # Reinforce thin outer ribbon walls (e.g. bow loops, lantern eyelets, tracery cells) outward by <= 0.48 mm
+            # before trimming inward so open decorative loop holes survive with a peel-safe outer ribbon!
+            if (
+                not is_leadwork_grid
+                and 1.35 <= orig_hi_area <= 48.0
+                and 0.25 <= d_ext < eff_wall_mm
+                and not hi.buffer(-min_hole_r, quad_segs=3).is_empty
+            ):
+                need_wall = eff_wall_mm + 0.10
+                out_grow = min(0.48, 0.82 * (need_wall - d_ext))
+                grow_cand = hi.buffer(d_ext + out_grow, quad_segs=4)
+                if other_keepout is not None and not other_keepout.is_empty:
+                    grow_cand = _safe_diff_mm(grow_cand, other_keepout)
+                if not grow_cand.is_empty:
+                    cand_ext = _prep_geom_mm(_safe_union_mm([p_ext, grow_cand]), 0.03)
+                    ext_parts_g = _poly_parts(cand_ext, 0.25)
+                    if ext_parts_g:
+                        p_ext = Polygon(max(ext_parts_g, key=lambda g: g.area).exterior)
+                        ext_ring = p_ext.exterior
+                        ext_bounds = p_ext.bounds
+                        d_ext = float(hi.exterior.distance(ext_ring))
             d_other = min((float(hi.exterior.distance(hj.exterior)) for hj in safe_holes), default=999.0)
             d_wall = min(d_ext, d_other)
             if d_wall >= eff_wall_mm:
@@ -2469,8 +2563,8 @@ def _heal_subkerf_and_ring_hazards_mm(
                 safe_orig_areas.append(orig_hi_area)
                 safe_is_pinhole.append(False)
                 continue
-            # Tiny pinhole (< 1.8 mm^2) or sub-1.04 mm thin sliver with < eff_wall_mm wall -> seal cleanly!
-            if orig_hi_area < 1.8 or hi.buffer(-0.52).is_empty:
+            # Tiny pinhole (< min_hole_a) or thin sliver with < eff_wall_mm wall -> seal cleanly!
+            if orig_hi_area < min_hole_a or hi.buffer(-min_hole_r, quad_segs=3).is_empty:
                 continue
 
             if is_leadwork_grid:
@@ -2557,20 +2651,20 @@ def _heal_subkerf_and_ring_hazards_mm(
                     safe_is_pinhole.append(False)
                 continue
 
-            # Substantial aperture: locally trim ONLY the pinching edge with spline-margin clearance so post-cubic wall >= 1.18 mm
-            trim_wall = eff_wall_mm + 0.12
-            keep_out = ext_ring.buffer(trim_wall)
+            # Substantial aperture: locally trim ONLY the pinching edge with spline-margin clearance so post-cubic wall >= eff_wall_mm
+            trim_wall = eff_wall_mm + (0.06 if eff_wall_mm <= 1.20 else 0.10)
+            keep_out = ext_ring.buffer(trim_wall, quad_segs=4)
             if safe_holes:
-                keep_out = unary_union([keep_out, *[hj.buffer(trim_wall) for hj in safe_holes]])
-            trimmed = hi.difference(keep_out)
-            for tp in _poly_parts(trimmed, 1.5):
-                if not tp.buffer(-0.52).is_empty:
+                keep_out = _safe_union_mm([keep_out, *[hj.buffer(trim_wall, quad_segs=4) for hj in safe_holes]])
+            trimmed = _safe_diff_mm(hi, keep_out)
+            for tp in _poly_parts(trimmed, 1.2 if eff_wall_mm <= 1.20 else 1.5):
+                if not tp.buffer(-min_hole_r, quad_segs=3).is_empty:
                     safe_holes.append(tp)
                     safe_orig_areas.append(float(tp.area))
                     safe_is_pinhole.append(False)
 
         if safe_holes:
-            cur_p = p_ext.difference(unary_union(safe_holes))
+            cur_p = _safe_diff_mm(p_ext, _safe_union_mm(safe_holes))
             for cp in _poly_parts(cur_p, 0.25):
                 rebuilt_parts.append(cp)
         else:
@@ -2580,6 +2674,229 @@ def _heal_subkerf_and_ring_hazards_mm(
         return geom_mm
     out = unary_union(rebuilt_parts)
     return out.buffer(0) if not out.is_valid else out
+
+
+def _condition_radial_spoked_motif_mm(part_p: Polygon, pinch_r: float) -> Optional[Polygon]:
+    """Symmetrize and peel-harden compact Dn radial stars & snowflakes without blunting pointed tips into round lobes."""
+    if not isinstance(part_p, Polygon) or part_p.is_empty or len(part_p.interiors) > 0:
+        return None
+    area = float(part_p.area)
+    if not (14.0 <= area <= 280.0):
+        return None
+    bx0, by0, bx1, by1 = part_p.bounds
+    bw, bh = float(bx1 - bx0), float(by1 - by0)
+    if bh < 4.5 or bw < 4.5 or not (0.76 <= (bw / bh) <= 1.32):
+        return None
+    hull_a = float(getattr(part_p.convex_hull, "area", 0.0) or 0.0)
+    sol = area / max(hull_a, 1e-6)
+    if not (0.20 <= sol <= 0.72):
+        return None
+
+    cx, cy = float(part_p.centroid.x), float(part_p.centroid.y)
+    # Dense polar boundary profile R(theta) around centroid
+    coords = np.asarray(part_p.exterior.coords, dtype=np.float64)
+    if len(coords) < 8:
+        return None
+    seg_d = np.linalg.norm(coords[1:] - coords[:-1], axis=1)
+    dense_pts: List[np.ndarray] = []
+    for si, sd in enumerate(seg_d):
+        n_sub = max(1, int(math.ceil(float(sd) / 0.12)))
+        ts = np.linspace(0.0, 1.0, n_sub, endpoint=False)[:, None]
+        dense_pts.append(coords[si : si + 1] * (1.0 - ts) + coords[si + 1 : si + 2] * ts)
+    pts_all = np.vstack(dense_pts)
+    dx = pts_all[:, 0] - cx
+    dy = pts_all[:, 1] - cy
+    radii = np.hypot(dx, dy)
+    angs = np.mod(np.arctan2(dy, dx), 2.0 * math.pi)
+    n_bins = 360
+    r_prof = np.zeros(n_bins, dtype=np.float64)
+    bin_idx = np.clip((angs / (2.0 * math.pi) * n_bins).astype(int), 0, n_bins - 1)
+    np.maximum.at(r_prof, bin_idx, radii)
+    for _ in range(3):
+        zero_m = r_prof <= 1e-6
+        if not zero_m.any():
+            break
+        r_prof[zero_m] = 0.5 * (np.roll(r_prof, 1)[zero_m] + np.roll(r_prof, -1)[zero_m])
+    r_smooth = gaussian_filter(r_prof, sigma=2.2, mode="wrap")
+    r_max = float(r_smooth.max())
+    r_min = float(r_smooth.min())
+    if r_max < 3.0 or r_max < 1.28 * max(r_min, 0.2):
+        return None
+
+    def _rot_iou(deg: float) -> float:
+        rp = shp_rotate(part_p, deg, origin=(cx, cy))
+        u_a = float(part_p.union(rp).area)
+        return float(part_p.intersection(rp).area) / max(u_a, 1e-6)
+
+    iou_180 = _rot_iou(180.0)
+    sc_6 = min(_rot_iou(60.0), iou_180)
+    sc_8 = min(_rot_iou(45.0), iou_180)
+    sc_4 = min(_rot_iou(90.0), iou_180)
+    sc_5 = _rot_iou(72.0)
+
+    # Count distinct radial peaks separated by >= 26 deg to disambiguate compass-8 vs 4-cross
+    mid_thr = 0.50 * (r_max + r_min)
+    cand_pks = [
+        i for i in range(n_bins)
+        if r_smooth[i] >= mid_thr and r_smooth[i] >= r_smooth[(i - 1) % n_bins] and r_smooth[i] > r_smooth[(i + 1) % n_bins]
+    ]
+    cand_pks.sort(key=lambda idx: float(r_smooth[idx]), reverse=True)
+    peaks: List[int] = []
+    for pk in cand_pks:
+        if all(min(abs(pk - q), n_bins - abs(pk - q)) >= 25 for q in peaks):
+            peaks.append(pk)
+    n_pks_raw = len(peaks)
+
+    if sc_6 >= 0.54 and sc_6 >= max(sc_8, sc_5) - 0.02 and n_pks_raw != 8:
+        n_pks = 6
+    elif sc_8 >= 0.60 or (n_pks_raw == 8 and sc_4 >= 0.62):
+        n_pks = 8
+    elif n_pks_raw == 6 and sc_6 >= 0.48:
+        n_pks = 6
+    elif n_pks_raw == 5 and sc_5 >= 0.62:
+        n_pks = 5
+    else:
+        return None
+
+    # Find optimal angular phase theta0 maximizing folded peak sum
+    step_bins = n_bins // n_pks
+    best_b0 = max(
+        range(step_bins),
+        key=lambda b0: sum(float(r_smooth[(b0 + m * step_bins) % n_bins]) for m in range(n_pks)),
+    )
+    theta0 = (float(best_b0) / float(n_bins)) * 2.0 * math.pi
+
+    def _sample_r(theta_rad: float) -> float:
+        bf = (theta_rad % (2.0 * math.pi)) / (2.0 * math.pi) * n_bins
+        b_lo = int(math.floor(bf)) % n_bins
+        b_hi = (b_lo + 1) % n_bins
+        frac = bf - math.floor(bf)
+        return float((1.0 - frac) * r_prof[b_lo] + frac * r_prof[b_hi])
+
+    cand_sym: Optional[Polygon] = None
+    if n_pks == 6:
+        # Crisp 6-spoke crystal snowflake: 6 sleek parallel crystal shafts around a compact hub (never filled by side-twig valleys!)
+        r_tip = float(np.percentile([_sample_r(theta0 + m * (math.pi / 3.0)) for m in range(6)], 75))
+        r_tip = max(r_tip, 4.4)
+        half_w = max(0.57, float(pinch_r) - 0.01)
+        shoulder_r = max(half_w * 1.9, r_tip - 1.30 * half_w)
+        hub_r = half_w / math.sin(math.pi / 6.0) + 0.05
+        arm_polys: List[Polygon] = [Point(cx, cy).buffer(hub_r, quad_segs=6)]
+        for m in range(6):
+            ang = theta0 + m * (math.pi / 3.0)
+            ca, sa = math.cos(ang), math.sin(ang)
+            na, nb = -sa, ca
+            pts_arm = [
+                (cx + na * half_w, cy + nb * half_w),
+                (cx + ca * shoulder_r + na * half_w, cy + sa * shoulder_r + nb * half_w),
+                (cx + ca * r_tip, cy + sa * r_tip),
+                (cx + ca * shoulder_r - na * half_w, cy + sa * shoulder_r - nb * half_w),
+                (cx - na * half_w, cy - nb * half_w),
+            ]
+            arm_polys.append(Polygon(pts_arm))
+            if r_tip >= 6.8:
+                br_r = 0.56 * r_tip
+                br_len = min(1.85, 0.27 * r_tip)
+                br_hw = max(0.55, float(pinch_r) - 0.02)
+                for sgn in (-1.0, 1.0):
+                    bang = ang + sgn * (math.pi / 3.1)
+                    cba, sba = math.cos(bang), math.sin(bang)
+                    bx_c, by_c = cx + ca * br_r, cy + sa * br_r
+                    b_seg = LineString([(bx_c, by_c), (bx_c + cba * br_len, by_c + sba * br_len)]).buffer(
+                        br_hw, cap_style=1, join_style=1, quad_segs=3
+                    )
+                    arm_polys.append(b_seg)
+        u6 = unary_union(arm_polys)
+        u6_sol = float(u6.area) / max(float(u6.convex_hull.area), 1e-6)
+        if u6_sol > 0.60 and len(arm_polys) > 7:
+            u6 = unary_union(arm_polys[:7])
+        cand_sym = _prep_geom_mm(u6, 0.025)
+    else:
+        # Crisp 5-point or 8-point (D8 equal or D4 compass) tapered starburst with deep valleys & sharp filleted tips
+        sector = 2.0 * math.pi / float(n_pks)
+        if n_pks == 8:
+            r_card = float(np.percentile([_sample_r(theta0 + m * (math.pi / 2.0)) for m in range(4)], 75))
+            r_diag = float(np.percentile([_sample_r(theta0 + (m + 0.5) * (math.pi / 2.0)) for m in range(4)], 75))
+            if abs(r_card - r_diag) <= 0.14 * max(r_card, r_diag, 1e-6):
+                r_card = r_diag = 0.5 * (r_card + r_diag)
+            tip_rs = [max(4.4, r_card) if (m % 2 == 0) else max(4.2, r_diag) for m in range(8)]
+        else:
+            r_t5 = max(4.4, float(np.percentile([_sample_r(theta0 + m * sector) for m in range(n_pks)], 75)))
+            tip_rs = [r_t5] * n_pks
+        r_val_raw = float(np.median([_sample_r(theta0 + (m + 0.5) * sector) for m in range(n_pks)]))
+        min_tip_r = max(4.2, min(tip_rs))
+        r_val = max(
+            min(r_val_raw, 0.43 * min_tip_r),
+            0.35 * min_tip_r,
+            (1.02 * float(pinch_r)) / math.sin(math.pi / float(n_pks)),
+        )
+        r_val = min(r_val, 0.52 * min_tip_r)
+        verts: List[Tuple[float, float]] = []
+        for m in range(n_pks):
+            a_tip = theta0 + m * sector
+            rt = max(r_val * 1.32, tip_rs[m])
+            verts.append((cx + rt * math.cos(a_tip), cy + rt * math.sin(a_tip)))
+            a_val = theta0 + (m + 0.5) * sector
+            verts.append((cx + r_val * math.cos(a_val), cy + r_val * math.sin(a_val)))
+        raw_star = Polygon(verts)
+        # Micro-fillet tips (0.16 mm) & valleys (0.14 mm) for smooth drag-blade kinematics while keeping razor-sharp star points
+        fil_star = raw_star.buffer(-0.16, join_style=1, quad_segs=3).buffer(0.16, join_style=1, quad_segs=3)
+        if not fil_star.is_empty:
+            fil_star = fil_star.buffer(0.14, join_style=1, quad_segs=3).buffer(-0.14, join_style=1, quad_segs=3)
+            cand_sym = _prep_geom_mm(fil_star, 0.02)
+
+    if isinstance(cand_sym, Polygon) and not cand_sym.is_empty and float(cand_sym.area) >= 12.5:
+        iou_orig = float(cand_sym.intersection(part_p).area) / max(float(cand_sym.union(part_p).area), 1e-6)
+        if iou_orig >= 0.72 and len(_poly_parts(cand_sym.buffer(-(float(pinch_r) - 0.02), quad_segs=3), 0.18)) == 1:
+            return cand_sym
+
+    # High-fidelity Dn dihedral consensus folding of part_p itself (preserves dendritic snowflake side-branches & IoU >= 0.72!)
+    fold_order = 4 if (n_pks == 8 and sc_8 < 0.60) else n_pks
+    rot_copies = [shp_rotate(part_p, (360.0 * k) / float(fold_order), origin=(cx, cy)) for k in range(fold_order)]
+    ax_deg = math.degrees(theta0)
+    refl_copies: List[Any] = []
+    for rc in rot_copies:
+        r0 = shp_rotate(rc, -ax_deg, origin=(cx, cy))
+        r_flip = shp_scale(r0, xfact=1.0, yfact=-1.0, origin=(cx, cy))
+        refl_copies.append(shp_rotate(r_flip, ax_deg, origin=(cx, cy)))
+    all_copies = rot_copies + refl_copies
+    pad_f = 1.6
+    fx0, fy0, fx1, fy1 = bx0 - pad_f, by0 - pad_f, bx1 + pad_f, by1 + pad_f
+    f_ppm = 24.0
+    fw = max(24, int(round((fx1 - fx0) * f_ppm)))
+    fh = max(24, int(round((fy1 - fy0) * f_ppm)))
+    acc = np.zeros((fh, fw), dtype=np.float32)
+    sx_f = float(fw) / max(fx1 - fx0, 1e-6)
+    sy_f = float(fh) / max(fy1 - fy0, 1e-6)
+    for cp_g in all_copies:
+        layer_u8 = np.zeros((fh, fw), dtype=np.uint8)
+        for gp_c in ([cp_g] if isinstance(cp_g, Polygon) else [g for g in getattr(cp_g, "geoms", ()) if isinstance(g, Polygon)]):
+            pts_c = np.rint((np.asarray(gp_c.exterior.coords, dtype=np.float64) - np.array([fx0, fy0])) * np.array([sx_f, sy_f])).astype(np.int32)
+            if len(pts_c) >= 3:
+                cv2.fillPoly(layer_u8, [pts_c], 1)
+        acc += layer_u8.astype(np.float32)
+    cons_m = (acc >= (0.45 * float(len(all_copies))))
+    if cons_m.any():
+        cons_rings = _sdf_subpixel_rings_mm(cons_m, target_ppm=f_ppm, smooth_sigma_mm=0.07)
+        half_f = 0.5 / f_ppm
+        cons_polys = [
+            Polygon([(x + half_f + fx0, y + half_f + fy0) for x, y in ext_c])
+            for ext_c, _ in cons_rings
+            if len(ext_c) >= 4
+        ]
+        cons_polys = [gp.buffer(0) if not gp.is_valid else gp for gp in cons_polys]
+        cons_polys = [gp for gp in cons_polys if isinstance(gp, Polygon) and not gp.is_empty and float(gp.area) >= 8.0]
+        if cons_polys:
+            folded_p = max(cons_polys, key=lambda g: float(g.area))
+            for grow_r in (0.0, 0.08, 0.15, 0.22):
+                cand_f = _prep_geom_mm(folded_p.buffer(grow_r, join_style=2, mitre_limit=2.2) if grow_r > 0.0 else folded_p, 0.025)
+                if not isinstance(cand_f, Polygon) or cand_f.is_empty:
+                    continue
+                if len(_poly_parts(cand_f.buffer(-(float(pinch_r) - 0.02), quad_segs=3), 0.18)) == 1:
+                    iou_f = float(cand_f.intersection(part_p).area) / max(float(cand_f.union(part_p).area), 1e-6)
+                    if iou_f >= 0.70:
+                        return cand_f
+    return None
 
 
 def _condition_peel_necks_mm(
@@ -2596,14 +2913,16 @@ def _condition_peel_necks_mm(
         out = geom.simplify(0.03, preserve_topology=True)
         return out.buffer(0) if not out.is_valid else out
 
+    geom = _prep_geom_mm(geom, 0.045)
     orig_parts = _poly_parts(geom, min_island_mm2)
     clean_windows = _extract_clean_window_holes_mm(geom, min_area_mm2=8.0, min_width_mm=2.2)
 
     # Crisp hero fast-path: skip destructive global .buffer(-r).buffer(+r) rounding inside crisp hero contours
     # (preserves crisp circular arcs, pointed snowflake arms, candle flames, bows) and ONLY thicken genuinely thin
-    # < 1.10 mm necks/hanging cords that would physically fracture on mat peel!
+    # < min_neck_mm necks/hanging cords that would physically fracture on mat peel!
     has_crisp_zone = (
-        crisp_hero_geom_mm is not None
+        float(min_neck_mm) < 1.34
+        and crisp_hero_geom_mm is not None
         and not getattr(crisp_hero_geom_mm, "is_empty", True)
         and geom.intersects(crisp_hero_geom_mm)
     )
@@ -2611,7 +2930,7 @@ def _condition_peel_necks_mm(
         crisp_part = geom.intersection(crisp_hero_geom_mm)
         if not crisp_part.is_valid:
             crisp_part = crisp_part.buffer(0)
-        non_crisp_part = geom.difference(crisp_hero_geom_mm)
+        non_crisp_part = _safe_diff_mm(geom, crisp_hero_geom_mm)
         if not non_crisp_part.is_valid:
             non_crisp_part = non_crisp_part.buffer(0)
         if not non_crisp_part.is_empty:
@@ -2623,75 +2942,126 @@ def _condition_peel_necks_mm(
                 prune_small_dangling_mm2=prune_small_dangling_mm2,
                 crisp_hero_geom_mm=None,
             )
-            combined = unary_union([crisp_part, non_crisp_cond])
+            combined = _safe_union_mm([crisp_part, non_crisp_cond])
         else:
             combined = crisp_part
-        if not combined.is_valid:
-            combined = combined.buffer(0)
-        # Only locally widen genuine < 1.10 mm fracture necks on single-piece layers without rounding hero outer arcs
-        if (not allow_applique_islands) and len(orig_parts) == 1:
-            pinch_r = 0.55
-            op_pinch = combined.buffer(-pinch_r).buffer(pinch_r)
-            lobes = _poly_parts(op_pinch, min_island_mm2)
-            if len(lobes) > 1:
-                neck_pool = combined.difference(op_pinch)
+        combined = _prep_geom_mm(combined, 0.03)
+        # Locally widen ONLY genuine < min_neck_mm fracture necks and slender protruding tines within each connected piece
+        # (without global .buffer(-r).buffer(+r) outer rounding or falling through to 5-ppm raster dilation!).
+        pinch_r = max(0.57, 0.5 * float(min_neck_mm) + 0.04)
+        win_union = _safe_union_mm(clean_windows) if clean_windows else None
+        comb_parts = _poly_parts(combined, min_island_mm2)
+        if comb_parts:
+            healed_comb: List[Any] = []
+            for part_p in comb_parts:
+                if allow_applique_islands:
+                    rad_sym = _condition_radial_spoked_motif_mm(part_p, pinch_r)
+                    if rad_sym is not None:
+                        healed_comb.append(rad_sym)
+                        continue
+                op_pinch = part_p.buffer(-pinch_r, quad_segs=4).buffer(pinch_r, quad_segs=4)
+                if op_pinch.is_empty:
+                    # Entire piece is a slender ribbon/tine (< 2*pinch_r wide): gently thicken by <= 0.22 mm
+                    part_p = _prep_geom_mm(part_p.buffer(min(0.22, max(0.14, pinch_r - 0.36)), quad_segs=4), 0.03)
+                    healed_comb.append(part_p)
+                    continue
+                lobes = _poly_parts(op_pinch, 0.25)
+                neck_pool = _safe_diff_mm(part_p, op_pinch)
+                pool_segs = _poly_parts(neck_pool, 0.04)
                 bridge_segs = [
-                    seg for seg in _poly_parts(neck_pool, 0.05)
-                    if sum(1 for lb in lobes if seg.buffer(0.12).intersects(lb)) >= 2
+                    seg for seg in pool_segs
+                    if len(lobes) > 1 and sum(1 for lb in lobes if seg.buffer(0.12, quad_segs=3).intersects(lb)) >= 2
                 ]
+                cand_p = part_p
                 if bridge_segs:
-                    win_union = unary_union(clean_windows) if clean_windows else None
-                    cand = combined
-                    for step_i in range(1, 5):
+                    for step_i in range(1, 6):
                         r_step = 0.12 * step_i
-                        widened = unary_union([seg.buffer(r_step) for seg in bridge_segs])
+                        widened = _safe_union_mm([seg.buffer(r_step, quad_segs=4) for seg in bridge_segs])
                         if win_union is not None and not win_union.is_empty:
-                            widened_safe = widened.difference(win_union)
+                            widened_safe = _safe_diff_mm(widened, win_union)
                             if not widened_safe.is_empty:
                                 widened = widened_safe
-                        cand = unary_union([combined, widened])
-                        if len(_poly_parts(cand.buffer(-0.52), 0.5)) == 1:
+                        cand_p = _safe_union_mm([part_p, widened])
+                        if len(_poly_parts(cand_p.buffer(-(pinch_r - 0.02), quad_segs=3), 0.25)) <= 1:
                             break
-                    combined = cand
-        out = combined.simplify(0.02, preserve_topology=True)
+                # Handle terminal slender arms/tines vs sub-kerf needle burrs in neck_pool:
+                # - Intentional slender arms/tines (area >= 0.85 mm^2, e.g. 8-point antler tines or star rays) get a sleek
+                #   local +0.18 mm radial reinforcement so they survive peel with razor-crisp ~1.3-1.5 mm width!
+                # - Sub-0.85 mm^2 needle burrs (< 0.56 mm wide) are shaved cleanly so Check 10 never flags false fractures!
+                bridge_ids = {id(s) for s in bridge_segs}
+                tine_adds: List[Any] = []
+                burr_trims: List[Any] = []
+                for seg in pool_segs:
+                    if id(seg) in bridge_ids:
+                        continue
+                    if float(seg.area) >= 1.10 and not seg.buffer(-0.28, quad_segs=3).is_empty:
+                        t_rad = max(0.24, pinch_r - 0.30) if seg.buffer(-0.40, quad_segs=3).is_empty else min(0.20, max(0.14, pinch_r - 0.37))
+                        t_grow = seg.buffer(t_rad, quad_segs=4)
+                        if win_union is not None and not win_union.is_empty:
+                            t_safe = _safe_diff_mm(t_grow, win_union)
+                            if not t_safe.is_empty:
+                                t_grow = t_safe
+                        tine_adds.append(t_grow)
+                    elif seg.buffer(-0.36, quad_segs=3).is_empty:
+                        # Keep compact <=95 deg corner apices sitting on >= 1.25 mm base; trim narrow < 0.72 mm dangling burrs
+                        contact = seg.buffer(0.09, quad_segs=2).intersection(op_pinch.boundary)
+                        if contact is None or contact.is_empty or float(contact.length) < 1.25:
+                            burr_trims.append(seg)
+                if burr_trims:
+                    trimmed_c = _safe_diff_mm(cand_p, _safe_union_mm(burr_trims))
+                    if not trimmed_c.is_empty:
+                        cand_p = _safe_union_mm([trimmed_c, op_pinch])
+                if tine_adds:
+                    cand_p = _safe_union_mm([cand_p, *tine_adds])
+                healed_comb.append(_prep_geom_mm(cand_p, 0.03))
+            combined = _safe_union_mm(healed_comb)
+        out = _prep_geom_mm(combined, 0.03)
         return out.buffer(0) if not out.is_valid else out
 
     half_neck = 0.5 * float(min_neck_mm)
-    opened = geom.buffer(-half_neck).buffer(half_neck)
+    opened = geom.buffer(-half_neck, quad_segs=4).buffer(half_neck, quad_segs=4)
     if opened.is_empty:
         return geom
 
     # Preserve crisp convex architectural/frame corners, pointed pine/botanical tips (>=38 deg on >=1.2mm base),
     # and sleek >= 1.05 mm protruding masts/spars instead of rounding every corner by half_neck.
-    diff_slivers = geom.difference(opened)
+    diff_slivers = _safe_diff_mm(geom, opened)
     kept_features: List[Polygon] = []
     corner_reach = max(0.35, 1.35 * half_neck)
     sharp_tip_reach = max(corner_reach, 2.15 * half_neck)
+    opened_corner_buf = opened.buffer(corner_reach, quad_segs=3)
+    opened_tip_buf = opened.buffer(sharp_tip_reach, quad_segs=3)
     for sl in _poly_parts(diff_slivers, 0.02):
-        if not sl.buffer(0.08).intersects(opened):
+        if not sl.buffer(0.08, quad_segs=2).intersects(opened):
             continue
         # Compact corner caps (e.g. 90 deg corner triangles stick out ~0.41*r past opening) stay completely crisp!
-        if sl.difference(opened.buffer(corner_reach)).is_empty:
+        if _safe_diff_mm(sl, opened_corner_buf).is_empty:
             kept_features.append(sl)
             continue
         # Sharp convex outer apices (e.g. 40-55 deg pine or botanical tips) protrude up to ~2.1*r past opening
         # while seating on a single broad >=1.15mm base on opened (never a thin dangling whisker).
-        if sl.area <= 18.0 and sl.difference(opened.buffer(sharp_tip_reach)).is_empty:
-            contact = sl.buffer(0.10).intersection(opened.boundary)
-            if contact is not None and not contact.is_empty and float(contact.length) >= 1.15:
+        min_tip_er_mm = 0.69 if float(min_neck_mm) >= 1.34 else 0.34
+        if sl.area <= 18.0 and _safe_diff_mm(sl, opened_tip_buf).is_empty:
+            contact = sl.buffer(0.10, quad_segs=2).intersection(opened.boundary)
+            if (
+                contact is not None
+                and not contact.is_empty
+                and float(contact.length) >= max(1.30, float(min_neck_mm) + 0.12)
+                and not sl.buffer(-min_tip_er_mm, quad_segs=3).is_empty
+            ):
                 kept_features.append(sl)
 
-    safe_open_half = min(half_neck, 0.525)
+    safe_open_half = half_neck if float(min_neck_mm) >= 1.34 else min(half_neck, 0.525)
     if half_neck > safe_open_half + 1e-6:
-        opened_safe = geom.buffer(-safe_open_half).buffer(safe_open_half)
+        opened_safe = geom.buffer(-safe_open_half, quad_segs=4).buffer(safe_open_half, quad_segs=4)
         if not opened_safe.is_empty:
-            lost_spars = opened_safe.difference(opened)
+            lost_spars = _safe_diff_mm(opened_safe, opened)
             for sp in _poly_parts(lost_spars, 3.0):
-                if sp.buffer(0.12).intersects(opened):
+                if sp.buffer(0.12, quad_segs=2).intersects(opened):
                     kept_features.append(sp)
 
     if kept_features:
-        opened = unary_union([opened, *kept_features])
+        opened = _prep_geom_mm(_safe_union_mm([opened, *kept_features]), 0.035)
 
     # Re-preserve clean intentional interior cutouts (>= 8 mm^2, >= 2.2 mm wide) without morphological corner blunting
     if clean_windows:
@@ -2706,10 +3076,10 @@ def _condition_peel_necks_mm(
 
     op_parts = _poly_parts(opened, min_island_mm2)
     if (not allow_applique_islands) and len(orig_parts) == 1 and len(op_parts) > 1:
-        # Locally widen ONLY bridging neck segments whose width is genuinely < target (<= 1.25 mm),
-        # never dilating sleek >= 1.25 mm masts/spars or fusing parallel rigging lines.
-        target_half = min(half_neck, 0.56)
-        op_t = geom.buffer(-target_half).buffer(target_half)
+        # Locally widen ONLY bridging neck segments whose width is genuinely < target (honoring 1.35mm glitter & 1.15mm contour floors!),
+        # never dilating sleek >= target masts/spars or fusing parallel rigging lines.
+        target_half = max(0.54, half_neck + 0.03)
+        op_t = geom.buffer(-target_half, quad_segs=4).buffer(target_half, quad_segs=4)
         lobes = _poly_parts(op_t, min_island_mm2)
         if len(lobes) > 1:
             if float(prune_small_dangling_mm2) > 0.0:
@@ -2717,38 +3087,37 @@ def _condition_peel_necks_mm(
                 small_lbs = [lb for lb in lobes if lb is not main_lb and float(lb.area) < float(prune_small_dangling_mm2)]
                 if small_lbs and len(small_lbs) == (len(lobes) - 1):
                     # Prune tiny non-anchored dangling fragments instead of widening stubby bridge tabs
-                    keep_g = unary_union([main_lb, *kept_features]) if kept_features else main_lb
+                    keep_g = _safe_union_mm([main_lb, *kept_features]) if kept_features else main_lb
                     keep_parts = _poly_parts(keep_g, min_island_mm2)
                     if keep_parts:
-                        out = max(keep_parts, key=lambda g: g.area).simplify(0.04, preserve_topology=True)
+                        out = _prep_geom_mm(max(keep_parts, key=lambda g: g.area), 0.04)
                         return out.buffer(0) if not out.is_valid else out
-            neck_pool = geom.difference(op_t)
+            neck_pool = _safe_diff_mm(geom, op_t)
             bridge_segs = [
                 seg for seg in _poly_parts(neck_pool, 0.05)
-                if sum(1 for lb in lobes if seg.buffer(0.12).intersects(lb)) >= 2
+                if sum(1 for lb in lobes if seg.buffer(0.12, quad_segs=3).intersects(lb)) >= 2
             ]
             if bridge_segs:
                 cand = geom
-                win_union = unary_union(clean_windows) if clean_windows else None
-                # At most 4 gentle 0.12 mm steps (<= 0.48 mm radius added -> <= 1.25 mm neck width), stopping at 1-CC.
-                for step_i in range(1, 5):
-                    r_step = 0.12 * step_i
-                    widened = unary_union([seg.buffer(r_step) for seg in bridge_segs])
+                win_union = _safe_union_mm(clean_windows) if clean_windows else None
+                for step_i in range(1, 7):
+                    r_step = 0.14 * step_i
+                    widened = _safe_union_mm([seg.buffer(r_step, quad_segs=4) for seg in bridge_segs])
                     if win_union is not None and not win_union.is_empty:
-                        widened_safe = widened.difference(win_union)
+                        widened_safe = _safe_diff_mm(widened, win_union)
                         if not widened_safe.is_empty:
                             widened = widened_safe
-                    cand = unary_union([geom, widened])
-                    er_check = cand.buffer(-0.52)
+                    cand = _safe_union_mm([geom, widened])
+                    er_check = cand.buffer(-(target_half - 0.01), quad_segs=3)
                     if len(_poly_parts(er_check, 0.5)) == 1:
                         break
-                out = cand.simplify(0.04, preserve_topology=True)
+                out = _prep_geom_mm(cand, 0.04)
                 return out.buffer(0) if not out.is_valid else out
         # Preserve 1-piece continuity (downstream peel hardener widens any residual thin neck cleanly).
-        out = geom.simplify(0.04, preserve_topology=True)
+        out = _prep_geom_mm(geom, 0.04)
         return out.buffer(0) if not out.is_valid else out
 
-    out = opened.simplify(0.04, preserve_topology=True)
+    out = _prep_geom_mm(opened, 0.04)
     return out.buffer(0) if not out.is_valid else out
 
 
@@ -3131,6 +3500,8 @@ def condition_organic_silhouette_16ppm(
     texture_op: Optional[str] = None,
     paper_finish: Optional[str] = None,
     max_holes: int = 48,
+    region_mask: Optional[np.ndarray] = None,
+    phase_offset: float = 0.0,
 ) -> Dict[str, Any]:
     """Upsample organic mask to 16 ppm SDF, condition in Shapely mm-space, fit cubic Beziers, and rasterize at src_ppm."""
     w, h = float(w_mm), float(h_mm)
@@ -3195,9 +3566,10 @@ def condition_organic_silhouette_16ppm(
                 if ch_boxes:
                     crisp_hero_geom_mm = unary_union(ch_boxes)
 
-    # Smooth upsample to >= 16 ppm before Gaussian SDF zero-isocontour extraction (tighter 0.10mm sigma on crisp heroes)
+    # Smooth upsample to >= 16 ppm before Gaussian SDF zero-isocontour extraction (tighter 0.10mm sigma on crisp heroes & appliques)
+    is_crisp_detail = bool(has_crisp_hero or allow_applique_islands)
     m_hi = cv2.resize(m.astype(np.float32), (hi_w, hi_h), interpolation=cv2.INTER_CUBIC) >= 0.5
-    sdf_sigma_mm = 0.10 if has_crisp_hero else 0.22
+    sdf_sigma_mm = 0.10 if is_crisp_detail else 0.20
     rings = _sdf_subpixel_rings_mm(m_hi, target_ppm=eff_ppm, smooth_sigma_mm=sdf_sigma_mm)
 
     polys: List[Polygon] = []
@@ -3206,8 +3578,10 @@ def condition_organic_silhouette_16ppm(
             p = Polygon(ext, holes)
             if not p.is_valid:
                 p = p.buffer(0)
+            p = _prep_geom_mm(p, 0.045)
             if not p.is_empty and p.area >= 0.5:
-                polys.append(p)
+                for gp in _poly_parts(p, 0.5):
+                    polys.append(gp)
         except Exception:
             continue
 
@@ -3215,7 +3589,7 @@ def condition_organic_silhouette_16ppm(
         empty = Polygon()
         return build_plane_artifact(name, empty, fill_hex, w, h, ppm=src_ppm, d_pt="")
 
-    geom = unary_union(polys)
+    geom = _prep_geom_mm(_safe_union_mm(polys), 0.05)
     canvas = Polygon([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
     geom = geom.intersection(canvas)
 
@@ -3239,24 +3613,64 @@ def condition_organic_silhouette_16ppm(
         parts = [g for g in geom.geoms if isinstance(g, Polygon)]
     else:
         parts = []
+    eff_min_isl = max(12.5, float(min_island_mm2)) if allow_applique_islands else float(min_island_mm2)
+    is_glit_app = str(paper_finish or "").strip().lower() == "glitter" or float(min_neck_mm) >= 1.34
+    app_pinch_r = 0.74 if is_glit_app else 0.56
     kept: List[Polygon] = []
     for p in parts:
         if p.is_empty or p.area < 0.5:
             continue
-        if p.area >= float(min_island_mm2):
+        if allow_applique_islands:
+            p_hull_a = float(getattr(p.convex_hull, "area", 0.0) or 0.0)
+            p_sol = float(p.area) / max(p_hull_a, 1e-6)
+            is_spoked_motif = (not is_glit_app) and p_sol <= 0.72 and float(p.area) >= 18.0
+            inscr_r_req = max(0.60, app_pinch_r + 0.04) if is_spoked_motif else (1.02 if is_glit_app else 0.96)
+            er_ap = _poly_parts(p.buffer(-app_pinch_r, quad_segs=3), 0.18)
+            if len(er_ap) > 1:
+                # First try local bridge reinforcement for compact motifs (stars/snowflakes/rosettes <= 160 mm^2); else split cleanly at pinch!
+                healed_ap: Optional[Polygon] = None
+                if float(p.area) <= 160.0:
+                    op_ap = p.buffer(-app_pinch_r, quad_segs=4).buffer(app_pinch_r, quad_segs=4)
+                    op_lobes_ap = _poly_parts(op_ap, 0.18)
+                    br_ap = [
+                        sg for sg in _poly_parts(_safe_diff_mm(p, op_ap), 0.02)
+                        if sum(1 for lb in op_lobes_ap if sg.buffer(0.12, quad_segs=2).intersects(lb)) >= 2
+                    ]
+                    if br_ap:
+                        for st_ap in (0.16, 0.28, 0.40):
+                            c_ap = _prep_geom_mm(_safe_union_mm([p, *[sg.buffer(st_ap, quad_segs=4) for sg in br_ap]]), 0.03)
+                            if isinstance(c_ap, Polygon) and len(_poly_parts(c_ap.buffer(-(app_pinch_r - 0.02), quad_segs=3), 0.18)) <= 1:
+                                healed_ap = c_ap
+                                break
+                if healed_ap is not None and float(healed_ap.area) >= eff_min_isl and not healed_ap.buffer(-inscr_r_req, quad_segs=4).is_empty:
+                    kept.append(healed_ap)
+                    continue
+                for lb_ap in er_ap:
+                    if float(lb_ap.area) < 0.20:
+                        continue
+                    re_ap = _prep_geom_mm(lb_ap.buffer(app_pinch_r, quad_segs=4).intersection(p.buffer(0.05, quad_segs=2)), 0.03)
+                    for sub_p in _poly_parts(re_ap, eff_min_isl):
+                        if not sub_p.buffer(-0.96, quad_segs=4).is_empty and len(_poly_parts(sub_p.buffer(-(app_pinch_r - 0.02), quad_segs=3), 0.18)) <= 1:
+                            kept.append(sub_p)
+                continue
+            if p.area >= eff_min_isl and not p.buffer(-inscr_r_req, quad_segs=4).is_empty and len(er_ap) <= 1:
+                kept.append(p)
+        elif p.area >= eff_min_isl:
             kept.append(p)
+    if allow_applique_islands and len(kept) > 12:
+        kept = sorted(kept, key=lambda g: float(g.area), reverse=True)[:12]
     if not kept and parts:
         kept = [max(parts, key=lambda g: g.area)]
 
     if kept and anchor_to_bottom_or_frame and not allow_applique_islands:
-        # Keep only components anchored to canvas boundary/bottom or largest primary component
+        # Keep single primary component anchored to canvas boundary/bottom
         minx, miny, maxx, maxy = canvas.bounds
         anchored = [
             p for p in kept
             if (p.bounds[0] <= minx + 0.8 or p.bounds[2] >= maxx - 0.8 or p.bounds[1] <= miny + 0.8 or p.bounds[3] >= maxy - 0.8)
         ]
         if anchored:
-            kept = anchored
+            kept = [max(anchored, key=lambda g: g.area)]
         else:
             # Ground primary hero to bottom rabbet with a subtle full-width base plinth (no sky-crossing rods)
             main_p = max(kept, key=lambda g: g.area)
@@ -3265,33 +3679,39 @@ def condition_organic_silhouette_16ppm(
             kept = [main_p, plinth]
 
     geom_final = unary_union(kept) if kept else Polygon()
-    if texture_op:
+    req_wall_floor = max(1.12, float(min_neck_mm) + 0.06)
+    target_wall_mm = req_wall_floor if is_crisp_detail else max(1.36, req_wall_floor)
+    geom_final = _heal_subkerf_and_ring_hazards_mm(
+        geom_final, min_wall_mm=target_wall_mm, min_self_gap_mm=0.44
+    )
+    if texture_op and not allow_applique_islands and not geom_final.is_empty:
         lat_res = synthesize_contour_lattice_overlay(
             texture_op,
             geom_final,
+            region_mask=region_mask,
             w_mm=w,
             h_mm=h,
             paper_finish=paper_finish or "matte",
             max_holes=int(max_holes),
+            phase_offset=float(phase_offset),
         )
         lat_geom = lat_res.get("geom_mm")
-        if lat_geom is not None and not getattr(lat_geom, "is_empty", True):
-            return build_plane_from_rings_mm(
-                name=name,
-                rings_mm=lat_res.get("rings_mm") or _geom_to_rings_mm(lat_geom),
-                fill_hex=fill_hex,
-                w_mm=w,
-                h_mm=h,
-                ppm=src_ppm,
-                bonding="FLAT_GLUE" if allow_applique_islands else "FOAM_TAPE",
-                frame_clip_geom_mm=frame_clip_geom_mm,
+        if (
+            lat_geom is not None
+            and not getattr(lat_geom, "is_empty", True)
+            and abs(float(lat_geom.area) - float(geom_final.area)) >= 2.0
+        ):
+            lat_healed = _heal_subkerf_and_ring_hazards_mm(
+                lat_geom, min_wall_mm=target_wall_mm, min_self_gap_mm=0.44
             )
-    geom_final = _heal_subkerf_and_ring_hazards_mm(
-        geom_final, min_wall_mm=(1.22 if has_crisp_hero else 1.38), min_self_gap_mm=0.44
-    )
-    fit_err_pt = 0.28 if has_crisp_hero else 0.45
-    fit_corner_deg = 45.0 if has_crisp_hero else 55.0
-    fit_win_mm = 0.85 if has_crisp_hero else 1.05
+            if not getattr(lat_healed, "is_empty", True):
+                geom_final = lat_healed
+    if frame_clip_geom_mm is not None and not frame_clip_geom_mm.is_empty:
+        geom_final = geom_final.intersection(frame_clip_geom_mm)
+    geom_final = _prep_geom_mm(geom_final.intersection(canvas), 0.03)
+    fit_err_pt = 0.26 if is_crisp_detail else 0.42
+    fit_corner_deg = 42.0 if is_crisp_detail else 55.0
+    fit_win_mm = 0.78 if is_crisp_detail else 1.05
     d_pt, _ = shapely_geom_to_cubic_d_pt(geom_final, max_err_pt=fit_err_pt, corner_deg=fit_corner_deg, window_mm=fit_win_mm)
     geom_final, d_pt = _verify_and_heal_cubic_sheet_mm(
         geom_final,

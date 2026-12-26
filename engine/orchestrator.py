@@ -749,18 +749,63 @@ def _is_full_sheet_frame_mask(mask: Any) -> bool:
     ) >= 0.85
 
 
+def _is_contour_relief_ctx(ctx: Dict[str, Any]) -> bool:
+    sp = ctx.get("spec")
+    return str(getattr(sp, "style_profile", "classic") or "classic").strip().lower() == "contour_relief"
+
+
+def _foam_advisor_kwargs(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """Build hybrid/contour-relief keyword arguments for assembly_guide.advise_foam."""
+    sp = ctx.get("spec")
+    style_prof = str(getattr(sp, "style_profile", "classic") or "classic") if sp is not None else "classic"
+    zone_mm = float(getattr(sp, "zone_foam_mm", DEFAULT_ZONE_FOAM_MM)) if sp is not None else float(DEFAULT_ZONE_FOAM_MM)
+    eff_lm = _get_layer_metadata(ctx)
+    n_m = len(ctx.get("masks") or [])
+    dz_ids: Optional[List[Any]] = None
+    lt_mm: Optional[List[Any]] = None
+    if isinstance(eff_lm, list) and len(eff_lm) == n_m and n_m > 0:
+        dz_ids = [m.get("depth_zone_id") if isinstance(m, dict) else None for m in eff_lm]
+        lt_mm = [m.get("layer_thickness_mm") if isinstance(m, dict) else None for m in eff_lm]
+    ssb = ctx.get("sub_stack_bondings")
+    eff_ssb = list(ssb) if (isinstance(ssb, list) and len(ssb) == n_m) else None
+    return _filter_kwargs(
+        assembly_guide.advise_foam,
+        {
+            "style_profile": style_prof,
+            "zone_foam_mm": zone_mm,
+            "sub_stack_bondings": eff_ssb,
+            "depth_zone_ids": dz_ids,
+            "layer_thicknesses_mm": lt_mm,
+        },
+    )
+
+
 def _enforce_desired_frame_bondings(ctx: Dict[str, Any]) -> Tuple[int, int]:
-    """Ensure every outer MatFrame layer stays FOAM_TAPE and excluded from multipiece_layer_indices."""
+    """Ensure outer MatFrame layers keep canonical FOAM_TAPE (or FOAM_SPACER + flush ADHESIVE_SHEET bevels in contour_relief)."""
     f_start, f_end = _frame_layer_span(ctx)
     if f_start >= f_end:
         return 0, 0
     n_m = len(ctx.get("masks") or [])
+    is_contour = _is_contour_relief_ctx(ctx)
     for key in ("desired_bondings", "bondings"):
         b_list = list(ctx.get(key) or [])
         if len(b_list) == n_m:
             for fi in range(f_start, f_end):
-                b_list[fi] = "FOAM_TAPE"
+                b_list[fi] = "FLAT_GLUE" if (is_contour and fi > f_start) else "FOAM_TAPE"
             ctx[key] = b_list
+    if is_contour:
+        cur_ssb = ctx.get("sub_stack_bondings")
+        if isinstance(cur_ssb, list) and len(cur_ssb) == n_m:
+            ssb_copy = list(cur_ssb)
+            for fi in range(f_start, f_end):
+                ssb_copy[fi] = "FOAM_SPACER" if fi == f_start else "ADHESIVE_SHEET"
+            ctx["sub_stack_bondings"] = ssb_copy
+        cur_lm = _get_layer_metadata(ctx)
+        if isinstance(cur_lm, list) and len(cur_lm) == n_m:
+            lm_copy = [dict(m) if isinstance(m, dict) else {} for m in cur_lm]
+            for fi in range(f_start, f_end):
+                lm_copy[fi]["sub_stack_bonding"] = "FOAM_SPACER" if fi == f_start else "ADHESIVE_SHEET"
+            _set_layer_metadata(ctx, lm_copy)
     if ctx.get("multipiece_layer_indices"):
         ctx["multipiece_layer_indices"] = [
             int(i) for i in ctx["multipiece_layer_indices"] if not (f_start <= int(i) < f_end)
@@ -778,18 +823,20 @@ def _has_frame_foam_defect(
     placements: Optional[List[Dict[str, Any]]] = None,
     bondings: Optional[List[str]] = None,
 ) -> bool:
-    """Return True if any outer MatFrame layer downgraded from FOAM_TAPE or reported foam_over_air_px > 0."""
+    """Return True if any outer MatFrame layer downgraded from its expected bonding or reported foam_over_air_px > 0."""
     f_start, f_end = _frame_layer_span(ctx)
     if f_start >= f_end:
         return False
+    is_contour = _is_contour_relief_ctx(ctx)
     pls = placements if placements is not None else (ctx.get("placements") or [])
     bds = bondings if bondings is not None else (ctx.get("bondings") or [])
     for fi in range(f_start, f_end):
-        if fi < len(bds) and str(bds[fi]).upper() != "FOAM_TAPE":
+        exp_b = "FLAT_GLUE" if (is_contour and fi > f_start) else "FOAM_TAPE"
+        if fi < len(bds) and str(bds[fi]).upper() != exp_b:
             return True
         if fi < len(pls) and isinstance(pls[fi], dict):
             pl = pls[fi]
-            if str(pl.get("bonding", "")).upper() != "FOAM_TAPE":
+            if str(pl.get("bonding", "")).upper() != exp_b:
                 return True
             if int(pl.get("foam_over_air_px", 0)) > 0:
                 return True
@@ -799,7 +846,7 @@ def _has_frame_foam_defect(
 
 
 def _invalidate_vector_slots(ctx: Dict[str, Any], indices: List[int]) -> None:
-    """Clear only modified layer slots in ctx['vector_layer_paths_pt'] while preserving untouched cubic paths."""
+    """Clear only modified layer slots in ctx['vector_layer_paths_pt'] and ctx['vector_rings_mm'] while preserving untouched 16-ppm vectors."""
     if not indices:
         return
     masks = ctx.get("masks") or []
@@ -810,7 +857,15 @@ def _invalidate_vector_slots(ctx: Dict[str, Any], indices: List[int]) -> None:
             if 0 <= int(idx) < len(vec_copy):
                 vec_copy[int(idx)] = ""
         ctx["vector_layer_paths_pt"] = vec_copy
-    ctx["vector_rings_mm"] = None
+    old_vr = _normalize_vector_rings_mm(ctx.get("vector_rings_mm"), len(masks))
+    if isinstance(old_vr, list) and len(old_vr) == len(masks):
+        vr_copy = list(old_vr)
+        for idx in indices:
+            if 0 <= int(idx) < len(vr_copy):
+                vr_copy[int(idx)] = []
+        ctx["vector_rings_mm"] = vr_copy
+    else:
+        ctx["vector_rings_mm"] = None
 
 
 def _plan_foam_with_frame_guard(
@@ -826,11 +881,8 @@ def _plan_foam_with_frame_guard(
 
     def _run_plan() -> Tuple[List[Dict[str, Any]], List[str], List[Dict[str, Any]], List[str], List[str]]:
         mp_idxs = list(ctx.get("multipiece_layer_indices") or []) if sp.allow_multipiece_applique else None
+        _enforce_desired_frame_bondings(ctx)
         desired = list(ctx.get("desired_bondings") or ctx["bondings"])
-        if f_start < f_end and len(desired) == len(ctx["masks"]):
-            for fi in range(f_start, f_end):
-                desired[fi] = "FOAM_TAPE"
-            ctx["desired_bondings"] = desired
         eff_lm_pf = _get_layer_metadata(ctx)
         foam_kw = _filter_kwargs(
             assembly_guide.plan_foam,
@@ -1039,6 +1091,21 @@ def _compile_and_recover_cubic_svg(ctx: Dict[str, Any]) -> Optional[Dict[str, An
     n_m = len(masks)
     pinned_tail = int(ctx.get("pinned_tail", 0))
     text_idx = _resolve_ctx_text_layer_idx(ctx)
+    cur_vec_pre = ctx.get("vector_layer_paths_pt")
+    compiled_ds_pre = _extract_svg_cut_layer_ds(svg_path) if svg_path.is_file() else []
+
+    def _is_preserved_hybrid_cubic(li_chk: int) -> bool:
+        if not (isinstance(cur_vec_pre, list) and 0 <= li_chk < len(cur_vec_pre)):
+            return False
+        raw_v = cur_vec_pre[li_chk]
+        v_str = raw_v.get("d", "") if isinstance(raw_v, dict) else (raw_v if isinstance(raw_v, str) else "")
+        if not (isinstance(v_str, str) and ("C " in v_str or "c " in v_str)):
+            return False
+        if li_chk < len(compiled_ds_pre):
+            c_str = compiled_ds_pre[li_chk]
+            return "C " in c_str or "c " in c_str
+        return True
+
     degraded = [
         idx
         for idx in quality_gate.inspect_svg_cubic_degradation(
@@ -1047,6 +1114,7 @@ def _compile_and_recover_cubic_svg(ctx: Dict[str, Any]) -> Optional[Dict[str, An
         if 0 <= idx < n_m
         and not (text_idx is None and pinned_tail > 0 and idx == n_m - 1)
         and not (text_idx is not None and idx == text_idx)
+        and not _is_preserved_hybrid_cubic(idx)
     ]
     if not degraded or not svg_path.is_file():
         return None
@@ -1447,6 +1515,8 @@ def _should_reject_adjust_layer_count(ctx: Dict[str, Any], swarm_res: Dict[str, 
         if hx and hx in hero_swatch_hexes and color_count == 1 and area_frac >= 0.015:
             return True, f"adjust_layer_count_guard(protected_L{drop_idx:02d}_hero_swatch={hx})"
         if color_count == 1:
+            if len(prev_masks) <= int(getattr(ctx.get("spec"), "max_layers", 16) or 16) and area_frac >= 0.008:
+                return True, f"adjust_layer_count_guard(protected_L{drop_idx:02d}_unique_swatch={hx}_area={area_frac:.3f})"
             for phm in peeler_hero_masks:
                 phm_px = int(phm.sum())
                 if phm_px >= 24 and float(int((im & phm).sum())) / float(phm_px) >= 0.35:
@@ -1493,17 +1563,35 @@ def _recompile_certify_and_render(ctx: Dict[str, Any]) -> None:
             and len(old_vec) == len(patched)
             and len(prev_masks) == len(patched)
         ):
-            ctx["vector_layer_paths_pt"] = [
-                (
-                    ""
-                    if (
-                        patched[i].shape != prev_masks[i].shape
-                        or bool((patched[i] != prev_masks[i]).any())
-                    )
-                    else old_vec[i]
-                )
-                for i in range(len(patched))
-            ]
+            new_vec_p: List[Any] = []
+            use_16ppm_patch = sp.converter_id == "semantic_adaptation" and not is_led
+            glit_patch_hx = {
+                str(hx).strip().upper()
+                for hx, fn in (getattr(sp, "palette_finishes", None) or {}).items()
+                if str(fn).strip().lower() == "glitter"
+            }
+            mp_patch_set = {int(x) for x in (ctx.get("multipiece_layer_indices") or [])}
+            for i in range(len(patched)):
+                if patched[i].shape != prev_masks[i].shape or bool((patched[i] != prev_masks[i]).any()):
+                    if use_16ppm_patch and i > 0 and bool((patched[i] > 0).any()):
+                        col_pi = str(ctx["colors"][i]).strip().upper() if i < len(ctx["colors"]) else "#3B4A54"
+                        neck_pi = 1.44 if col_pi in glit_patch_hx else (1.14 if i in mp_patch_set else 1.22)
+                        t_idx_pi = _resolve_ctx_text_layer_idx(ctx)
+                        d_16_pi = layer_stack.mask_to_cubic_d_pt(
+                            patched[i],
+                            float(ctx["target_w_mm"]),
+                            float(ctx["target_h_mm"]),
+                            ppm=float(ctx["ppm"]),
+                            fill_hex=col_pi,
+                            min_neck_mm=neck_pi,
+                            is_text_layer=bool(t_idx_pi is not None and i == int(t_idx_pi)),
+                        )
+                        new_vec_p.append(d_16_pi if (isinstance(d_16_pi, str) and d_16_pi.strip()) else "")
+                    else:
+                        new_vec_p.append("")
+                else:
+                    new_vec_p.append(old_vec[i])
+            ctx["vector_layer_paths_pt"] = new_vec_p
         else:
             ctx["vector_layer_paths_pt"] = None
         ctx["vector_rings_mm"] = None
@@ -1926,6 +2014,21 @@ def _run_perceptual_audit(
         except Exception:
             pass
 
+    if use_vlm and eval_masks and ctx.get("colors") and ctx.get("bondings"):
+        try:
+            mp_cs = list(ctx.get("multipiece_layer_indices") or []) if sp.allow_multipiece_applique else []
+            scene_adapter.render_contact_sheet(
+                eval_masks,
+                ctx["colors"],
+                ctx["bondings"],
+                pdir / "layer_contact_sheet.png",
+                layer_names=ctx.get("layer_names"),
+                pen_draw_paths=ctx.get("pen_draw_paths"),
+                multipiece_indices=mp_cs,
+            )
+        except Exception:
+            pass
+
     ai_drv_pa = ctx.get("ai_driver")
     is_host_pa = isinstance(ai_drv_pa, HostAgentArtifactDriver)
     use_ext_pa = ai_drv_pa is not None and getattr(ai_drv_pa, "driver_name", "") != "gemini_api"
@@ -2154,7 +2257,11 @@ def _try_deterministic_contrast_swap(
             d for d in post_sdefs
             if isinstance(d, dict) and str(d.get("code") or "") == "SEVERE_HERO_LOW_CONTRAST"
         ]
-        if len(post_low_c) < pre_low_c_cnt and len(post_sdefs) <= pre_severe_cnt:
+        post_swatch_drop = any(
+            isinstance(d, dict) and str(d.get("code") or "") == "SEVERE_SWATCH_DROPPED"
+            for d in post_sdefs
+        )
+        if len(post_low_c) < pre_low_c_cnt and len(post_sdefs) < pre_severe_cnt and not post_swatch_drop:
             return True
     except Exception:
         pass
@@ -2205,9 +2312,11 @@ def _resolve_contour_min_neck_mm(sp: Any, *, is_led: bool) -> Optional[float]:
         return float(GENTLE_HANDS_MIN_PEEL_NECK_MM) + 0.12
     if is_led:
         return 1.2
-    if str(getattr(sp, "style_profile", "classic") or "classic").strip().lower() == "contour_relief":
-        return float(CONTOUR_MATTE_MIN_PEEL_NECK_MM)
-    return None
+    del sp
+    # _rebuild_hybrid_stack_from_adapted runs AFTER 16-ppm SDF conditioning (>=1.28mm web / >=1.20mm neck);
+    # use 1.15mm matte floor (harden_stack auto-raises glitter sheets to 1.35mm) so coarse 5-ppm raster hardening
+    # never seals crisp 1.28mm bow loops or rounds 16-ppm star tips into blobs!
+    return float(CONTOUR_MATTE_MIN_PEEL_NECK_MM)
 
 
 def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) -> bool:
@@ -2687,23 +2796,42 @@ def _rebuild_hybrid_stack_from_adapted(ctx: Dict[str, Any], *, has_frame: bool) 
                 and new_ms[t_idx_sb].shape == matte_txt_sb.shape
             ):
                 new_ms[t_idx_sb] = matte_txt_sb
+            h_meta_sb = h_res[4] if (len(h_res) >= 5 and isinstance(h_res[4], dict)) else {}
+            kept_hsb = h_meta_sb.get("kept_indices") if isinstance(h_meta_sb.get("kept_indices"), list) else None
+            if kept_hsb is None and isinstance(h_meta_sb.get("pruned_ghost_layers"), list):
+                pr_hsb = {
+                    int(p["orig_idx"])
+                    for p in h_meta_sb["pruned_ghost_layers"]
+                    if isinstance(p, dict) and p.get("orig_idx") is not None
+                }
+                cand_hsb = [idx_k for idx_k in range(len(pre_h_masks_sb)) if idx_k not in pr_hsb]
+                if len(cand_hsb) == len(new_ms):
+                    kept_hsb = cand_hsb
+            if kept_hsb is None and len(new_ms) == len(pre_h_masks_sb):
+                kept_hsb = list(range(len(pre_h_masks_sb)))
+            # Preserve ALL pristine 16-ppm hybrid CSG masks, contour lattices, & Bezier vectors across 5-ppm
+            # harden_stack (letting harden_stack only prune ghost layers, while 16-ppm mm conditioning enforces
+            # 1.44mm glitter & 1.22mm matte peel safety without 5-ppm raster degradation!).
+            if isinstance(kept_hsb, list) and len(kept_hsb) == len(new_ms) and (
+                isinstance(pre_h_vp_sb, list) or isinstance(pre_h_vr_sb, list)
+            ):
+                for new_idx_k, old_idx_k in enumerate(kept_hsb):
+                    if 0 <= old_idx_k < len(pre_h_masks_sb):
+                        vp_old = pre_h_vp_sb[old_idx_k] if (isinstance(pre_h_vp_sb, list) and old_idx_k < len(pre_h_vp_sb)) else None
+                        vr_old = pre_h_vr_sb[old_idx_k] if (isinstance(pre_h_vr_sb, list) and old_idx_k < len(pre_h_vr_sb)) else None
+                        has_vp_old = (isinstance(vp_old, str) and bool(vp_old.strip())) or (
+                            isinstance(vp_old, dict) and bool(vp_old.get("d"))
+                        )
+                        has_vr_old = isinstance(vr_old, list) and len(vr_old) > 0
+                        if (has_vp_old or has_vr_old) and not (matte_txt_sb is not None and new_idx_k == t_idx_sb):
+                            new_ms[new_idx_k] = pre_h_masks_sb[old_idx_k]
             ctx["masks"], ctx["colors"], ctx["bondings"] = new_ms, h_res[1], h_res[2]
             ctx["desired_bondings"] = list(ctx["bondings"])
             if len(h_res) >= 4 and h_res[3] is not None:
                 ctx["pen_draw_paths"] = h_res[3]
-            if len(h_res) >= 5 and isinstance(h_res[4], dict):
-                _sync_multipiece_after_harden(ctx, h_res[4])
-                if h_res[4].get("pruned_ghost_layers") or h_res[4].get("reinforced_iterations") or len(ctx["masks"]) != len(pre_h_masks_sb):
-                    kept_hsb = h_res[4].get("kept_indices") if isinstance(h_res[4].get("kept_indices"), list) else None
-                    if kept_hsb is None and isinstance(h_res[4].get("pruned_ghost_layers"), list):
-                        pr_hsb = {
-                            int(p["orig_idx"])
-                            for p in h_res[4]["pruned_ghost_layers"]
-                            if isinstance(p, dict) and p.get("orig_idx") is not None
-                        }
-                        cand_hsb = [idx_k for idx_k in range(len(pre_h_masks_sb)) if idx_k not in pr_hsb]
-                        if len(cand_hsb) == len(ctx["masks"]):
-                            kept_hsb = cand_hsb
+            if isinstance(h_meta_sb, dict) and h_meta_sb:
+                _sync_multipiece_after_harden(ctx, h_meta_sb)
+                if h_meta_sb.get("pruned_ghost_layers") or h_meta_sb.get("reinforced_iterations") or len(ctx["masks"]) != len(pre_h_masks_sb):
                     pres_vr_h, pres_vp_h, mapped_hsb = _preserve_unmodified_vector_rings_orch(
                         pre_h_masks_sb,
                         ctx["masks"],
@@ -2978,6 +3106,7 @@ def upgrade_cubic_baseline_ctx(
     cancel_event: Optional[threading.Event] = None,
     heal_frame_foam: bool = True,
     run_perceptual_audit: bool = False,
+    skip_cubic_refit: bool = False,
 ) -> Tuple[Optional[Tuple[int, int, int, int, int, int, float, int, int, int, int, float]], Optional[Dict[str, Any]]]:
     """Upgrade a post-SyncBus stack to smooth 16-ppm SDF cubic Beziers (plus frame-foam repair) with monotonic QA rollback."""
     def _check_cancelled() -> None:
@@ -3023,6 +3152,7 @@ def upgrade_cubic_baseline_ctx(
             _restore_best_state(ctx, pre_heal_snap)
 
     cur_svg_p = Path(ctx["svg_path"]) if ctx.get("svg_path") else (pdir / "cricut_joy_xtra.svg")
+    inlay_applied_now = False
     if (
         ctx.get("masks")
         and getattr(sp, "personal_inlay_motif", "none") != "none"
@@ -3050,6 +3180,9 @@ def upgrade_cubic_baseline_ctx(
                 )
                 if post_inlay_key >= pre_inlay_key:
                     ctx["_personal_inlay_applied"] = True
+                    inlay_applied_now = True
+                    if best_snap is not None:
+                        best_snap = _snapshot_best_state(ctx)
                 else:
                     _restore_best_state(ctx, pre_inlay_snap)
         except GenerationCancelledError:
@@ -3057,15 +3190,34 @@ def upgrade_cubic_baseline_ctx(
         except Exception:
             _restore_best_state(ctx, pre_inlay_snap)
 
+    if skip_cubic_refit and not inlay_applied_now:
+        return best_rank, best_snap
+
+    cur_vec_cb = ctx.get("vector_layer_paths_pt")
+    comp_ds_cb = _extract_svg_cut_layer_ds(cur_svg_p) if cur_svg_p.is_file() else []
+    raw_deg_cb = (
+        quality_gate.inspect_svg_cubic_degradation(
+            cur_svg_p, min_line_segs=60, min_ratio=_CUBIC_DEGRADATION_MIN_RATIO
+        )
+        if cur_svg_p.is_file()
+        else []
+    )
+    unrecovered_deg_cb = [
+        di
+        for di in raw_deg_cb
+        if not (
+            isinstance(cur_vec_cb, list)
+            and 0 <= di < len(cur_vec_cb)
+            and isinstance(cur_vec_cb[di], str)
+            and ("C " in cur_vec_cb[di] or "c " in cur_vec_cb[di])
+            and (di >= len(comp_ds_cb) or "C " in comp_ds_cb[di] or "c " in comp_ds_cb[di])
+        )
+    ]
     need_cubic_baseline = bool(
         ctx.get("masks")
         and (
             not _has_populated_vector_paths(ctx)
-            or bool(
-                quality_gate.inspect_svg_cubic_degradation(
-                    cur_svg_p, min_line_segs=60, min_ratio=_CUBIC_DEGRADATION_MIN_RATIO
-                )
-            )
+            or bool(unrecovered_deg_cb)
         )
     )
     if not need_cubic_baseline:
@@ -3087,6 +3239,7 @@ def upgrade_cubic_baseline_ctx(
         base_foam = assembly_guide.advise_foam(
             ctx["masks"], ctx["colors"], ctx["bondings"], float(ctx["ppm"]),
             has_frame=has_frame, multipiece_layer_indices=base_mp, mode=sp.mode,
+            **_foam_advisor_kwargs(ctx),
         )
         best_rank = _candidate_rank(ctx["qa"], ctx["wasm"], base_foam, base_stack, 8.5, base_perc)
 
@@ -3112,6 +3265,7 @@ def upgrade_cubic_baseline_ctx(
             cb_foam = assembly_guide.advise_foam(
                 ctx["masks"], ctx["colors"], ctx["bondings"], float(ctx["ppm"]),
                 has_frame=has_frame, multipiece_layer_indices=cb_mp, mode=ctx["spec"].mode,
+                **_foam_advisor_kwargs(ctx),
             )
             cb_rank = _candidate_rank(ctx["qa"], ctx["wasm"], cb_foam, cb_stack, ref_score_cb, cb_perc)
             if best_rank is None or cb_rank >= best_rank:
@@ -3216,12 +3370,14 @@ def orchestrate_project_ctx(
     base_foam_adv = assembly_guide.advise_foam(
         ctx["masks"], ctx["colors"], ctx["bondings"], float(ctx["ppm"]),
         has_frame=has_frame, multipiece_layer_indices=base_mp, mode=sp.mode,
+        **_foam_advisor_kwargs(ctx),
     )
     best_rank: Optional[Tuple[int, int, int, int, int, int, float, int, int, int, int, float]] = _candidate_rank(
         ctx["qa"], ctx["wasm"], base_foam_adv, base_stack_adv, 8.5, base_perc
     )
 
     # Upgrade to LayerPeeler Hybrid CSG + 16-ppm SDF organic silhouettes for semantic_adaptation runs (except led_lightbox)
+    hybrid_csg_active = False
     if (
         sp.converter_id == "semantic_adaptation"
         and sp.mode != "led_lightbox"
@@ -3240,11 +3396,13 @@ def orchestrate_project_ctx(
                 hyb_foam = assembly_guide.advise_foam(
                     ctx["masks"], ctx["colors"], ctx["bondings"], float(ctx["ppm"]),
                     has_frame=has_frame, multipiece_layer_indices=hyb_mp, mode=ctx["spec"].mode,
+                    **_foam_advisor_kwargs(ctx),
                 )
                 hyb_rank = _candidate_rank(ctx["qa"], ctx["wasm"], hyb_foam, hyb_stack, 8.8, hyb_perc)
                 if hyb_rank >= best_rank:
                     best_rank = hyb_rank
                     best_snap = _snapshot_best_state(ctx)
+                    hybrid_csg_active = True
                 elif hyb_rank < best_rank:
                     _restore_best_state(ctx, best_snap)
         except Exception:
@@ -3310,6 +3468,7 @@ def orchestrate_project_ctx(
                 fv_foam = assembly_guide.advise_foam(
                     ctx["masks"], ctx["colors"], ctx["bondings"], float(ctx["ppm"]),
                     has_frame=has_frame, multipiece_layer_indices=fv_mp, mode=ctx["spec"].mode,
+                    **_foam_advisor_kwargs(ctx),
                 )
                 fv_rank = _candidate_rank(ctx["qa"], ctx["wasm"], fv_foam, fv_stack, ref_score, fv_perc)
                 if fv_rank >= best_rank:
@@ -3349,6 +3508,7 @@ def orchestrate_project_ctx(
                         fb_foam = assembly_guide.advise_foam(
                             ctx["masks"], ctx["colors"], ctx["bondings"], float(ctx["ppm"]),
                             has_frame=has_frame, multipiece_layer_indices=fb_mp, mode=ctx["spec"].mode,
+                            **_foam_advisor_kwargs(ctx),
                         )
                         fb_rank = _candidate_rank(ctx["qa"], ctx["wasm"], fb_foam, fb_stack, ref_score, fb_perc)
                         if fb_rank >= best_rank:
@@ -3359,8 +3519,8 @@ def orchestrate_project_ctx(
         except Exception:
             _restore_best_state(ctx, best_snap)
 
-    # Upgrade any remaining polyline-only or Pass-2 polyline-degraded baseline to smooth 16-ppm SDF cubic Beziers
-    # via LayerStack.mask_to_cubic_d_pt + 10-ppm recovery with monotonic QA rollback guard.
+    # Upgrade any remaining non-Hybrid polyline-only or Pass-2 polyline-degraded baseline to smooth 16-ppm SDF cubic Beziers
+    # (while always running personal_inlay_motif when configured; skip redundant 10-ppm refitting when 16-ppm Hybrid CSG is active).
     best_rank, best_snap = upgrade_cubic_baseline_ctx(
         ctx,
         best_rank=best_rank,
@@ -3368,6 +3528,7 @@ def orchestrate_project_ctx(
         cancel_event=cancel_event,
         heal_frame_foam=False,
         run_perceptual_audit=True,
+        skip_cubic_refit=bool(hybrid_csg_active),
     )
 
     # Run full 4-gate Perceptual Validation (Blind-Eye VLM + Master Aesthetic Judge in parallel when online/host-driver) before Swarm rounds!
@@ -3383,6 +3544,7 @@ def orchestrate_project_ctx(
     pre_foam = assembly_guide.advise_foam(
         ctx["masks"], ctx["colors"], ctx["bondings"], float(ctx["ppm"]),
         has_frame=has_frame, multipiece_layer_indices=pre_mp, mode=ctx["spec"].mode,
+        **_foam_advisor_kwargs(ctx),
     )
     pre_vis_score = _combined_visual_score(perceptual_audit, default_offline=8.5)
     best_rank = _candidate_rank(ctx["qa"], ctx["wasm"], pre_foam, pre_stack, pre_vis_score, perceptual_audit)
@@ -3404,6 +3566,7 @@ def orchestrate_project_ctx(
         pre_foam = assembly_guide.advise_foam(
             ctx["masks"], ctx["colors"], ctx["bondings"], float(ctx["ppm"]),
             has_frame=has_frame, multipiece_layer_indices=pre_mp, mode=ctx["spec"].mode,
+            **_foam_advisor_kwargs(ctx),
         )
         pre_vis_score = _combined_visual_score(perceptual_audit, default_offline=8.5)
         swap_rank = _candidate_rank(ctx["qa"], ctx["wasm"], pre_foam, pre_stack, pre_vis_score, perceptual_audit)
@@ -3488,6 +3651,7 @@ def orchestrate_project_ctx(
             rs_foam = assembly_guide.advise_foam(
                 ctx["masks"], ctx["colors"], ctx["bondings"], float(ctx["ppm"]),
                 has_frame=has_frame, multipiece_layer_indices=rs_mp, mode=ctx["spec"].mode,
+                **_foam_advisor_kwargs(ctx),
             )
             rs_vis = _combined_visual_score(new_audit, default_offline=7.5)
             rs_be = _blind_eye_rank_score(new_audit, 7.5)
@@ -3581,6 +3745,7 @@ def orchestrate_project_ctx(
             has_frame=has_frame,
             multipiece_layer_indices=mp_idxs,
             mode=sp.mode,
+            **_foam_advisor_kwargs(ctx),
         )
         cut_adv = cricut_exporter.advise_cut(
             ctx["svg_path"], ctx["colors"], float(ctx["target_w_mm"]), float(ctx["target_h_mm"])
@@ -3634,6 +3799,28 @@ def orchestrate_project_ctx(
             auto_applied = [a for a in auto_applied if not str(a).startswith("adjust_layer_count(")]
             auto_applied.append(f"vetoed_{reject_reason}")
             actions_taken = [a for a in actions_taken if not str(a).startswith("Adjusted layer count to ")]
+        qa_chks_cur = (ctx.get("qa") or {}).get("checks") or {}
+        vec_peel_certified = bool(
+            sp.converter_id == "semantic_adaptation"
+            and sp.mode != "led_lightbox"
+            and _has_populated_vector_paths(ctx)
+            and qa_chks_cur.get("10_peel_integrity") is True
+            and qa_chks_cur.get("3_single_piece") is True
+        )
+        if vec_peel_certified and "update_plane_csg_or_silhouette" in mut_tools:
+            mut_tools.discard("update_plane_csg_or_silhouette")
+            auto_applied = [a for a in auto_applied if not str(a).startswith("update_plane_csg_or_silhouette(")]
+            actions_taken = [a for a in actions_taken if not str(a).startswith("Reconditioned L")]
+            other_mask_slots = {
+                int(m.get("layer_idx"))
+                for m in mut_list
+                if str(m.get("tool", "")) == "punch_backed_window" and isinstance(m.get("layer_idx"), int)
+            }
+            if "adjust_layer_count" not in mut_tools and len(swarm_res["masks"]) == len(ctx["masks"]):
+                swarm_res["masks"] = [
+                    swarm_res["masks"][i] if i in other_mask_slots else ctx["masks"][i]
+                    for i in range(len(ctx["masks"]))
+                ]
         autonomy_all.extend(auto_applied)
 
         geom_mut_tools = mut_tools - {"re_stage_adaptation"}
@@ -3689,6 +3876,7 @@ def orchestrate_project_ctx(
                 rs_foam = assembly_guide.advise_foam(
                     ctx["masks"], ctx["colors"], ctx["bondings"], float(ctx["ppm"]),
                     has_frame=has_frame, multipiece_layer_indices=mp_idxs_post, mode=ctx["spec"].mode,
+                    **_foam_advisor_kwargs(ctx),
                 )
                 rs_cut = cricut_exporter.advise_cut(
                     ctx["svg_path"], ctx["colors"], float(ctx["target_w_mm"]), float(ctx["target_h_mm"])
@@ -3776,6 +3964,27 @@ def orchestrate_project_ctx(
             else:
                 ctx["multipiece_layer_indices"] = []
                 ctx["multipiece_layers"] = []
+            if _is_contour_relief_ctx(ctx):
+                cur_ssb_mut = ctx.get("sub_stack_bondings")
+                if isinstance(cur_ssb_mut, list) and len(cur_ssb_mut) == len(ctx["bondings"]):
+                    ssb_mut = list(cur_ssb_mut)
+                    for bi_m in range(1, len(ctx["bondings"])):
+                        b_up = str(ctx["bondings"][bi_m] or "").strip().upper()
+                        if b_up == "FOAM_TAPE":
+                            ssb_mut[bi_m] = "FOAM_SPACER"
+                        elif ssb_mut[bi_m] == "FOAM_SPACER":
+                            ssb_mut[bi_m] = "ADHESIVE_SHEET"
+                    ctx["sub_stack_bondings"] = ssb_mut
+                cur_lm_mut = _get_layer_metadata(ctx)
+                if isinstance(cur_lm_mut, list) and len(cur_lm_mut) == len(ctx["bondings"]):
+                    lm_mut = [dict(m) if isinstance(m, dict) else {} for m in cur_lm_mut]
+                    for bi_m in range(1, len(ctx["bondings"])):
+                        b_up = str(ctx["bondings"][bi_m] or "").strip().upper()
+                        if b_up == "FOAM_TAPE":
+                            lm_mut[bi_m]["sub_stack_bonding"] = "FOAM_SPACER"
+                        elif lm_mut[bi_m].get("sub_stack_bonding") == "FOAM_SPACER":
+                            lm_mut[bi_m]["sub_stack_bonding"] = "ADHESIVE_SHEET"
+                    _set_layer_metadata(ctx, lm_mut)
             _enforce_desired_frame_bondings(ctx)
             # Invalidate ONLY cached vector path slots whose masks actually changed (or all if layer count changed)
             old_vec_mut = ctx.get("vector_layer_paths_pt")
@@ -3796,8 +4005,7 @@ def orchestrate_project_ctx(
                 ctx["vector_layer_paths_pt"] = None
                 ctx["vector_rings_mm"] = None
             _recompile_certify_and_render(ctx)
-            is_led_now = ctx["spec"].mode == "led_lightbox"
-            use_vlm_mut = bool(is_led_now and has_real_api_key)
+            use_vlm_mut = bool(has_real_api_key)
             perceptual_audit = _run_perceptual_audit(
                 ctx,
                 has_frame=has_frame,
@@ -3818,6 +4026,7 @@ def orchestrate_project_ctx(
                 has_frame=has_frame,
                 multipiece_layer_indices=mp_idxs_post,
                 mode=ctx["spec"].mode,
+                **_foam_advisor_kwargs(ctx),
             )
             cut_adv = cricut_exporter.advise_cut(
                 ctx["svg_path"], ctx["colors"], float(ctx["target_w_mm"]), float(ctx["target_h_mm"])
@@ -3835,6 +4044,23 @@ def orchestrate_project_ctx(
             if new_rank >= best_rank:
                 best_rank = new_rank
                 best_snap = _snapshot_best_state(ctx)
+            elif best_rank is not None:
+                _restore_best_state(ctx, best_snap)
+                perceptual_audit = ctx.get("perceptual_audit") or perceptual_audit
+                mp_rb = list(ctx.get("multipiece_layer_indices") or []) if ctx["spec"].allow_multipiece_applique else []
+                stack_adv = peel_integrity.advise_stack(
+                    ctx["masks"], ctx["colors"], ctx["bondings"], float(ctx["ppm"]),
+                    multipiece_layer_indices=mp_rb,
+                    **_peel_palette_kwargs(ctx["spec"], peel_integrity.advise_stack),
+                )
+                foam_adv = assembly_guide.advise_foam(
+                    ctx["masks"], ctx["colors"], ctx["bondings"], float(ctx["ppm"]),
+                    has_frame=has_frame, multipiece_layer_indices=mp_rb, mode=ctx["spec"].mode,
+                    **_foam_advisor_kwargs(ctx),
+                )
+                cut_adv = cricut_exporter.advise_cut(
+                    ctx["svg_path"], ctx["colors"], float(ctx["target_w_mm"]), float(ctx["target_h_mm"])
+                )
 
         critic_score_r = float(swarm_res.get("critic_score", 0.0))
         round_critic_passed = bool(
@@ -3931,6 +4157,7 @@ def orchestrate_project_ctx(
             frs_foam = assembly_guide.advise_foam(
                 ctx["masks"], ctx["colors"], ctx["bondings"], float(ctx["ppm"]),
                 has_frame=has_frame, multipiece_layer_indices=frs_mp, mode=ctx["spec"].mode,
+                **_foam_advisor_kwargs(ctx),
             )
             frs_vis = _combined_visual_score(new_audit_f, default_offline=7.5)
             frs_be = _blind_eye_rank_score(new_audit_f, 7.5)
@@ -4080,6 +4307,26 @@ def orchestrate_project_ctx(
         perceptual_audit = _run_perceptual_audit(
             ctx, has_frame=has_frame, transport=transport, use_vlm=bool(has_real_api_key)
         )
+        post_vlm_rank = _candidate_rank(
+            ctx["qa"],
+            ctx["wasm"],
+            foam_adv,
+            stack_adv,
+            rounds_out[-1].critic_score if rounds_out else 0.0,
+            perceptual_audit,
+        )
+        if best_rank is not None and post_vlm_rank < best_rank:
+            _restore_best_state(ctx, best_snap)
+            perceptual_audit = ctx.get("perceptual_audit") or perceptual_audit
+            scene_adapter.render_contact_sheet(
+                ctx["masks"],
+                ctx["colors"],
+                ctx["bondings"],
+                contact_sheet_path,
+                layer_names=ctx.get("layer_names"),
+                pen_draw_paths=ctx.get("pen_draw_paths"),
+                multipiece_indices=ctx.get("multipiece_layer_indices"),
+            )
     else:
         perceptual_audit = cur_pa
 

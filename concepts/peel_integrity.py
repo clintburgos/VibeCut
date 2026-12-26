@@ -308,6 +308,9 @@ def patch_svg_fractures(
         if n_orig_cc > 1:
             multipiece_lidxs.append(lidx)
             continue
+        if text_layer_idx is not None and int(lidx) == int(text_layer_idx):
+            # Never run 2.2mm ring-web dilation across a validated 1-piece stencil typography plaque (plugs 'S'/'E' strokes!).
+            continue
         patchable_lidxs.append(lidx)
     if not patchable_lidxs and not multipiece_lidxs:
         return out
@@ -355,6 +358,18 @@ def patch_svg_fractures(
         largest_area = -1
         p2_mp = max(float(ppm) * float(ppm), 1e-6)
         min_hole_fill_mm2 = 1.15 if is_text_l else 2.0
+        frag_zone_mp = np.zeros((H, W), dtype=bool)
+        frag_entry_mp = failing_layer_fragments.get(lidx)
+        if isinstance(frag_entry_mp, (tuple, list)) and len(frag_entry_mp) >= 2 and isinstance(frag_entry_mp[1], list):
+            for fg_m in frag_entry_mp[1]:
+                if isinstance(fg_m, np.ndarray) and fg_m.ndim == 2 and fg_m.any():
+                    fg_r = (
+                        cv2.resize((fg_m > 0).astype(np.uint8), (W, H), interpolation=cv2.INTER_NEAREST) > 0
+                        if fg_m.shape != (H, W)
+                        else (fg_m > 0)
+                    )
+                    frag_zone_mp |= cv2.dilate(fg_r.astype(np.uint8), np.ones((7, 7), dtype=np.uint8)) > 0
+
         for ci in range(1, n_cc):
             a_px = int(st_cc[ci, cv2.CC_STAT_AREA])
             if a_px > largest_area:
@@ -364,13 +379,17 @@ def patch_svg_fractures(
             area_cm = float(a_px) / p2_mp
             max_w_cm = 2.0 * float(cv2.distanceTransform(cm, cv2.DIST_L2, 5).max()) / max(float(ppm), 1e-6)
             in_hero_cm = bool(hero_zone.any() and ((cm > 0) & hero_zone).any())
+            # Leave components completely outside the reported failing fragment/web zone 100% untouched!
+            if frag_zone_mp.any() and area_cm >= 1.40 and max_w_cm >= 1.15 and not bool(((cm > 0) & frag_zone_mp).any()):
+                healed_mp |= (cm > 0) & allowed
+                continue
             # Text layer punctuation exemption: preserve dots >= 1.40 mm^2 and >= 1.20 mm wide verbatim
             if is_text_l and area_cm >= 1.40 and max_w_cm >= 1.20:
                 op_chk_t = cv2.morphologyEx(cm, cv2.MORPH_OPEN, k_mp_pinch)
                 if int(cv2.connectedComponents(op_chk_t, connectivity=8)[0] - 1) <= 1:
                     healed_mp |= (cm > 0) & allowed
                     continue
-            # Concave spoked motif / snowflake protection: widen thin < 1.48 mm arms locally without global MORPH_OPEN
+            # Concave spoked motif / antler / snowflake protection: only widen genuinely failing < 1.18 mm arms locally!
             cnts_cm, _ = cv2.findContours(cm, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             sol_cm = 1.0
             if cnts_cm:
@@ -380,12 +399,14 @@ def patch_svg_fractures(
                     sol_cm = float(a_px) / hull_cm
             if (not is_text_l) and sol_cm <= 0.68 and area_cm >= 4.0 and max_w_cm >= 1.00:
                 sp_u8 = cm.copy()
-                r_sp_tgt = 0.50 * 1.48 * float(ppm)
+                r_sp_tgt = 0.50 * 1.18 * float(ppm)
                 excl_sp = (cv2.dilate(healed_mp.astype(np.uint8), k_3x3_mp) > 0) if healed_mp.any() else None
                 sol_max_sp = min(0.76, max(sol_cm + 0.18, 0.70)) if sol_cm <= 0.65 else (sol_cm + 0.08)
-                for _sp_it in range(3):
+                for _sp_it in range(2):
                     dt_sp = cv2.distanceTransform(np.pad(sp_u8, 1, mode="constant", constant_values=0), cv2.DIST_L2, 5)[1:-1, 1:-1]
                     thin_sp = (sp_u8 > 0) & (dt_sp < r_sp_tgt)
+                    if frag_zone_mp.any():
+                        thin_sp &= frag_zone_mp
                     if not thin_sp.any():
                         break
                     add_sp = (cv2.dilate(thin_sp.astype(np.uint8), k_3x3_mp) > 0) & (sp_u8 == 0) & allowed

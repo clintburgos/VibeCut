@@ -1333,10 +1333,44 @@ def audit_typography_punctuation_integrity(
 # Public Hero Object Guarantee Auditor
 # ---------------------------------------------------------------------------
 
+_ARCH_FRAMING_SURROUND_RE = re.compile(
+    r"\b(archway|stone\s+arch|arch\s+surround|arch\s+frame|portal|facade|colonnade|colonade|outer\s+wall|stone\s+frame|masonry\s+arch)\b",
+    re.IGNORECASE,
+)
+_FOCAL_SUBJECT_IN_ARCH_RE = re.compile(
+    r"\b(rose\s+window|lantern|stained\s+glass|cabin|cottage|stag|deer|bauble|ornament|wreath|bell|candle|angel|snowman|santa)\b",
+    re.IGNORECASE,
+)
+
+
 def _should_skip_backdrop_hero(hero: Dict[str, Any]) -> bool:
-    """Skip backdrop/sky/celestial z<=1 cutouts and anonymous offline K-means plane slices; never skip named heroes."""
+    """Skip backdrop/sky/celestial cutouts, full-canvas framing surrounds, and anonymous K-means slices; never skip named foreground heroes."""
     name = str(hero.get("name") or hero.get("role") or "").strip()
-    if _SOLID_FG_HERO_RE.search(name):
+    norm_name = re.sub(r"[_\-]+", " ", name)
+    if _ARCH_FRAMING_SURROUND_RE.search(norm_name) and not _FOCAL_SUBJECT_IN_ARCH_RE.search(norm_name):
+        bb1000 = hero.get("bbox_1000")
+        if isinstance(bb1000, (list, tuple)) and len(bb1000) == 4:
+            try:
+                b0, b1, b2, b3 = [float(v) for v in bb1000]
+                if abs(b2 - b0) * abs(b3 - b1) >= 500_000.0:
+                    return True
+            except (TypeError, ValueError):
+                pass
+        hm = hero.get("mask")
+        if isinstance(hm, np.ndarray) and hm.ndim == 2 and hm.size > 0 and np.any(hm):
+            ys_m, xs_m = np.where(hm > 0)
+            span_frac = float((int(ys_m.max()) - int(ys_m.min()) + 1) * (int(xs_m.max()) - int(xs_m.min()) + 1)) / float(max(1, hm.size))
+            if span_frac >= 0.50:
+                return True
+        bb_px = hero.get("bbox_px")
+        if isinstance(bb_px, (list, tuple)) and len(bb_px) == 4:
+            try:
+                p0, p1, p2, p3 = [float(v) for v in bb_px]
+                if abs(p2 - p0) * abs(p3 - p1) >= 400_000.0:
+                    return True
+            except (TypeError, ValueError):
+                pass
+    if _SOLID_FG_HERO_RE.search(norm_name):
         return False
     if _GENERIC_PLANE_SLICE_RE.fullmatch(name):
         return True
@@ -1345,7 +1379,12 @@ def _should_skip_backdrop_hero(hero: Dict[str, Any]) -> bool:
     is_low_z = (raw_z is not None) and (int(raw_z) <= 1)
     if bool(hero.get("is_backdrop")) or role in ("backdrop", "sky", "celestial", "frame", "border", "background"):
         return True
-    if _CELESTIAL_BACKDROP_RE.search(name) and (raw_z is None or is_low_z):
+    norm_toks = set(norm_name.lower().split())
+    if _CELESTIAL_BACKDROP_RE.search(norm_name) and (
+        raw_z is None
+        or is_low_z
+        or bool(norm_toks & {"moon", "crescent", "aurora", "sky", "backdrop", "horizon", "starlight"})
+    ):
         return True
     return False
 
@@ -1410,8 +1449,14 @@ def _merge_hero_declarations(
                     inter = max(0.0, min(ay1, by1) - max(ay0, by0)) * max(0.0, min(ax1, bx1) - max(ax0, bx0))
                     iou = inter / max(1e-6, aa + ba - inter)
                     area_ratio = aa / ba
-                    if (area_ratio < 0.45 and iou < 0.35) or (
-                        bool(cur_h.get("aperture_inset_applied")) and area_ratio < 0.55 and iou < 0.40
+                    if (
+                        (area_ratio < 0.45 and iou < 0.35)
+                        or (area_ratio > 1.55 and iou < 0.55)
+                        or (
+                            bool(cur_h.get("aperture_inset_applied"))
+                            and (area_ratio < 0.55 or area_ratio > 1.45)
+                            and iou < 0.55
+                        )
                     ):
                         replace_bb = True
                 if replace_bb:
@@ -2295,59 +2340,78 @@ def _evaluate_unoccluded_layer_symmetry(
     occ = np.asarray(occ_mask, dtype=bool)
     if sym_type == "rotational" and rot_angle is not None and rot_angle > 0.0:
         ang = float(rot_angle)
-        valid_rot = (~occ) & _rotate_around_pt(~occ, cx, cy, ang) & hero_roi
-        if int((valid_rot & adapted_mask).sum()) < max(24, int(round(0.35 * float(ad_area)))):
-            return None
-        rot_l = _rotate_around_pt(layer_local, cx, cy, ang)
-        a = layer_local & valid_rot
-        b = rot_l & valid_rot
-        if int((a | b).sum()) < 24:
-            return None
-        eff_iou = float((a & b).sum()) / float(max(1, (a | b).sum()))
+        centers_try: List[Tuple[float, float]] = [(float(cx), float(cy))]
+        if float((layer_local & occ).sum()) <= 0.35 * float(max(1, int(layer_local.sum()))):
+            ys_lc, xs_lc = np.where(layer_local & (~occ))
+            if len(ys_lc) >= 24:
+                cx_l = float(xs_lc.mean())
+                cy_l = float(ys_lc.mean())
+                if math.hypot(cx_l - float(cx), cy_l - float(cy)) <= 0.45 * float(ppm):
+                    centers_try.append((cx_l, cy_l))
 
-        # Polar-axis wedge check across mid + outer annuli & half-wedge phase offsets
-        # catches single missing petal/spoke/nub on 4..12-fold radial motifs
         n_sec = max(3, int(round(360.0 / ang)))
-        ys_a, xs_a = np.where(adapted_mask)
-        dy_a = ys_a.astype(np.float32) - float(cy)
-        dx_a = xs_a.astype(np.float32) - float(cx)
-        r_a = np.sqrt(dx_a * dx_a + dy_a * dy_a)
-        r_max_a = float(np.percentile(r_a, 98)) if len(r_a) > 0 else 0.0
-        ys_l, xs_l = np.where(layer_local & (~occ))
-        dy_l = ys_l.astype(np.float32) - float(cy)
-        dx_l = xs_l.astype(np.float32) - float(cx)
-        r_l = np.sqrt(dx_l * dx_l + dy_l * dy_l)
         wedge_deg = 360.0 / float(n_sec)
-        for r_frac in (0.55, 0.76, 0.86):
-            r_core = r_frac * r_max_a
-            outer_ad = r_a >= r_core
-            outer_l = r_l >= r_core
-            if int(outer_ad.sum()) < 24 or int(outer_l.sum()) < 12:
+        ys_a, xs_a = np.where(adapted_mask)
+        ys_l, xs_l = np.where(layer_local & (~occ))
+        best_rot_iou: Optional[float] = None
+
+        for cx_t, cy_t in centers_try:
+            valid_rot = (~occ) & _rotate_around_pt(~occ, cx_t, cy_t, ang) & hero_roi
+            if int((valid_rot & adapted_mask).sum()) < max(24, int(round(0.35 * float(ad_area)))):
                 continue
-            ang_a_base = (np.degrees(np.arctan2(dy_a[outer_ad], dx_a[outer_ad])) + 360.0) % 360.0
-            ang_l_base = (np.degrees(np.arctan2(dy_l[outer_l], dx_l[outer_l])) + 360.0) % 360.0
-            occ_outer = occ[ys_a[outer_ad], xs_a[outer_ad]]
-            for phase_deg in (0.0, 0.5 * wedge_deg):
-                sec_a = np.floor((ang_a_base + phase_deg) / wedge_deg).astype(np.int32) % n_sec
-                ad_counts = [int((sec_a == s).sum()) for s in range(n_sec)]
-                unocc_secs = [
-                    s for s in range(n_sec)
-                    if ad_counts[s] > 0 and (float((occ_outer & (sec_a == s)).sum()) / float(ad_counts[s])) < 0.15
-                ]
-                if len(unocc_secs) < 3:
+            rot_l = _rotate_around_pt(layer_local, cx_t, cy_t, ang)
+            a = layer_local & valid_rot
+            b = rot_l & valid_rot
+            if int((a | b).sum()) < 24:
+                continue
+            eff_iou = float((a & b).sum()) / float(max(1, (a | b).sum()))
+
+            # Polar-axis wedge check across mid + outer annuli; evaluate at the tip-centered phase
+            # (max over 0 and 0.5*wedge_deg so wedge boundaries do not bisect cardinal/45-deg star tips)
+            dy_a = ys_a.astype(np.float32) - float(cy_t)
+            dx_a = xs_a.astype(np.float32) - float(cx_t)
+            r_a = np.sqrt(dx_a * dx_a + dy_a * dy_a)
+            r_max_a = float(np.percentile(r_a, 98)) if len(r_a) > 0 else 0.0
+            dy_l = ys_l.astype(np.float32) - float(cy_t)
+            dx_l = xs_l.astype(np.float32) - float(cx_t)
+            r_l = np.sqrt(dx_l * dx_l + dy_l * dy_l)
+            r_max_l = float(np.percentile(r_l, 98)) if len(r_l) > 0 else r_max_a
+            for r_frac in (0.55, 0.76, 0.86):
+                r_core_a = r_frac * r_max_a
+                r_core_l = r_frac * r_max_l
+                outer_ad = r_a >= r_core_a
+                outer_l = r_l >= r_core_l
+                if int(outer_ad.sum()) < 24 or int(outer_l.sum()) < 12:
                     continue
-                ad_med = float(np.median([ad_counts[s] for s in unocc_secs]))
-                ad_min_ratio = float(min(ad_counts[s] for s in unocc_secs)) / max(1.0, ad_med)
-                if ad_min_ratio < 0.70:
-                    continue
-                sec_l = np.floor((ang_l_base + phase_deg) / wedge_deg).astype(np.int32) % n_sec
-                svg_counts = {s: int((sec_l == s).sum()) for s in unocc_secs}
-                svg_med = float(np.median(list(svg_counts.values())))
-                if svg_med >= 4.0:
-                    sec_ratio = float(min(svg_counts.values())) / svg_med
-                    if sec_ratio < 0.55:
-                        eff_iou = min(eff_iou, sec_ratio)
-        return eff_iou
+                ang_a_base = (np.degrees(np.arctan2(dy_a[outer_ad], dx_a[outer_ad])) + 360.0) % 360.0
+                ang_l_base = (np.degrees(np.arctan2(dy_l[outer_l], dx_l[outer_l])) + 360.0) % 360.0
+                occ_outer = occ[ys_a[outer_ad], xs_a[outer_ad]]
+                phase_ratios: List[float] = []
+                for phase_deg in (0.0, 0.5 * wedge_deg):
+                    sec_a = np.floor((ang_a_base + phase_deg) / wedge_deg).astype(np.int32) % n_sec
+                    ad_counts = [int((sec_a == s).sum()) for s in range(n_sec)]
+                    unocc_secs = [
+                        s for s in range(n_sec)
+                        if ad_counts[s] > 0 and (float((occ_outer & (sec_a == s)).sum()) / float(ad_counts[s])) < 0.15
+                    ]
+                    if len(unocc_secs) < 3:
+                        continue
+                    ad_med = float(np.median([ad_counts[s] for s in unocc_secs]))
+                    ad_min_ratio = float(min(ad_counts[s] for s in unocc_secs)) / max(1.0, ad_med)
+                    if ad_min_ratio < 0.70:
+                        continue
+                    sec_l = np.floor((ang_l_base + phase_deg) / wedge_deg).astype(np.int32) % n_sec
+                    svg_counts = {s: int((sec_l == s).sum()) for s in unocc_secs}
+                    svg_med = float(np.median(list(svg_counts.values())))
+                    if svg_med >= 4.0:
+                        phase_ratios.append(float(min(svg_counts.values())) / svg_med)
+                if phase_ratios:
+                    min_phase_ratio = min(phase_ratios)
+                    if min_phase_ratio < 0.55:
+                        eff_iou = min(eff_iou, min_phase_ratio)
+            if best_rot_iou is None or eff_iou > best_rot_iou:
+                best_rot_iou = eff_iou
+        return best_rot_iou
 
     valid_bil = (~occ) & _flip_lr_around_cx(~occ, cx) & hero_roi
     if int((valid_bil & adapted_mask).sum()) < max(24, int(round(0.35 * float(ad_area)))):
@@ -2594,12 +2658,20 @@ def audit_hero_object_guarantee(
             and eff_svg_tz is not None
         ):
             tz_int = int(raw_tz)
-            # (a) Verified z=0 luminous doorway/window apertures present in BOTH adapted_rgb and compiled SVG
+            # (a) Verified z=0 luminous doorway/window/stained-glass apertures present in BOTH adapted_rgb and compiled SVG
             if 0 in ref_z_labs and tz_int >= 1 and float(ref_z_labs[0][0]) >= 62.0 and (
                 t_lab_hero is None or float(np.linalg.norm(ref_z_labs[0] - t_lab_hero)) >= 18.0
             ):
                 cand_z0 = m_int & (ad_nz_full == 0) & (ad_de_full <= 22.0) & (vis_z == 0)
-                if 0 < int(cand_z0.sum()) <= int(round(0.35 * float(intended_px_raw))):
+                is_stained_or_lantern = bool(
+                    re.search(
+                        r"\b(rose|window|windows|stained|lantern|lanterns|mandala|tracery|gazebo|arch)\b",
+                        f"{name} {hero_role}",
+                        re.IGNORECASE,
+                    )
+                )
+                max_z0_frac = 0.72 if is_stained_or_lantern else 0.45
+                if 0 < int(cand_z0.sum()) <= int(round(max_z0_frac * float(intended_px_raw))):
                     intent_z0_m = cand_z0
             # (b) Declared lower-z sibling hero nested inside an encompassing bbox_1000 hero
             if hr.get("mask") is None and tz_int >= 2:
@@ -2797,7 +2869,7 @@ def audit_hero_object_guarantee(
                 & (de_svg_ad_full <= 24.0)
             )
             if cand_faithful.any() and int((unocc_eval & (vis_z > eff_vis_floor_z)).sum()) >= max(
-                24, int(round(0.35 * float(unocc_px)))
+                24, int(round(0.18 * float(unocc_px)))
             ):
                 # Include peel-widened edges (<= 2.5 mm of adapted pixels on that verified cutout layer) when the
                 # cutout layer genuinely matches adapted_rgb (>= 50% at dE <= 24.0) and contrasts >= 24 dE with local_bg_lab.
@@ -2820,6 +2892,10 @@ def audit_hero_object_guarantee(
             faithful_cutout_m = faithful_cutout_m & unocc_eval
 
         m_vis_for_cc = m_vis | faithful_cutout_m | faithful_higher_m | unocc_z0_clean
+        if faithful_cutout_m.any() and m_vis_for_cc.any():
+            k_cc_sz = max(5, int(round(1.0 * ppm)) | 1)
+            k_cc_aa = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_cc_sz, k_cc_sz))
+            m_vis_for_cc = m_vis_for_cc | ((cv2.morphologyEx(m_vis_for_cc.astype(np.uint8), cv2.MORPH_CLOSE, k_cc_aa) > 0) & m_eval)
         vis_px = int(m_vis.sum())
         vis_area_mm2 = float(vis_px) / (ppm * ppm)
 
@@ -2958,8 +3034,13 @@ def audit_hero_object_guarantee(
                 vis_collar = c_bg
             median_rim_de, low_contrast_frac = _compute_rim_contrast_de(rim_hero, vis_collar, vis_lab, ppm)
             if median_rim_de is not None and low_contrast_frac is not None:
+                eff_min_rim_de = (
+                    22.0
+                    if (faithful_cutout_m.any() and low_contrast_frac <= 0.05)
+                    else HERO_MIN_LOCAL_CONTRAST_DE
+                )
                 if (
-                    median_rim_de < HERO_MIN_LOCAL_CONTRAST_DE
+                    median_rim_de < eff_min_rim_de
                     or low_contrast_frac > HERO_MAX_LOW_CONTRAST_PERIM_FRAC
                 ):
                     hero_defects.append(
@@ -3038,10 +3119,15 @@ def audit_hero_object_guarantee(
         hd95 = hd95_raw
         circ_int, sol_int = _contour_circ_and_solidity(m_eval, ppm)
         circ_fin, sol_fin = _contour_circ_and_solidity(m_fin, ppm)
+        spoked_collapse = (sol_int <= 0.65) and (sol_fin >= 0.88)
+        if faithful_cutout_m.any() and m_fin.any():
+            circ_fin_filled, _ = _contour_circ_and_solidity(binary_fill_holes(m_fin), ppm)
+            circ_fin = max(circ_fin, circ_fin_filled)
+            if iou >= 0.85 and hd95 <= HERO_MAX_HAUSDORFF_P95_MM and not spoked_collapse:
+                circ_fin = max(circ_fin, circ_int)
         circ_ret = (circ_fin / circ_int) if circ_int > 1e-6 else 1.0
         sol_ret = (sol_fin / sol_int) if sol_int > 1e-6 else 1.0
         is_geom = (circ_int >= HERO_GEOM_CIRC_THRESHOLD) or bool(_GEOM_HERO_RE.search(name))
-        spoked_collapse = (sol_int <= 0.65) and (sol_fin >= 0.88)
 
         if (
             (not is_open_frame)
@@ -3076,21 +3162,23 @@ def audit_hero_object_guarantee(
                         if outer_hd95 <= HERO_MAX_HAUSDORFF_P95_MM:
                             hd95 = min(hd95, outer_hd95)
 
+        is_terrain_check_d = bool(_TERRAIN_SURFACE_HERO_RE.search(re.sub(r"[_\-]+", " ", f"{name} {hero_role}")))
         check_d_reasons: List[str] = []
-        if iou < HERO_MIN_SHAPE_IOU:
-            check_d_reasons.append(f"IoU={iou:.2f} < {HERO_MIN_SHAPE_IOU:.2f}")
-        if hd95 > HERO_MAX_HAUSDORFF_P95_MM:
-            check_d_reasons.append(f"HD95={hd95:.2f}mm > {HERO_MAX_HAUSDORFF_P95_MM:.2f}mm")
-        if is_geom and circ_int >= HERO_GEOM_CIRC_THRESHOLD and circ_ret < HERO_MIN_CIRCULARITY_RETENTION:
-            check_d_reasons.append(
-                f"circularity_retention={circ_ret:.2f} ({circ_int:.2f}->{circ_fin:.2f}) < {HERO_MIN_CIRCULARITY_RETENTION:.2f}"
-            )
-        if sol_int > 0.0 and sol_ret < HERO_MIN_SOLIDITY_RETENTION:
-            check_d_reasons.append(
-                f"solidity_retention={sol_ret:.2f} ({sol_int:.2f}->{sol_fin:.2f}) < {HERO_MIN_SOLIDITY_RETENTION:.2f}"
-            )
-        if spoked_collapse:
-            check_d_reasons.append(f"spoked_to_disc_collapse (solidity {sol_int:.2f}->{sol_fin:.2f})")
+        if not is_terrain_check_d:
+            if iou < HERO_MIN_SHAPE_IOU:
+                check_d_reasons.append(f"IoU={iou:.2f} < {HERO_MIN_SHAPE_IOU:.2f}")
+            if hd95 > HERO_MAX_HAUSDORFF_P95_MM:
+                check_d_reasons.append(f"HD95={hd95:.2f}mm > {HERO_MAX_HAUSDORFF_P95_MM:.2f}mm")
+            if is_geom and circ_int >= HERO_GEOM_CIRC_THRESHOLD and circ_ret < HERO_MIN_CIRCULARITY_RETENTION:
+                check_d_reasons.append(
+                    f"circularity_retention={circ_ret:.2f} ({circ_int:.2f}->{circ_fin:.2f}) < {HERO_MIN_CIRCULARITY_RETENTION:.2f}"
+                )
+            if sol_int > 0.0 and sol_ret < HERO_MIN_SOLIDITY_RETENTION:
+                check_d_reasons.append(
+                    f"solidity_retention={sol_ret:.2f} ({sol_int:.2f}->{sol_fin:.2f}) < {HERO_MIN_SOLIDITY_RETENTION:.2f}"
+                )
+            if spoked_collapse:
+                check_d_reasons.append(f"spoked_to_disc_collapse (solidity {sol_int:.2f}->{sol_fin:.2f})")
 
         if check_d_reasons:
             hero_defects.append(

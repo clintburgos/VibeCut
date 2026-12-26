@@ -1502,6 +1502,24 @@ def _evaluate_focal_hero_integrity(
         if int(hm.sum()) < max(48, int(round(0.008 * float(h * w)))):
             # Skip tiny distant micro-accents (< 0.8% of aperture, e.g. sub-cuttable distant birds)
             continue
+        norm_hr_lbl = re.sub(r"[_\-]+", " ", f"{name} {hero_role}")
+        if (
+            re.search(
+                r"\b(archway|stone\s+arch|arch\s+surround|arch\s+frame|portal|facade|colonnade|colonade|outer\s+wall|stone\s+frame|masonry\s+arch)\b",
+                norm_hr_lbl,
+                re.IGNORECASE,
+            )
+            and not re.search(
+                r"\b(rose\s+window|lantern|stained\s+glass|cabin|cottage|stag|deer|bauble|ornament|wreath|bell|candle|angel|snowman|santa)\b",
+                norm_hr_lbl,
+                re.IGNORECASE,
+            )
+        ):
+            ys_ar, xs_ar = np.where(hm > 0)
+            if ys_ar.size > 0:
+                ar_span = float((int(ys_ar.max()) - int(ys_ar.min()) + 1) * (int(xs_ar.max()) - int(xs_ar.min()) + 1)) / float(max(1, h * w))
+                if ar_span >= 0.50:
+                    continue
         glow_m = _resize_bool_mask(hr["glow_mask"], h, w) if hr.get("glow_mask") is not None else np.zeros((h, w), dtype=bool)
         if cumulative_aperture:
             # Evaluate cumulative stained-glass die-cut hero against non-background visible foreground colors matching adapted_rgb:
@@ -2962,6 +2980,21 @@ def run_perceptual_validation_gate(
                     np.clip(z_vis.astype(np.float32) / max(float(n_int - 1), 1.0), 0.0, 1.0),
                     0.0,
                 ).astype(np.float32)
+            elif not has_peeler_depth and has_plan_planes:
+                raw_zps = list(plan.get("z_planes") or ((plan.get("raw_plan") or {}).get("z_planes") or []))
+                non_base_zps = [zp for zp in raw_zps[1:] if isinstance(zp, dict)]
+                ppm_map = swatch_info.get("plan_pos_map")
+                if (
+                    non_base_zps
+                    and all(bool(zp.get("allow_multipiece")) or str(zp.get("anchor_mode") or "") == "multipiece_applique" for zp in non_base_zps)
+                    and isinstance(ppm_map, np.ndarray)
+                    and ppm_map.shape == int_shape
+                ):
+                    ref_depth = np.clip(
+                        ppm_map.astype(np.float32) / max(float(len(raw_zps) - 1), 1.0),
+                        0.0,
+                        1.0,
+                    ).astype(np.float32)
 
         # Gate 1: Pairwise Ordinal Depth-Order Consistency
         g1_ok, g1_metrics, g1_defects = _evaluate_depth_order_consistency(

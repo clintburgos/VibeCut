@@ -309,25 +309,27 @@ def _extract_layer_z_mm(
     for i in range(n_layers):
         p = placements[i] if i < len(placements) else {}
         bond = str(p.get("bonding") or (bondings[i] if i < len(bondings) else "FOAM_TAPE"))
-        step_t = float(p.get("layer_thickness_mm") or 0.25)
+        paper_t = float(p.get("layer_thickness_mm") or 0.25)
+        ssb_u = str(p.get("sub_stack_bonding") or "").strip().upper()
+        adh_t = 0.05 if (i > 0 and ssb_u == "ADHESIVE_SHEET" and bond != "FOAM_TAPE") else 0.0
+        step_t = paper_t + adh_t
         if "z_mm" in p and p["z_mm"] is not None:
             z = float(p["z_mm"])
         elif i == 0 or bond in ("BASE", "BASE_SHEET"):
-            z = step_t
+            z = paper_t
         else:
             host = p.get("mount_host_layer")
             if host is not None and 0 <= int(host) < len(z_mm_list):
                 hz = z_mm_list[int(host)]
             else:
-                hz = z_mm_list[-1] if z_mm_list else step_t
+                hz = z_mm_list[-1] if z_mm_list else paper_t
             sp = int(p.get("spacer_layers", 1 if bond == "FOAM_TAPE" else 0))
             zone_mm = float(p.get("zone_foam_mm") or 0.80)
             foam_gap = float(p.get("foam_gap_mm")) if p.get("foam_gap_mm") is not None else (zone_mm * max(1, sp))
             if bond == "FOAM_TAPE":
-                sheet_only_t = max(0.20, step_t - (0.05 if p.get("sub_stack_bonding") == "ADHESIVE_SHEET" else 0.0))
-                z = hz + foam_gap + sheet_only_t
+                z = hz + foam_gap + paper_t
             elif bond == "SHAKER_WALL_2X":
-                z = hz + 1.60 + step_t
+                z = hz + 1.60 + paper_t
             elif bond == "ACETATE_GLUE":
                 z = hz + 0.15
             else:

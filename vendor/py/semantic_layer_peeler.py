@@ -67,7 +67,8 @@ _LACY_SPOKED_HERO_RE = re.compile(
     r"(?:^|[_\W])("
     r"snowflake|snowflakes|starburst|starbursts|filigree|wreath|wreaths|"
     r"lace|lacy|web|webs|mandala|mandalas|rigging|lantern|lanterns|"
-    r"lattice|trellis|chandelier|antlers|spoked"
+    r"lattice|trellis|chandelier|antler|antlers|spoked|tracery|rose_window|"
+    r"stag|stags|deer|elk|reindeer|moose|buck|caribou|gazelle|ibex"
     r")(?:$|[_\W])",
     re.IGNORECASE,
 )
@@ -246,6 +247,25 @@ def _is_celestial_or_sky_backdrop_hero(
         glow_share = float((glow_z0_mask & pmask).sum()) / float(max(int(pmask.sum()), 1))
         if glow_share >= 0.35:
             return True
+    norm_hr_name = re.sub(r"[_\-]+", " ", str(hr.get("name") or ""))
+    if (
+        pmask.any()
+        and re.search(
+            r"\b(archway|stone\s+arch|arch\s+surround|arch\s+frame|portal|facade|colonnade|colonade|outer\s+wall|stone\s+frame|masonry\s+arch)\b",
+            norm_hr_name,
+            re.IGNORECASE,
+        )
+        and not re.search(
+            r"\b(rose\s+window|lantern|stained\s+glass|cabin|cottage|stag|deer|bauble|ornament|wreath)\b",
+            norm_hr_name,
+            re.IGNORECASE,
+        )
+    ):
+        ys_p, xs_p = np.where(pmask > 0)
+        if ys_p.size > 0:
+            p_span = float((int(ys_p.max()) - int(ys_p.min()) + 1) * (int(xs_p.max()) - int(xs_p.min()) + 1)) / float(max(1, pmask.size))
+            if p_span >= 0.50:
+                return True
     return False
 
 
@@ -265,8 +285,10 @@ def _merge_mullion_split_glow_windows(
     # Tight 1.2 mm bridge works even near lantern/hero rims; wide 1.9 mm bridge stays strictly inside close_safe_core.
     r_tight = max(1, min(6, int(round(0.60 * float(eff_ppm)))))
     r_mull = max(r_tight, min(12, int(round(0.95 * float(eff_ppm)))))
-    k_tight = np.ones((2 * r_tight + 1, 2 * r_tight + 1), dtype=np.uint8)
-    k_mull = np.ones((2 * r_mull + 1, 2 * r_mull + 1), dtype=np.uint8)
+    k_tight = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_tight + 1, 2 * r_tight + 1))
+    k_mull = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_mull + 1, 2 * r_mull + 1))
+    r_mull_chk = max(1, int(round(0.28 * float(eff_ppm))))
+    k_mull_chk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_mull_chk + 1, 2 * r_mull_chk + 1))
 
     u8_cand = cand_glow.astype(np.uint8)
     if close_safe_core is not None and close_safe_core.shape == cand_glow.shape:
@@ -309,6 +331,32 @@ def _merge_mullion_split_glow_windows(
             )
             if _inscribed_width_mm(orig_lbl == oid, eff_ppm, bbox=bbox_o) >= min_w_mm:
                 out |= (orig_lbl == oid)
+            continue
+
+        # Preserve crisp architectural mullions & radial rose-window spokes whenever closing only sub-0.92 mm hairlines
+        # yields >=2 individually cuttable panes (>=5.8 mm^2, >=1.9 mm wide), dropping tiny corner slivers cleanly
+        # into timber/stone framing instead of merging A-frame gable panes into one amorphous blob!
+        sep_merged_by_thin = (
+            cv2.morphologyEx(np.isin(orig_lbl, orig_ids).astype(np.uint8), cv2.MORPH_CLOSE, k_mull_chk) > 0
+        ) & inner_core
+        n_sm, sm_lbl, sm_st, _ = cv2.connectedComponentsWithStats(sep_merged_by_thin.astype(np.uint8), connectivity=8)
+        kept_sm: List[np.ndarray] = []
+        for sm_id in range(1, n_sm):
+            sm_a_mm2 = float(sm_st[sm_id, cv2.CC_STAT_AREA]) / p2
+            if sm_a_mm2 < max(min_area_mm2, 5.8):
+                continue
+            bb_sm = (
+                int(sm_st[sm_id, cv2.CC_STAT_LEFT]),
+                int(sm_st[sm_id, cv2.CC_STAT_TOP]),
+                int(sm_st[sm_id, cv2.CC_STAT_WIDTH]),
+                int(sm_st[sm_id, cv2.CC_STAT_HEIGHT]),
+            )
+            sm_m = sm_lbl == sm_id
+            if _inscribed_width_mm(sm_m, eff_ppm, bbox=bb_sm) >= max(min_w_mm, 1.9):
+                kept_sm.append(sm_m)
+        if len(kept_sm) >= 2:
+            for km in kept_sm:
+                out |= km
             continue
 
         # Multi-pane candidate separated by <= 1.9 mm mullions: keep unified aperture if glowing glass dominates (>= 50%).
@@ -359,6 +407,8 @@ def _merge_mullion_split_glow_windows(
 
 _WINDOW_GLOW_ROLE_TOKENS = frozenset({
     "window", "windows", "lantern", "lanterns", "glow", "glowing", "lamp", "light", "hearth",
+    "stained", "glass", "luminous", "rose", "star", "stars", "starlight", "candle", "candles",
+    "flame", "moon", "sun", "amber", "gold", "golden",
 })
 
 
@@ -521,7 +571,9 @@ def _preserve_interior_lower_apertures(
     hero_outer_rim = solid_m & (~(cv2.erode(solid_m.astype(np.uint8), _K3) > 0))
     hn_low = str(hero_name or "").lower()
     is_firebox_hero = any(tok in hn_low for tok in ("firebox", "hearth", "fireplace"))
-    is_ornament_hero = any(tok in hn_low for tok in ("bauble", "ornament", "medallion", "wreath"))
+    is_ornament_hero = any(
+        tok in hn_low for tok in ("bauble", "ornament", "medallion", "wreath", "rose_window", "stained_glass", "lantern", "tracery", "mandala")
+    )
     body_px = max(1, int(body_m.sum()))
 
     for lz in range(0, tz):
@@ -566,15 +618,16 @@ def _preserve_interior_lower_apertures(
         for lcid in range(1, n_lcc):
             area_px = int(lstats[lcid, cv2.CC_STAT_AREA])
             area_mm2 = float(area_px) / p2
-            if area_mm2 < (5.5 if is_luminous_win else 8.0):
+            min_cand_mm2 = 5.5 if is_luminous_win else (3.2 if (allow_intent_sky and is_ornament_hero) else 8.0)
+            if area_mm2 < min_cand_mm2:
                 continue
             comp = llbl == lcid
             if allow_intent_sky and not is_luminous_win:
                 if is_ornament_hero:
-                    if (comp & hero_outer_rim).any() or area_mm2 < 12.0 or pal_de < 30.0:
+                    if (comp & hero_outer_rim).any() or area_mm2 < 3.2 or pal_de < 30.0:
                         continue
                     frac_b = float(area_px) / float(body_px)
-                    if not (0.04 <= frac_b <= 0.45):
+                    if not (0.003 <= frac_b <= 0.45):
                         continue
                 elif is_firebox_hero:
                     if area_mm2 < 25.0 or pal_de < 24.0:
@@ -582,8 +635,16 @@ def _preserve_interior_lower_apertures(
                 else:
                     continue
             if (not (allow_intent_sky and is_firebox_hero)) and (comp & hero_outer_rim).any():
-                # Chewed edge bite touching the hero's outer perimeter heals solid!
-                continue
+                rim_px = int((comp & hero_outer_rim).sum())
+                if is_luminous_win and area_mm2 >= 18.0 and float(rim_px) <= 0.10 * float(max(area_px, 1)):
+                    comp = comp & (~hero_outer_rim)
+                    area_px = int(comp.sum())
+                    area_mm2 = float(area_px) / p2
+                    if area_mm2 < 12.0:
+                        continue
+                else:
+                    # Chewed edge bite touching the hero's outer perimeter heals solid!
+                    continue
             bbox_c = (
                 int(lstats[lcid, cv2.CC_STAT_LEFT]),
                 int(lstats[lcid, cv2.CC_STAT_TOP]),
@@ -591,7 +652,7 @@ def _preserve_interior_lower_apertures(
                 int(lstats[lcid, cv2.CC_STAT_HEIGHT]),
             )
             inscr_w_mm = _inscribed_width_mm(comp, eff_ppm, bbox=bbox_c)
-            if inscr_w_mm < ((2.0 if is_ornament_hero else 2.5) if (allow_intent_sky and not is_luminous_win) else min_w_mm):
+            if inscr_w_mm < ((1.35 if is_ornament_hero else 2.5) if (allow_intent_sky and not is_luminous_win) else min_w_mm):
                 continue
             sample_m = (comp & ov_l) if (is_luminous_win and (comp & ov_l).any()) else comp
             raw_frac = float((raw_z_map[sample_m] == lz).mean())
@@ -859,7 +920,22 @@ def _prune_non_hero_strays_on_hero_planes(
         if not cands:
             return
         ring_tot = float(max(ring_vals.size, 1))
-        # Avoid dumping dark non-glow scraps onto bright z=0 backing unless predominantly bordered by z=0.
+        # Restrict reassignment strictly to physically bordering structural planes (>= 8% perimeter share) whenever
+        # available so pruning an interior stray (e.g. a brown boulder sitting on z=8 Ice Blue snow) NEVER teleports
+        # to a non-bordering lower plane (e.g. z=5 Forest Pine) and punches holes through intermediate snow/water sheets!
+        if ring_vals.size > 0:
+            # If a single structural plane encloses >= 50% of comp's perimeter, absorb directly into that host plane
+            # so pruning a stray never punches a cryptic cutout hole through its enclosing foreground terrace/sheet.
+            dom_cand = max(cands, key=lambda kz: int((ring_vals == kz).sum()))
+            if float((ring_vals == dom_cand).sum()) / ring_tot >= 0.50:
+                out[comp] = dom_cand
+                return
+            min_ring_cnt = max(4, int(round(0.08 * ring_tot)))
+            border_cands = [kz for kz in cands if int((ring_vals == kz).sum()) >= min_ring_cnt]
+            if not border_cands:
+                border_cands = [kz for kz in cands if int((ring_vals == kz).sum()) >= 1]
+            if border_cands:
+                cands = border_cands
         z0_share = float((ring_vals == 0).sum()) / ring_tot if ring_vals.size > 0 else 0.0
         if (
             0 in cands
@@ -1158,10 +1234,12 @@ def _compute_hero_backing_masks(
             # (e.g. 6-point snowflakes, starbursts, wreaths, filigree, firebox arch, rigging)!
             seam_slit = np.zeros((h, w), dtype=bool)
         else:
-            # Seal dark shading notches & ambient water/sky seam slits strictly between base_in and acc_backed (never glowing or contrast apertures!).
+            # Seal dark shading notches & ambient water/sky seam slits strictly between base_in and acc_backed (never glowing or contrast apertures,
+            # and NEVER closing intentional bow loops / hanger rings on base_in far away from acc_backed!).
             bg_or_base = np.isin(out_z, list(seal_bg_set | {z_base}))
+            near_acc_seam = (cv2.dilate(acc_backed.astype(np.uint8), k_seam) > 0) if acc_backed.any() else np.ones((h, w), dtype=bool)
             combo_closed = (cv2.morphologyEx(combo.astype(np.uint8), cv2.MORPH_CLOSE, k_seam) > 0) & roi
-            seam_slit = combo_closed & (~combo) & (~luminous_open) & bg_or_base
+            seam_slit = combo_closed & (~combo) & (~luminous_open) & bg_or_base & near_acc_seam
 
             # Seal enclosed non-luminous ambient water/sky flank holes AND interior stacked upper-z applique motifs
             # inside the unified hero silhouette (e.g. koi flank notches; Warm Ivory stars inside Honey Gold bauble bands).
@@ -1179,9 +1257,9 @@ def _compute_hero_backing_masks(
                             hm_e = hlbl_e == hcid
                             hm_area = int(hst_e[hcid, cv2.CC_STAT_AREA])
                             combo_area = max(1, int(closed_body.sum()))
-                            # Only leave large central open-cutout ornament apertures open (e.g. gold 4-pt star rings with
-                            # no upper inner accents); multi-swatch Crimson/Gold/Ivory baubles must seal sky slits solid!
-                            if (not acc_backed.any()) or float(hm_area) >= 0.16 * float(combo_area):
+                            # Leave central open-cutout ornament apertures AND pure bow-loop / hanger-ring sky cutouts
+                            # (not bordering acc_backed!) open; only seal multi-swatch seam slits touching acc_backed!
+                            if (not acc_backed.any()) or (not (hm_e & near_acc_seam).any()) or float(hm_area) >= 0.16 * float(combo_area):
                                 if int((hm_e & bg_or_base).sum()) >= int(0.6 * float(hm_area)):
                                     continue
                         seam_slit |= (hlbl_e == hcid)
@@ -1715,7 +1793,44 @@ def _refine_hero_silhouette(
         if safe_open_planes:
             clear_open_bg = ext_bg_connected & np.isin(crop_z, safe_open_planes)
 
-    own_in_poly_init = crop_poly & (crop_z == int(target_z)) & (~crop_void)
+    own_raw_crop = (crop_z == int(target_z)) & (~crop_void)
+    own_in_poly_init = crop_poly & own_raw_crop
+    if is_lacy_hero and own_raw_crop.any() and own_in_poly_init.any():
+        # Preserve complete connected snowflake/starburst/antler spokes when a coarse VLM polygon_1000 clips 1 spoke tip!
+        n_oc_l, oc_lbl_l, oc_st_l, _ = cv2.connectedComponentsWithStats(own_raw_crop.astype(np.uint8), connectivity=8)
+        own_full_cc = np.zeros_like(own_in_poly_init)
+        for oc_i in range(1, n_oc_l):
+            c_m = oc_lbl_l == oc_i
+            c_a = int(oc_st_l[oc_i, cv2.CC_STAT_AREA])
+            if int((c_m & crop_poly).sum()) >= max(16, int(0.25 * float(c_a))):
+                own_full_cc |= c_m
+        if own_full_cc.any():
+            own_in_poly_init = own_full_cc
+    # Also exclude flat-painted high-contrast lower midground/background bays (crop_z < target_z, L* >= 32 or bg_set,
+    # Delta-E >= 24 from target_z) that open outside binary_fill_holes(own_in_poly_init) (e.g. trees/snow visible
+    # between a four-legged animal's open legs or midnight sky inside bow V-notches/spokes) so eroded_core never fuses them!
+    if pal_lab is not None and 0 <= int(target_z) < len(pal_lab) and int(own_in_poly_init.sum()) >= 24:
+        own_filled_init = binary_fill_holes(own_in_poly_init)
+        crop_lab_init = rgb_to_true_lab(crop_rgb).astype(np.float32)
+        d_tgt_init = np.linalg.norm(crop_lab_init - pal_lab[int(target_z)][None, None, :], axis=2)
+        open_contrast_cand = np.zeros((ch, cw), dtype=bool)
+        for lo_z in range(0, int(target_z)):
+            de_lo_tgt = float(np.linalg.norm(pal_lab[lo_z] - pal_lab[int(target_z)]))
+            is_dark_sky_bg = bool((lo_z == 0 or lo_z in bg_set) and de_lo_tgt >= 28.0)
+            if float(pal_lab[lo_z, 0]) < 32.0 and not is_dark_sky_bg:
+                continue
+            if de_lo_tgt < 24.0:
+                continue
+            cz_m = crop_poly & (~own_filled_init) & (crop_z == lo_z) & (~crop_void)
+            if not cz_m.any():
+                continue
+            d_lo = np.linalg.norm(crop_lab_init - pal_lab[lo_z][None, None, :], axis=2)
+            open_contrast_cand |= cz_m & (d_lo <= 14.0) & (d_tgt_init >= d_lo + 14.0)
+        if open_contrast_cand.any():
+            n_oc, oclbl, ocst, _ = cv2.connectedComponentsWithStats(open_contrast_cand.astype(np.uint8), connectivity=8)
+            for ocid in range(1, n_oc):
+                if int(ocst[ocid, cv2.CC_STAT_AREA]) >= 20:
+                    clear_open_bg |= (oclbl == ocid)
     # Detect large deliberate enclosed interior cutouts inside ornamental medallions/baubles (e.g. 4-point star
     # cutout in a gold ornament) or recessed firebox/hearth archways enclosing a z=0 luminous fire so GrabCut's
     # eroded_core force-fill never seals them solid!
@@ -1736,14 +1851,14 @@ def _refine_hero_silhouette(
             for ebid in range(1, n_eb):
                 eb_px = int(ebst[ebid, cv2.CC_STAT_AREA])
                 eb_mm2 = float(eb_px) / p2_c
-                if eb_mm2 < (25.0 if is_firebox_ctx else 12.0):
+                if eb_mm2 < (25.0 if is_firebox_ctx else 3.2):
                     continue
                 eb_m = eblbl == ebid
                 if is_ornament_ctx and not is_firebox_ctx:
                     if (eb_m & (~poly_inner_ring)).any():
                         continue
                     eb_frac = float(eb_px) / poly_area_c
-                    if not (0.04 <= eb_frac <= 0.45):
+                    if not (0.003 <= eb_frac <= 0.45):
                         continue
                 eb_vals = crop_z[eb_m]
                 dom_eb = int(np.bincount(eb_vals).argmax()) if eb_vals.size > 0 else 0
@@ -1753,7 +1868,7 @@ def _refine_hero_silhouette(
                 if de_eb < (24.0 if is_firebox_ctx else 30.0):
                     continue
                 eb_bbox = (int(ebst[ebid, cv2.CC_STAT_LEFT]), int(ebst[ebid, cv2.CC_STAT_TOP]), int(ebst[ebid, cv2.CC_STAT_WIDTH]), int(ebst[ebid, cv2.CC_STAT_HEIGHT]))
-                if _inscribed_width_mm(eb_m, eff_ppm, bbox=eb_bbox) < (2.5 if is_firebox_ctx else 2.0):
+                if _inscribed_width_mm(eb_m, eff_ppm, bbox=eb_bbox) < (2.5 if is_firebox_ctx else 1.35):
                     continue
                 if is_firebox_ctx:
                     eb_dil = cv2.dilate(eb_m.astype(np.uint8), _K5) > 0
@@ -2470,16 +2585,19 @@ def peel_semantic_depth_map(
                 ay, ax = np.nonzero(aliased_sky)
                 z_map[ay[should_lift], ax[should_lift]] = best_z[should_lift]
         elif rkind in ("sky", "clouds"):
-            # Keep non-hero sky pixels out of frontmost foreground planes
+            # Keep non-hero sky pixels out of frontmost foreground planes only when colorimetrically plausible as sky
             aliased_fg = rmask & (~hero_union) & (z_map >= max(max_sky_z + 2, n_planes - 2))
             if aliased_fg.any():
-                # Only pull back if not an explicit bright appliqué (e.g. white seagulls/stars)
                 is_app_px = np.zeros((h, w), dtype=bool)
                 for k_app in range(1, n_planes):
                     if z_planes[k_app].get("allow_multipiece", False):
                         is_app_px |= (z_map == k_app)
-                pull_back = aliased_fg & (~is_app_px) & (~glow_z0_mask)
-                z_map = np.where(pull_back, tz, z_map)
+                ay_s, ax_s = np.nonzero(aliased_fg & (~is_app_px) & (~glow_z0_mask))
+                if ay_s.size > 0:
+                    d_cur_s = dists_raw[ay_s, ax_s, z_map[ay_s, ax_s]]
+                    d_tz_s = dists_raw[ay_s, ax_s, tz]
+                    ok_pull = d_tz_s <= (d_cur_s + 18.0)
+                    z_map[ay_s[ok_pull], ax_s[ok_pull]] = tz
 
     # Reassign any disconnected lower-midground/foreground sky-swatch components onto their closest non-sky plane
     # (framed scenes only: frameless die-cuts have no sky layer!)
@@ -2550,11 +2668,18 @@ def peel_semantic_depth_map(
             if (not is_app_k) and min_sky_de < 20.0:
                 continue
             kz_thr_px = 16 if is_app_k else min(24, higher_thr_px)
+            full_kz = z_map == kz
+            _, full_klbl, full_kstats, _ = cv2.connectedComponentsWithStats(full_kz.astype(np.uint8), connectivity=8)
             n_hcc, hlbl, hstats, _ = cv2.connectedComponentsWithStats(ov_k.astype(np.uint8), connectivity=8)
             for hcid in range(1, n_hcc):
-                if int(hstats[hcid, cv2.CC_STAT_AREA]) < kz_thr_px:
-                    continue
                 hcomp = hlbl == hcid
+                fk_ids = np.unique(full_klbl[hcomp])
+                fk_ids = fk_ids[fk_ids > 0]
+                full_area_h = max((int(full_kstats[int(fid), cv2.CC_STAT_AREA]) for fid in fk_ids), default=0)
+                if int(hstats[hcid, cv2.CC_STAT_AREA]) < kz_thr_px and full_area_h < kz_thr_px:
+                    continue
+                if int(hstats[hcid, cv2.CC_STAT_AREA]) < 4:
+                    continue
                 if float((raw_z_map[hcomp] == kz).mean()) < 0.50:
                     continue
                 mean_de_k = float(dists_raw[hcomp, kz].mean())
@@ -2616,7 +2741,12 @@ def peel_semantic_depth_map(
             if float(np.linalg.norm(pal_lab[rz] - pal_lab[tz])) < 18.0:
                 continue
             if rz not in sky_ref_set:
-                min_sky_rz = min((float(np.linalg.norm(pal_lab[rz] - pal_lab[s])) for s in sky_ref_ids), default=50.0)
+                dark_sky_ids = [
+                    s for s in sky_ref_ids
+                    if float(pal_lab[s, 0]) < 48.0
+                    or not ({"aurora", "glow", "beam", "curtain"} & _role_tokens(z_planes[s].get("role", "")))
+                ]
+                min_sky_rz = min((float(np.linalg.norm(pal_lab[rz] - pal_lab[s])) for s in dark_sky_ids), default=50.0)
                 if min_sky_rz < 20.0:
                     continue
             roi_rz = inner_body_er if (is_framed and rz == 0) else body_m
@@ -2629,10 +2759,39 @@ def peel_semantic_depth_map(
                     protect_contrast |= (rlbl == rcid)
 
         assign_hero = body_m & (~keep_higher) & (~preserve_lower) & (~protect_prev) & (~protect_contrast)
+        if bool(z_planes[tz].get("allow_multipiece", False)):
+            yy_a, xx_a = np.nonzero(assign_hero)
+            if yy_a.size > 0:
+                rz_a = raw_z_map[yy_a, xx_a]
+                exact_other_flat = (
+                    (rz_a != tz)
+                    & (dists_raw[yy_a, xx_a, rz_a] <= 12.0)
+                    & (dists_raw[yy_a, xx_a, tz] >= 28.0)
+                )
+                if np.any(exact_other_flat):
+                    assign_hero[yy_a[exact_other_flat], xx_a[exact_other_flat]] = False
         z_map = np.where(assign_hero, tz, z_map)
         claimed_hero_z = np.where(assign_hero, tz, claimed_hero_z)
         if glow_m.any():
             z_map = np.where(glow_m, 0, z_map)
+        # Clean 1-2 px anti-aliased RGB transition rims immediately outside high-contrast hero silhouettes (e.g. brown
+        # antlers over seafoam aurora interpolating to sky-blue/slate) so intermediate structural sheets never grow halos!
+        aa_r = max(2, int(round(0.65 * eff_ppm)))
+        out_r = max(aa_r + 3, int(round(2.4 * eff_ppm)))
+        k_aa = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * aa_r + 1, 2 * aa_r + 1))
+        k_out = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * out_r + 1, 2 * out_r + 1))
+        dil_aa = cv2.dilate(assign_hero.astype(np.uint8), k_aa) > 0
+        dil_out = cv2.dilate(assign_hero.astype(np.uint8), k_out) > 0
+        aa_collar = dil_aa & (~solid_m) & (claimed_hero_z < 0)
+        ext_shell = dil_out & (~dil_aa) & (~solid_m)
+        if aa_collar.any() and ext_shell.any():
+            ext_z_vals = set(int(v) for v in np.unique(z_map[ext_shell]).tolist())
+            spur_mask = aa_collar & (~np.isin(z_map, list(ext_z_vals))) & (z_map < tz) & (z_map > 0)
+            if spur_mask.any():
+                valid_ext = ext_shell & np.isin(z_map, [v for v in ext_z_vals if v < tz])
+                if valid_ext.any():
+                    _, near_ext = distance_transform_edt(~valid_ext, return_indices=True)
+                    z_map = np.where(spur_mask, z_map[near_ext[0], near_ext[1]], z_map)
 
         # Stamp true object depth into reference_depth_map without artificially promoting sky/celestial elements to foreground!
         hr_name_low = str(hr.get("name") or "").lower()

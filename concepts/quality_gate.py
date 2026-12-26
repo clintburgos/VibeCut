@@ -2313,6 +2313,7 @@ _QA_CHECK_DIAG_KEYS: Dict[str, Tuple[str, ...]] = {
         "led_blank_artwork",
         "palette_locked",
         "palette_lock_violations",
+        "min_intra_ramp_dE",
     ),
     "10_peel_integrity": (
         "peel_fractures",
@@ -2643,7 +2644,7 @@ def _compute_total_stack_height_mm(
             and any(isinstance(p, dict) and p.get("sub_stack_bonding") is not None for p in placements)
         )
     )
-    total_mm = 0.0
+    z_by_layer: List[float] = []
     for i in range(max(0, int(eff_layers))):
         pl_i = placements[i] if (placements and i < len(placements) and isinstance(placements[i], dict)) else {}
         meta_i = layer_meta[i] if (layer_meta and i < len(layer_meta) and isinstance(layer_meta[i], dict)) else {}
@@ -2659,7 +2660,13 @@ def _compute_total_stack_height_mm(
                     fin_i = "matte"
             t_paper = 0.34 if str(fin_i).strip().lower() == "glitter" else float(DEFAULT_FLUSH_SHEET_THICKNESS_MM)
         t_spacer = 0.0
+        host_z = 0.0
         if i > 0:
+            raw_host = pl_i.get("mount_host_layer")
+            if isinstance(raw_host, (int, float)) and not isinstance(raw_host, bool) and 0 <= int(raw_host) < len(z_by_layer):
+                host_z = z_by_layer[int(raw_host)]
+            elif z_by_layer:
+                host_z = z_by_layer[-1]
             ssb = _resolve_sub_stack_bonding(i, pl_i, sub_stack_bondings, layer_meta)
             bond = str(pl_i.get("bonding") or "FOAM_TAPE").strip().upper()
             explicit_sp = (
@@ -2676,7 +2683,8 @@ def _compute_total_stack_height_mm(
                 eff_zf = float(pl_i.get("zone_foam_mm")) if pl_i.get("zone_foam_mm") is not None else float(zone_foam_mm)
                 default_foam = eff_zf if uses_sub_stack else 1.5
                 t_spacer = float(explicit_sp) if explicit_sp is not None else (float(n_sp) * default_foam)
-        total_mm += max(0.0, t_paper) + max(0.0, t_spacer)
+        z_by_layer.append(host_z + max(0.0, t_paper) + max(0.0, t_spacer))
+    total_mm = max(z_by_layer) if z_by_layer else 0.0
     return round(total_mm, 3), uses_sub_stack
 
 

@@ -1318,6 +1318,7 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                 glitter_orig_set.add(_gi)
     glitter_new_set = {old_to_new[i] for i in glitter_orig_set if i in old_to_new}
     cur_layer_min_neck_mm = min(float(min_neck_mm), 1.0)
+    kept_orig_idxs = list(kept_indices)
     new_masks = [masks_b2f[i].copy() for i in kept_indices]
     new_colors = [colors_b2f[i] for i in kept_indices]
     new_bondings = [bondings[i] for i in kept_indices]
@@ -3811,10 +3812,11 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
     if drop_empty_mp and (len(new_masks) - len(drop_empty_mp)) >= 2:
         keep_idx = [i for i in range(len(new_masks)) if i not in drop_empty_mp]
         remap_mp = {old_i: new_i for new_i, old_i in enumerate(keep_idx)}
+        kept_orig_idxs = [kept_orig_idxs[i] for i in keep_idx]
         new_masks = [new_masks[i] for i in keep_idx]
         new_colors = [new_colors[i] for i in keep_idx]
         new_bondings = [new_bondings[i] for i in keep_idx]
-        new_top_cutoff = len(new_masks) - max(0, int(protect_top_layers))
+        new_top_cutoff = max(1, len(new_masks) - max(0, int(protect_top_layers)))
         mp_new_set = {remap_mp[i] for i in mp_new_set if i in remap_mp}
         remapped_pen = []
         for p in new_pen:
@@ -3858,9 +3860,11 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
             if old_k in dedup_idx:
                 last_new = dedup_idx.index(old_k)
             remap[old_k] = last_new
+        kept_orig_idxs = [kept_orig_idxs[i] for i in dedup_idx]
         new_masks = [new_masks[i] for i in dedup_idx]
         new_colors = [new_colors[i] for i in dedup_idx]
         new_bondings = [new_bondings[i] for i in dedup_idx]
+        new_top_cutoff = max(1, len(new_masks) - max(0, int(protect_top_layers)))
         if dedup_idx[0] != 0:
             new_bondings[0] = orig_base_bonding
         for p in new_pen:
@@ -3883,9 +3887,11 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                     for new_pos, old_pos in enumerate(keep_d):
                         remap_d[old_pos] = new_pos
                     fallback_pos = remap_d.get(drop_i + 1, remap_d.get(drop_i - 1, 0))
+                    kept_orig_idxs = [kept_orig_idxs[idx] for idx in keep_d]
                     new_masks = [new_masks[idx] for idx in keep_d]
                     new_colors = [new_colors[idx] for idx in keep_d]
                     new_bondings = [new_bondings[idx] for idx in keep_d]
+                    new_top_cutoff = max(1, len(new_masks) - max(0, int(protect_top_layers)))
                     if keep_d[0] != 0:
                         new_bondings[0] = orig_base_b
                     remapped_p = []
@@ -3906,6 +3912,7 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
                     break
 
     # Preserve contour_relief non-interpenetration and single-step foam clearance (sl == 1) post-hardening
+    new_top_cutoff = min(len(new_masks), len(new_bondings), max(1, len(new_masks) - max(0, int(protect_top_layers))))
     if eff_style == "contour_relief" and len(new_masks) >= 4:
         foam_int_idxs = [
             fi for fi in range(1, new_top_cutoff)
@@ -4009,6 +4016,7 @@ def harden_stack_for_mat_peel(masks_b2f, colors_b2f, bondings, ppm, pen_draw_pat
         "hero_iou_rollbacks": int(hero_iou_rollbacks),
         "layers_before": n_orig,
         "layers_after": len(new_masks),
+        "kept_indices": list(kept_orig_idxs),
         "multipiece_layer_indices": sorted(mp_new_set),
     }
     return new_masks, new_colors, new_bondings, new_pen, log

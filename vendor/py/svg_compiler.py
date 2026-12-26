@@ -558,7 +558,7 @@ def compile_stack_to_svg_v8(
                     window_mm=window_mm,
                     presmooth_raster=True,
                     verify_hausdorff=verify_hausdorff,
-                    min_hole_mm2=1.0,
+                    min_hole_mm2=(1.35 if "stencil" in str(name).lower() else 1.05),
                 )
             else:
                 d_str, n_sub, n_cmd, n_c, n_l, worst_h = geom_to_opposite_winding_spline_d_v3(

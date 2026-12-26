@@ -11896,14 +11896,16 @@ class SemanticAdaptationConverter(ConverterBackend):
                     if zp.get(mk) is not None:
                         meta_row[mk] = zp[mk]
                 layer_meta_list[int(li_m)] = meta_row
-        # Inherit palette_finishes onto layer_meta_list when per-plane paper_finish wasn't set
+        # Explicit spec palette_finishes always take precedence over default per-plane paper_finish
         if palette_finishes:
             norm_pf = {str(hx).strip().upper(): str(fn).strip().lower() for hx, fn in palette_finishes.items()}
             for li_m, chx in enumerate(colors):
-                if li_m < len(layer_meta_list) and "paper_finish" not in layer_meta_list[li_m]:
+                if li_m < len(layer_meta_list):
                     fin_m = norm_pf.get(str(chx).strip().upper())
                     if fin_m:
                         layer_meta_list[li_m]["paper_finish"] = fin_m
+                        if fin_m == "glitter":
+                            layer_meta_list[li_m]["layer_thickness_mm"] = 0.34
         tex_op_idxs = [
             li_m for li_m, meta_r in enumerate(layer_meta_list)
             if normalize_texture_op(meta_r.get("texture_op")) is not None
@@ -11969,12 +11971,28 @@ class SemanticAdaptationConverter(ConverterBackend):
                 "added_layers": int(ramp_meta.get("added_layers", 0)),
                 "ramp_peels": int(ramp_meta.get("ramp_peels", 0)),
             }
+            # Clear duplicate ramp_group tags on same-swatch spatial splits or <4.6 dE cv2-Lab neighbors
+            for li_rg in range(1, min(len(colors), len(layer_meta_list))):
+                rg_a = (layer_meta_list[li_rg - 1] or {}).get("ramp_group")
+                rg_b = (layer_meta_list[li_rg] or {}).get("ramp_group")
+                if rg_a and rg_b and str(rg_a).strip() == str(rg_b).strip():
+                    ca = str(colors[li_rg - 1]).lstrip("#")
+                    cb = str(colors[li_rg]).lstrip("#")
+                    if len(ca) == 6 and len(cb) == 6:
+                        rgb_pair = np.array(
+                            [[[int(ca[0:2], 16), int(ca[2:4], 16), int(ca[4:6], 16)],
+                              [int(cb[0:2], 16), int(cb[2:4], 16), int(cb[4:6], 16)]]],
+                            dtype=np.float32,
+                        ) / 255.0
+                        lab_pair = cv2.cvtColor(rgb_pair, cv2.COLOR_RGB2Lab)[0]
+                        if float(np.linalg.norm(lab_pair[0] - lab_pair[1])) < 4.65:
+                            layer_meta_list[li_rg].pop("ramp_group", None)
 
             # Apply procedural contour lattices on any plane carrying texture_op (or water/wave contour_relief slit mode)
             target_w_mm_eff = float(res.get("target_w_mm", w_mm))
             target_h_mm_eff = float(res.get("target_h_mm", h_mm))
             for li_t, meta_r in enumerate(layer_meta_list):
-                if li_t <= 0 or li_t >= len(masks):
+                if li_t <= 0 or li_t >= len(masks) or li_t in mp_idxs:
                     continue
                 t_op = normalize_texture_op(meta_r.get("texture_op"))
                 if not t_op or not np.any(masks[li_t]):
@@ -11984,6 +12002,10 @@ class SemanticAdaptationConverter(ConverterBackend):
                 for up_t in range(li_t + 1, len(masks)):
                     occ_above_t |= (masks[up_t] > 0)
                 exposed_t = (masks[li_t] > 0) & (~occ_above_t)
+                if pad_px > 0 and full_h > 2 * pad_px + 16 and full_w > 2 * pad_px + 16:
+                    ap_in_t = np.zeros((full_h, full_w), dtype=bool)
+                    ap_in_t[pad_px : full_h - pad_px, pad_px : full_w - pad_px] = True
+                    exposed_t = exposed_t & ap_in_t
                 reg_mask_t = exposed_t if int(exposed_t.sum()) >= max(64, int(round(8.0 * ppm_eff * ppm_eff))) else None
                 if t_op == "wave_lattice" and li_t == 1 and len(masks) >= 2:
                     src_cov_wr = (
@@ -12014,24 +12036,28 @@ class SemanticAdaptationConverter(ConverterBackend):
                     h_mm=target_h_mm_eff,
                     paper_finish=fin_t,
                 )
-                if lat_res.get("rings_mm"):
+                lat_geom = lat_res.get("geom_mm")
+                if (
+                    lat_res.get("rings_mm")
+                    and lat_geom is not None
+                    and not getattr(lat_geom, "is_empty", True)
+                    and abs(float(lat_geom.area) - float(host_geom_mm.area)) >= 2.0
+                ):
                     vector_rings_mm[li_t] = lat_res["rings_mm"]
-                    lat_geom = lat_res.get("geom_mm")
-                    if lat_geom is not None and not getattr(lat_geom, "is_empty", True):
-                        # Rasterize precision lattice back into masks[li_t] cleanly
-                        m_canvas = np.zeros((full_h, full_w), dtype=np.uint8)
-                        sx = float(full_w) / max(target_w_mm_eff, 1e-6)
-                        sy = float(full_h) / max(target_h_mm_eff, 1e-6)
-                        for ring_d in lat_res["rings_mm"]:
-                            ext_pts = np.round(np.array(ring_d["exterior"], dtype=np.float64) * np.array([sx, sy])).astype(np.int32)
-                            if len(ext_pts) >= 3:
-                                cv2.fillPoly(m_canvas, [ext_pts], 1)
-                            for h_ring in (ring_d.get("holes") or []):
-                                h_pts = np.round(np.array(h_ring, dtype=np.float64) * np.array([sx, sy])).astype(np.int32)
-                                if len(h_pts) >= 3:
-                                    cv2.fillPoly(m_canvas, [h_pts], 0)
-                        if m_canvas.any():
-                            masks[li_t] = (m_canvas > 0) if li_t in mp_idxs else _keep_largest_cc(m_canvas > 0)
+                    # Rasterize precision lattice back into masks[li_t] cleanly
+                    m_canvas = np.zeros((full_h, full_w), dtype=np.uint8)
+                    sx = float(full_w) / max(target_w_mm_eff, 1e-6)
+                    sy = float(full_h) / max(target_h_mm_eff, 1e-6)
+                    for ring_d in lat_res["rings_mm"]:
+                        ext_pts = np.round(np.array(ring_d["exterior"], dtype=np.float64) * np.array([sx, sy])).astype(np.int32)
+                        if len(ext_pts) >= 3:
+                            cv2.fillPoly(m_canvas, [ext_pts], 1)
+                        for h_ring in (ring_d.get("holes") or []):
+                            h_pts = np.round(np.array(h_ring, dtype=np.float64) * np.array([sx, sy])).astype(np.int32)
+                            if len(h_pts) >= 3:
+                                cv2.fillPoly(m_canvas, [h_pts], 0)
+                    if m_canvas.any():
+                        masks[li_t] = (m_canvas > 0) if li_t in mp_idxs else _keep_largest_cc(m_canvas > 0)
 
         hero_protected_idxs = sorted(
             set(centered_hero_idxs)
@@ -12109,8 +12135,7 @@ class SemanticAdaptationConverter(ConverterBackend):
                 fin_p = str(layer_meta_list[li_p].get("paper_finish") or "matte").strip().lower()
                 paper_sum_mm += 0.34 if fin_p == "glitter" else 0.28
             paper_sum_mm += float(n_frame_est) * 0.28
-            # Note: assembly_guide adds +0.05 on ADHESIVE_SHEET AND quality_gate adds +0.05 -> 0.10 mm per ADHESIVE_SHEET
-            frame_foam_mm = (eff_zf + 2.0 * 0.10) if is_framed_eff else 0.0
+            frame_foam_mm = (eff_zf + 2.0 * 0.05) if is_framed_eff else 0.0
             max_cap_mm = 8.90
             rem_after_frame = max_cap_mm - paper_sum_mm - frame_foam_mm
             n_int_trans = max(0, n_m - 1)
@@ -12129,20 +12154,66 @@ class SemanticAdaptationConverter(ConverterBackend):
                     foam_cands.append(li_f)
             chosen_foam: set[int] = set()
             if max_int_foam > 0:
-                scored_f: List[Tuple[int, int]] = []
-                for li_f in (foam_cands or list(range(1, n_m))):
-                    if li_f in mp_idxs:
+                scored_f: List[Tuple[int, int, int]] = []
+                cand_pool = sorted(set((foam_cands or []) + [n_m - 1] + list(centered_hero_idxs)))
+                if not cand_pool:
+                    cand_pool = list(range(1, n_m))
+                for li_f in cand_pool:
+                    if li_f <= 0 or li_f >= n_m or li_f in mp_idxs:
                         continue
                     mk_f = masks[li_f] > 0
                     if not mk_f.any():
                         continue
                     is_fa = bool(mk_f[0, :].any() and mk_f[-1, :].any() and mk_f[:, 0].any() and mk_f[:, -1].any())
-                    top_bonus = 6 if (li_f == n_m - 1 and is_fa) else (2 if li_f >= max(2, n_m // 2) else 1)
-                    fa_bonus = 4 if is_fa else 0
-                    scored_f.append((fa_bonus + top_bonus, li_f))
+                    is_ch = li_f in centered_hero_idxs
+                    # Penalize candidates where a flush upper interior layer straddles across mk_f's boundary (creating a foam cliff)
+                    straddle_cnt = 0
+                    for u_f in range(li_f + 1, n_m):
+                        if u_f in mp_idxs:
+                            continue
+                        mu_f = masks[u_f] > 0
+                        au_f = int(mu_f.sum())
+                        if au_f <= 0:
+                            continue
+                        in_px = int((mu_f & mk_f).sum())
+                        out_px = au_f - in_px
+                        if pad_px > 0 and full_h > 2 * pad_px and full_w > 2 * pad_px:
+                            mu_in = mu_f[pad_px : full_h - pad_px, pad_px : full_w - pad_px]
+                            mk_in = mk_f[pad_px : full_h - pad_px, pad_px : full_w - pad_px]
+                            au_in = int(mu_in.sum())
+                            if au_in > 0:
+                                in_px = int((mu_in & mk_in).sum())
+                                out_px = au_in - in_px
+                                au_f = au_in
+                        if in_px >= int(0.08 * au_f) and out_px >= max(100, int(0.04 * au_f)):
+                            straddle_cnt += 1
+                    top_bonus = 10 if (li_f == n_m - 1 and is_fa) else (5 if is_ch else (2 if li_f >= max(2, n_m // 2) else 1))
+                    fa_bonus = 4 if is_fa else (3 if is_ch else 0)
+                    req_bonus = 2 if li_f in foam_cands else 0
+                    scored_f.append((-20 * straddle_cnt + fa_bonus + top_bonus + req_bonus, int(straddle_cnt == 0), li_f))
                 scored_f.sort(reverse=True)
-                for _sc, li_f in scored_f[:max_int_foam]:
+                for _sc, _no_strad, li_f in scored_f[:max_int_foam]:
                     chosen_foam.add(li_f)
+
+            # Ensure chosen frame-anchored FOAM_SPACER sheets carry a continuous hidden outer rabbet ring under MatFrame
+            if is_framed_eff and pad_px >= 2 and chosen_foam:
+                rabbet_ring = np.zeros_like(masks[0], dtype=bool)
+                rabbet_ring[:pad_px, :] = rabbet_ring[-pad_px:, :] = True
+                rabbet_ring[:, :pad_px] = rabbet_ring[:, -pad_px:] = True
+                rabbet_ring &= (masks[0] > 0)
+                for li_cf in sorted(chosen_foam):
+                    mk_cf = masks[li_cf] > 0
+                    edges_hit = (
+                        int(bool(mk_cf[:2, :].any()))
+                        + int(bool(mk_cf[-2:, :].any()))
+                        + int(bool(mk_cf[:, :2].any()))
+                        + int(bool(mk_cf[:, -2:].any()))
+                    )
+                    if edges_hit >= 3 and bool((rabbet_ring & (~mk_cf)).any()):
+                        cand_cf = mk_cf | rabbet_ring
+                        if int(cv2.connectedComponents(cand_cf.astype(np.uint8), connectivity=8)[0] - 1) == 1:
+                            masks[li_cf] = cand_cf
+                            vector_rings_mm.pop(li_cf, None)
 
             # Guarantee sp==1 on chosen_foam (never climb over partial flush foreground sheets inside the outer border)
             # and keep adjacent flush FLAT_GLUE sheets free of air overhangs or hero-overlap interpenetration!
@@ -12194,7 +12265,7 @@ class SemanticAdaptationConverter(ConverterBackend):
                             masks[li_j - 1] = trimmed_p
 
             rem_after_foam = rem_after_frame - float(len(chosen_foam)) * eff_zf
-            max_adh = max(0, int(math.floor(max(0.0, rem_after_foam) / 0.10)))
+            max_adh = max(0, int(math.floor(max(0.0, rem_after_foam) / 0.05)))
             adh_used = 0
             for li_s in range(n_m):
                 meta_s = dict(layer_meta_list[li_s])

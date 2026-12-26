@@ -1334,6 +1334,31 @@ def _on_weld_banner(ctx: Dict[str, Any]) -> str:
     ctx["colors"] = b_res["colors"]
     ctx["bondings"] = b_res["bondings"]
     ctx["desired_bondings"] = list(ctx["bondings"])
+    n_pin_sb = int(b_res.get("banner_layers_pinned", 2))
+    is_contour_sb = str(getattr(sp, "style_profile", "classic") or "classic").strip().lower() == "contour_relief"
+    cur_ssb_sb = ctx.get("sub_stack_bondings")
+    if isinstance(cur_ssb_sb, list) and len(cur_ssb_sb) + n_pin_sb == len(ctx["masks"]):
+        ssb_ext = list(cur_ssb_sb)
+        for bi_add in ctx["bondings"][-n_pin_sb:]:
+            ssb_ext.append(
+                "FOAM_SPACER"
+                if str(bi_add).strip().upper() == "FOAM_TAPE"
+                else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
+            )
+        ctx["sub_stack_bondings"] = ssb_ext
+    cur_lm_sb = _get_layer_metadata(ctx)
+    if isinstance(cur_lm_sb, list) and len(cur_lm_sb) + n_pin_sb == len(ctx["masks"]):
+        lm_ext = list(cur_lm_sb)
+        for k_pin in range(n_pin_sb):
+            li_pin = len(lm_ext)
+            b_pin = str(ctx["bondings"][li_pin]).strip().upper()
+            ssb_pin = "FOAM_SPACER" if b_pin == "FOAM_TAPE" else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
+            lm_ext.append({
+                "layer_idx": li_pin,
+                "role": "greeting_plaque" if k_pin == 0 else "greeting_stencil_text",
+                "sub_stack_bonding": ssb_pin,
+            })
+        _set_layer_metadata(ctx, lm_ext)
     ctx["pen_draw_paths"] = b_res.get("pen_draw_paths", ctx.get("pen_draw_paths", []))
     ctx["pinned_tail"] = int(b_res.get("banner_layers_pinned", 2))
     _store_banner_text_meta(ctx, b_res)
@@ -1423,6 +1448,31 @@ def _on_weld_shadowbox_banner(ctx: Dict[str, Any]) -> str:
     ctx["colors"] = b_res["colors"]
     ctx["bondings"] = b_res["bondings"]
     ctx["desired_bondings"] = list(ctx["bondings"])
+    n_pin_sb = int(b_res.get("banner_layers_pinned", 2))
+    is_contour_sb = str(getattr(sp, "style_profile", "classic") or "classic").strip().lower() == "contour_relief"
+    cur_ssb_sb = ctx.get("sub_stack_bondings")
+    if isinstance(cur_ssb_sb, list) and len(cur_ssb_sb) + n_pin_sb == len(ctx["masks"]):
+        ssb_ext = list(cur_ssb_sb)
+        for bi_add in ctx["bondings"][-n_pin_sb:]:
+            ssb_ext.append(
+                "FOAM_SPACER"
+                if str(bi_add).strip().upper() == "FOAM_TAPE"
+                else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
+            )
+        ctx["sub_stack_bondings"] = ssb_ext
+    cur_lm_sb = _get_layer_metadata(ctx)
+    if isinstance(cur_lm_sb, list) and len(cur_lm_sb) + n_pin_sb == len(ctx["masks"]):
+        lm_ext = list(cur_lm_sb)
+        for k_pin in range(n_pin_sb):
+            li_pin = len(lm_ext)
+            b_pin = str(ctx["bondings"][li_pin]).strip().upper()
+            ssb_pin = "FOAM_SPACER" if b_pin == "FOAM_TAPE" else ("ADHESIVE_SHEET" if is_contour_sb else "FLAT_GLUE")
+            lm_ext.append({
+                "layer_idx": li_pin,
+                "role": "greeting_plaque" if k_pin == 0 else "greeting_stencil_text",
+                "sub_stack_bonding": ssb_pin,
+            })
+        _set_layer_metadata(ctx, lm_ext)
     norm_vr_sb = _normalize_vector_rings_mm(ctx.get("vector_rings_mm"), len(ctx["masks"]))
     if isinstance(norm_vr_sb, list):
         ctx["vector_rings_mm"] = norm_vr_sb

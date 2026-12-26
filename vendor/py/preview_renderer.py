@@ -310,16 +310,18 @@ def render_25d_cardstock_v8(
             blur_r = max(3, int(round(1.65 * z_sc * px_per_mm)))
             alpha_s = min(0.36, 0.28 + 0.015 * min(eff_sp - 1.0, 5.0))
         else:
-            # Flush FLAT_GLUE cardstock contact shadow (~0.25mm paper thickness, zero floating foam gap)
-            dx = max(1, int(round(0.20 * px_per_mm)))
-            dy = max(1, int(round(0.25 * px_per_mm)))
-            blur_r = max(1, int(round(0.35 * px_per_mm)))
-            alpha_s = 0.07
+            # Flush FLAT_GLUE / ADHESIVE_SHEET 80 lb (~0.27mm) cardstock step shadow under 35 deg gallery raking light
+            dx = max(2, int(round(0.42 * px_per_mm)))
+            dy = max(2, int(round(0.54 * px_per_mm)))
+            blur_r = max(2, int(round(0.55 * px_per_mm)))
+            alpha_s = 0.16
 
         ksize = blur_r * 2 + 1
         M_shift = np.float32([[1, 0, dx], [0, 1, dy]])
         sh = cv2.warpAffine(alpha_full, M_shift, (W, H), borderValue=0)
         sh = cv2.GaussianBlur(sh, (ksize, ksize), 0)
+        sh_cav: Optional[np.ndarray] = None
+        alpha_cav = 0.0
         if z_sorted is not None:
             # Physically impossible for a sheet at z_cur to cast an upward shadow onto a coplanar/higher surface
             z_cur = z_sorted[li]
@@ -331,6 +333,21 @@ def render_25d_cardstock_v8(
                 sub_step = (cur_top_id >= 0) & (dz_recv > 0.05) & (dz_recv < 0.90)
                 if np.any(sub_step):
                     sh = np.where(sub_step, sh * np.clip(dz_recv / 1.05, 0.22, 1.0), sh)
+            elif bond not in ("BASE", "BASE_SHEET", "SHAKER_WALL_2X"):
+                # Flush-laminated sheet overhanging an elevated FOAM_SPACER air-gap cavity below casts physical depth shadow
+                deep_drop = (cur_top_id >= 0) & (dz_recv > 0.65)
+                if np.any(deep_drop):
+                    max_dz = float(dz_recv[deep_drop].max())
+                    z_sc_c = min(1.45, 0.85 + 0.16 * min(max_dz / 0.80, 4.0))
+                    dx_c = max(2, int(round(1.20 * z_sc_c * px_per_mm)))
+                    dy_c = max(2, int(round(1.52 * z_sc_c * px_per_mm)))
+                    blur_c = max(3, int(round(1.50 * z_sc_c * px_per_mm)))
+                    ksize_c = blur_c * 2 + 1
+                    M_cav = np.float32([[1, 0, dx_c], [0, 1, dy_c]])
+                    raw_cav = cv2.GaussianBlur(cv2.warpAffine(alpha_full, M_cav, (W, H), borderValue=0), (ksize_c, ksize_c), 0)
+                    cav_weight = np.where(deep_drop, np.clip((dz_recv - 0.60) / 1.60, 0.0, 1.0), 0.0).astype(np.float32)
+                    sh_cav = raw_cav * cav_weight
+                    alpha_cav = 0.24
         if is_multicolor:
             # Suppress ghostly seam shadows whenever the visible casting sheet (final top_id) and receiving sheet
             # (cur_top_id) share the same swatch color (dE < 3.0), including occluded coincident intermediate sheets.
@@ -350,11 +367,14 @@ def render_25d_cardstock_v8(
                 same_zone = cv2.dilate(same_seam.astype(np.uint8), k5)
                 same_soft = cv2.GaussianBlur(same_zone.astype(np.float32), (ksize, ksize), 0)
                 sh = sh * np.clip(1.0 - same_soft, 0.0, 1.0)
+                if sh_cav is not None:
+                    sh_cav = sh_cav * np.clip(1.0 - same_soft, 0.0, 1.0)
+        eff_sh_total = alpha_s * sh + (alpha_cav * sh_cav if sh_cav is not None else 0.0)
         in_recess = (cur_top_id >= 0) & (top_id == cur_top_id)
         narrow_recess = in_recess & is_narrow_vis
         if np.any(narrow_recess):
             max_sh = np.where(narrow_recess, 0.24 + 0.32 * (narrow_t ** 1.4), 0.56)
-            d_sh = alpha_s * sh * np.where(narrow_recess, 0.74 + 0.26 * narrow_t, 1.0)
+            d_sh = eff_sh_total * np.where(narrow_recess, 0.74 + 0.26 * narrow_t, 1.0)
             rem = np.clip(1.0 - sh_acc / np.maximum(max_sh, 1e-4), 0.0, 1.0)
             damped = np.minimum(d_sh * rem, np.maximum(0.0, max_sh - sh_acc))
             eff_d = np.where(narrow_recess, (1.0 - narrow_t) * damped + narrow_t * d_sh, d_sh)
@@ -362,7 +382,7 @@ def render_25d_cardstock_v8(
             shaded = canvas * (1.0 - eff_d[..., None])
             canvas = np.maximum(shaded, base_albedo * (1.0 - max_sh[..., None]))
         else:
-            d_sh = alpha_s * sh
+            d_sh = eff_sh_total
             sh_acc = np.clip(sh_acc + d_sh, 0.0, 0.56)
             shaded = canvas * (1.0 - d_sh[..., None])
             canvas = np.maximum(shaded, base_albedo * 0.44)
@@ -408,7 +428,7 @@ def render_25d_cardstock_v8(
             if np.any(same_swatch_under):
                 same_dil = cv2.dilate(same_swatch_under.astype(np.uint8), k5) > 0
                 dir_bevel = np.where(same_dil, 0.0, dir_bevel)
-            layer_lit = np.clip(layer_col + dir_bevel[..., None] * (layer_col * 0.045 + 3.5), 0, 255)
+            layer_lit = np.clip(layer_col + dir_bevel[..., None] * (layer_col * 0.075 + 9.5), 0, 255)
             canvas = canvas * (1.0 - alpha_m) + layer_lit * alpha_m
             base_albedo = base_albedo * (1.0 - alpha_m) + layer_col * alpha_m
             sh_acc = sh_acc * (1.0 - alpha_m[..., 0])

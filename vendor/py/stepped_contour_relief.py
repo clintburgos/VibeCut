@@ -472,10 +472,11 @@ def _pick_midpoint_swatch(
     col_a: Any,
     col_b: Any,
     swatch_palette: Optional[Sequence[Tuple[str, str]]] = None,
-    *,
     min_de: float = 8.0,
+    *,
     palette_locked: bool = False,
     custom_palette: Optional[Sequence[str]] = None,
+    used_colors: Optional[Sequence[Any]] = None,
 ) -> Optional[str]:
     """Select nearest physical swatch to the CIELAB midpoint of col_a and col_b (strictly within custom_palette when locked)."""
     if palette_locked:
@@ -486,14 +487,31 @@ def _pick_midpoint_swatch(
     elif swatch_palette is None:
         from .cardstock_swatches_v2 import CARDSTOCK_72
         swatch_palette = CARDSTOCK_72
+    used_norm = set()
+    if not palette_locked and used_colors:
+        for uc in used_colors:
+            try:
+                used_norm.add(normalize_hex_color(str(uc)))
+            except Exception:
+                pass
     la = _color_to_lab(col_a)
     lb = _color_to_lab(col_b)
     mid = 0.5 * (la + lb)
+    max_end_a = max(float(la[1]), float(lb[1]))
+    block_pink_excursion = max_end_a <= 3.5
     best_hex = None
     best_dist = 1e9
     req_de = max(float(RAMP_INTRA_MIN_DE), float(min_de))
     for _name, hx in swatch_palette:
+        try:
+            hx_n = normalize_hex_color(str(hx))
+        except Exception:
+            hx_n = str(hx).strip().upper()
+        if hx_n in used_norm:
+            continue
         lc = _color_to_lab(hx)
+        if block_pink_excursion and float(lc[1]) > max_end_a + 3.2:
+            continue
         da = float(np.linalg.norm(lc - la))
         db = float(np.linalg.norm(lc - lb))
         if da < req_de or db < req_de:
@@ -632,6 +650,7 @@ def apply_selective_stepped_relief(
                 min_de=(float(RAMP_INTRA_MIN_DE) if shared_ramp else 8.0),
                 palette_locked=bool(palette_locked),
                 custom_palette=custom_palette,
+                used_colors=out_colors,
             )
             if mid_hex is None:
                 continue

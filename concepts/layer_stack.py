@@ -2614,6 +2614,7 @@ def _weld_shadowbox_banner(
     allow_multipiece_applique: bool = False,
     palette_finishes: Optional[Dict[str, str]] = None,
     prompt: str = "",
+    style_profile: str = "classic",
 ) -> Dict[str, Any]:
     """Weld a cut-only contrasting greeting plaque + cut letters cleanly inside a shadowbox lower aperture."""
     clean_text = " ".join((custom_text or "").strip().split())
@@ -2664,16 +2665,26 @@ def _weld_shadowbox_banner(
         y_ap_top, y_ap_bot = int(ys_ap.min()), int(ys_ap.max())
     ap_h = max(1, y_ap_bot - y_ap_top + 1)
 
-    # Compute topmost underlying layer index at every pixel so the plaque prefers a 100% flat coplanar resting zone
-    # (works identically on both semantic_adaptation sparse layers and v8_peel_hardened cumulative sheets!)
+    # Compute topmost underlying foam-floor layer index at every pixel so FLAT_GLUE plaques never straddle a 1.5mm
+    # FOAM_TAPE cliff (while freely seating across coplanar FLAT_GLUE applique accents on the same snowdrift terrace!)
     top_idx_map = np.full((H, W), -1, dtype=np.int16)
+    has_foam_bondings = any(
+        l_i < len(bondings) and str(bondings[l_i]).strip().upper() == "FOAM_TAPE"
+        for l_i in range(1, len(masks))
+    )
     for l_i, m_i in enumerate(masks):
-        top_idx_map[m_i > 0] = int(l_i)
+        if (not has_foam_bondings) or l_i == 0 or (l_i < len(bondings) and str(bondings[l_i]).strip().upper() == "FOAM_TAPE"):
+            top_idx_map[m_i > 0] = int(l_i)
     ap_inner = edt_ap_mm >= 3.0
     upper_art = np.zeros((H, W), dtype=bool)
     for m in masks[1:]:
         if not _is_full_sheet_perimeter_mask(m):
             upper_art |= ((m > 0) & ap_inner)
+    edt_art_mm = (
+        (distance_transform_edt(~upper_art) / ppm_f)
+        if upper_art.any()
+        else np.full((H, W), 999.0, dtype=np.float32)
+    )
 
     line_splits = _split_greeting_lines(clean_text)
     is_compact_shadowbox = w_mm <= 142.0
@@ -2690,8 +2701,9 @@ def _weld_shadowbox_banner(
     font_steps = list(range(max_fpx, min_fpx - 1, step_fpx))
 
     # Tuple: (rank_key, plq_loc, top_loc, n_apertures_or_holes, n_outer_cc, y0, x0, pad_loc)
-    best_choice: Optional[Tuple[Tuple[int, int, float, int, float, float], np.ndarray, np.ndarray, int, int, int, int, int]] = None
-    crop_cache_sb: Dict[Tuple[Tuple[str, ...], int, float, float], Optional[np.ndarray]] = {}
+    best_choice: Optional[Tuple[Tuple[int, int, float, int, int, float, float], np.ndarray, np.ndarray, int, int, int, int, int]] = None
+    best_win_meta: Optional[Tuple[Tuple[str, ...], int, float, float, float, float, bool]] = None
+    crop_cache_sb: Dict[Tuple[Tuple[str, ...], int, float, float], Tuple[Optional[np.ndarray], Tuple[int, float, float]]] = {}
     st_cache_sb: Dict[Tuple[Tuple[str, ...], int, float, float], Optional[Dict[str, Any]]] = {}
 
     has_secondary_loop = any(ch in "&$" for ch in clean_text)
@@ -2749,7 +2761,7 @@ def _weld_shadowbox_banner(
                     continue
                 sb_key = (tuple(lines), int(fpx), round(cur_track_mm, 3), round(cur_gap_mm, 3))
                 if sb_key in crop_cache_sb:
-                    crop = crop_cache_sb[sb_key]
+                    crop, raw_ctr = crop_cache_sb[sb_key]
                 else:
                     crop = _render_tracked_cuttable_lines(
                         lines,
@@ -2765,11 +2777,12 @@ def _weld_shadowbox_banner(
                         frame_shape=frame_shape or "",
                         max_w_px=max(16, W - 2 * (halo_px + 4) - 4),
                     )
-                    crop_cache_sb[sb_key] = crop
+                    raw_ctr = measure_raw_counter_holes(crop, ppm_f) if (crop is not None and has_counter_glyphs) else (0, 0.0, 0.0)
+                    crop_cache_sb[sb_key] = (crop, raw_ctr)
                 if crop is None:
                     continue
                 if has_counter_glyphs:
-                    n_raw_h, min_raw_a, min_raw_d = measure_raw_counter_holes(crop, ppm_f)
+                    n_raw_h, min_raw_a, min_raw_d = raw_ctr
                     if n_raw_h < 1 or min_raw_a < min_c_area or min_raw_d < min_c_diam:
                         continue
                 th, tw = crop.shape[:2]
@@ -2930,11 +2943,14 @@ def _weld_shadowbox_banner(
                         else (2 if min_clr >= 4.0 else (1 if min_clr >= 2.6 else 0))
                     )
                     ov_bucket = -round(max(ov_art_mm2, non_coplanar_mm2) / 4.0, 1)
+                    min_art_clr = float(edt_art_mm[py0:py0 + ph, px0:px0 + pw][plq_bg_loc].min())
+                    art_clr_tier = 1 if (ov_art_mm2 <= 0.01 and min_art_clr >= 2.2) else 0
                     cy_dist_mm = abs((float(y0) + 0.5 * float(th)) - y_target_cy) / ppm_f
                     rank_key = (
                         is_flat_coplanar,
                         clr_tier,
                         ov_bucket,
+                        art_clr_tier,
                         int(fpx),
                         -round(cy_dist_mm / 3.0, 1),
                         round(min_clr, 2),
@@ -2950,19 +2966,29 @@ def _weld_shadowbox_banner(
                             int(x0),
                             int(cur_pad),
                         )
+                        best_win_meta = (
+                            tuple(lines),
+                            int(fpx),
+                            float(cur_track_mm),
+                            float(cur_gap_mm),
+                            float(eff_halo_mm),
+                            float(min_border_mm),
+                            bool(use_compact_budget),
+                        )
                 # Font sizes fpx are descending; once we achieve flat-coplanar top clearance with zero art overlap,
-                # smaller fpx values cannot improve (is_flat_coplanar, clr_tier, ov_bucket, fpx).
+                # smaller fpx values cannot improve (is_flat_coplanar, clr_tier, ov_bucket, art_clr_tier, fpx).
                 max_clr_tier = 1 if use_compact_budget else 2
                 if (
                     best_choice is not None
                     and best_choice[0][0] >= 1
                     and best_choice[0][1] >= max_clr_tier
                     and best_choice[0][2] >= -0.05
+                    and best_choice[0][3] >= 1
                 ):
                     break
-            if best_choice is not None and best_choice[0][0] >= 1 and best_choice[0][1] >= 1:
+            if is_compact_shadowbox and best_choice is not None and best_choice[0][0] >= 1 and best_choice[0][1] >= 1:
                 break
-        if best_choice is not None:
+        if best_choice is not None and best_choice[0][0] >= 1:
             break
 
     if best_choice is None:
@@ -2986,15 +3012,20 @@ def _weld_shadowbox_banner(
     back_plaque[py0_w:py0_w + ph_w, px0_w:px0_w + pw_w] = plq_loc_win
     front_text_mask[py0_w:py0_w + ph_w, px0_w:px0_w + pw_w] = top_fg_loc_win
 
-    # Mount dark backing plaque with centered FOAM_TAPE (or FLAT_GLUE if over 3-hero budget);
+    # Mount dark backing plaque with centered FOAM_TAPE (or flush FLAT_GLUE on contour_relief / >3-hero stacks);
     # single-piece stencil front or applique letters glue flat (FLAT_GLUE)
     is_framed_ap = str(frame_shape or "").strip().lower() not in ("", "none")
+    is_contour_sb = str(style_profile or "classic").strip().lower() == "contour_relief"
     centered_foam_cnt = sum(
         1
         for i in range(1, len(masks))
         if (i < len(bondings) and str(bondings[i]).upper() == "FOAM_TAPE" and not _is_full_sheet_perimeter_mask(masks[i]))
     )
-    plaque_bonding = "FOAM_TAPE" if ((not is_framed_ap) or centered_foam_cnt < 3) else "FLAT_GLUE"
+    plaque_bonding = (
+        "FLAT_GLUE"
+        if is_contour_sb
+        else ("FOAM_TAPE" if ((not is_framed_ap) or centered_foam_cnt < 3) else "FLAT_GLUE")
+    )
 
     out_m = [m.copy() for m in masks] + [back_plaque, front_text_mask]
     out_c = list(colors) + [back_hex, top_hex]
@@ -3021,6 +3052,103 @@ def _weld_shadowbox_banner(
     letters_d_pt, letters_rings_mm, _ = _vectorize_cut_letters_16ppm(
         front_text_mask, w_mm, h_mm, ppm_f, min_neck_mm=eff_web_mm
     )
+    # Upgrade winning stencil plaque & typography to native 16-ppm TrueType glyph rendering (eliminates 5-ppm stem waviness)
+    if (not use_applique) and ppm_f < 14.0 and best_win_meta is not None:
+        try:
+            hi_ppm_b = 16.0
+            lines_w, fpx_w, track_w, gap_w, halo_mm_w, min_b_w, compact_w = best_win_meta
+            fpx_16 = max(36, int(round(float(fpx_w) * hi_ppm_b / ppm_f)))
+            crop_16 = _render_tracked_cuttable_lines(
+                list(lines_w),
+                fpx_16,
+                hi_ppm_b,
+                track_mm=max(track_w, 1.24 if not is_glitter_text else 1.54),
+                gap_mm=gap_w,
+                stencil_mode=True,
+                font_style=eff_font,
+                paper_finish=top_finish,
+                prompt=prompt,
+                mode="shadowbox_framed",
+                frame_shape=frame_shape or "",
+            )
+            if crop_16 is not None and crop_16.any():
+                th16, tw16 = crop_16.shape[:2]
+                halo16_px = max(8, int(round(halo_mm_w * hi_ppm_b)))
+                pad16 = halo16_px + 8
+                ph16, pw16 = th16 + 2 * pad16, tw16 + 2 * pad16
+                rect16 = np.zeros((ph16, pw16), dtype=bool)
+                rect16[pad16:pad16 + th16, pad16:pad16 + tw16] = True
+                plq16 = _keep_largest_cc(binary_fill_holes(_smooth_dilate(rect16, halo_mm_w * hi_ppm_b)))
+                let16 = np.zeros((ph16, pw16), dtype=bool)
+                let16[pad16:pad16 + th16, pad16:pad16 + tw16] = crop_16
+                if compact_w and is_curved_frame:
+                    pys16, pxs16 = np.where(plq16)
+                    if len(pys16) > 0:
+                        py_a16, py_b16 = int(pys16.min()), int(pys16.max())
+                        px_a16, px_b16 = int(pxs16.min()), int(pxs16.max())
+                        cr16 = 4.2 * hi_ppm_b
+                        bw16, bh16 = float(px_b16 - px_a16 + 1), float(py_b16 - py_a16 + 1)
+                        if bh16 > 2.0 * cr16 + 10.0 and bw16 > 2.0 * cr16 + 10.0:
+                            yy16, xx16 = np.ogrid[:ph16, :pw16]
+                            cx16, cy16 = 0.5 * float(px_a16 + px_b16), 0.5 * float(py_a16 + py_b16)
+                            hiw16 = max(0.0, 0.5 * (bw16 - 1.0) - cr16)
+                            hih16 = max(0.0, 0.5 * (bh16 - 1.0) - cr16)
+                            rr16 = (np.hypot(np.maximum(0.0, np.abs(xx16 - cx16) - hiw16), np.maximum(0.0, np.abs(yy16 - cy16) - hih16)) <= cr16 + 0.5) & plq16
+                            if rr16[let16].all() and float(distance_transform_edt(rr16)[let16].min() / hi_ppm_b) >= min_b_w:
+                                plq16 = _keep_largest_cc(rr16)
+                req_web16 = max(eff_web_mm, 1.24 if not is_glitter_text else 1.54)
+                st16 = build_stencil_plaque_layer(
+                    plq16,
+                    let16,
+                    hi_ppm_b,
+                    bridge_w_mm=max(eff_bridge_mm, req_web16),
+                    min_border_mm=min_b_w,
+                    min_web_mm=req_web16,
+                    paper_finish=top_finish,
+                    font_style=eff_font,
+                )
+                fg16 = _fill_subkerf_aa_holes(st16["stencil_fg_mask"], hi_ppm_b, max_speck_mm2=1.25)
+                bg16 = st16["plaque_bg_mask"]
+                ok_16 = validate_stencil_plaque_mask(
+                    fg16,
+                    hi_ppm_b,
+                    min_web_mm=(1.15 if not is_glitter_text else 1.46),
+                    min_aperture_mm2=2.50,
+                    min_sliver_mm=0.80,
+                    min_expected_apertures=int(expected_apertures),
+                    allow_raster_dust=True,
+                )
+                H16 = max(16, int(round(h_mm * hi_ppm_b)))
+                W16 = max(16, int(round(w_mm * hi_ppm_b)))
+                cy_mm_w = (float(py0_w) + 0.5 * float(ph_w)) / ppm_f
+                cx_mm_w = (float(px0_w) + 0.5 * float(pw_w)) / ppm_f
+                py0_16 = int(round(cy_mm_w * hi_ppm_b - 0.5 * float(ph16)))
+                px0_16 = int(round(cx_mm_w * hi_ppm_b - 0.5 * float(pw16)))
+                if ok_16 and 0 <= py0_16 and py0_16 + ph16 <= H16 and 0 <= px0_16 and px0_16 + pw16 <= W16:
+                    full_bg16 = np.zeros((H16, W16), dtype=bool)
+                    full_fg16 = np.zeros((H16, W16), dtype=bool)
+                    full_bg16[py0_16:py0_16 + ph16, px0_16:px0_16 + pw16] = bg16
+                    full_fg16[py0_16:py0_16 + ph16, px0_16:px0_16 + pw16] = fg16
+                    d_16_try, r_16_try, _ = _vectorize_cut_letters_16ppm(full_fg16, w_mm, h_mm, hi_ppm_b, min_neck_mm=eff_web_mm)
+                    if d_16_try and _count_cubic_outer_and_holes(d_16_try) == (1, int(expected_apertures)):
+                        p_16_art = condition_organic_silhouette_16ppm(
+                            full_bg16,
+                            w_mm=w_mm,
+                            h_mm=h_mm,
+                            src_ppm=hi_ppm_b,
+                            target_ppm=16.0,
+                            min_neck_mm=0.0,
+                            anchor_to_bottom_or_frame=False,
+                            allow_applique_islands=False,
+                            fill_hex=back_hex,
+                            name=f"L{plaque_idx:02d}_Greeting_Plaque",
+                        )
+                        if p_16_art.get("d_pt"):
+                            plaque_art = p_16_art
+                            letters_d_pt = d_16_try
+                            letters_rings_mm = r_16_try
+        except Exception:
+            pass
 
     # Zero pen glue guides on cut-only default or stencil_cutout; Mode-B guides only when opted in for applique_letters
     pen_guides: List[Dict[str, Any]] = (
@@ -3086,7 +3214,6 @@ def weld_banner(
     style_profile: str = "classic",
 ) -> Dict[str, Any]:
     """Weld a continuous multi-word custom text banner onto a die-cut stack or shadowbox lower aperture."""
-    del style_profile
     if str(mode or "").strip().lower() == "shadowbox_framed":
         return _weld_shadowbox_banner(
             masks,
@@ -3106,6 +3233,7 @@ def weld_banner(
             allow_multipiece_applique=bool(allow_multipiece_applique),
             palette_finishes=palette_finishes,
             prompt=prompt,
+            style_profile=style_profile,
         )
     eff_font = normalize_font_style_name(
         font_style,
@@ -3726,10 +3854,30 @@ def synthesize_hybrid_planes(
             allow_multipiece_applique=bool(getattr(spec, "allow_multipiece_applique", False)),
             palette_finishes=getattr(spec, "palette_finishes", None),
             prompt=str(getattr(spec, "prompt", "") or ""),
+            style_profile=str(getattr(spec, "style_profile", "classic") or "classic"),
         )
         hyb["masks"] = b_res["masks"]
         hyb["colors"] = b_res["colors"]
         hyb["bondings"] = b_res["bondings"]
+        is_contour_hyb = str(getattr(spec, "style_profile", "classic") or "classic").strip().lower() == "contour_relief"
+        plq_ssb = "FOAM_SPACER" if str(b_res["bondings"][-2]).upper() == "FOAM_TAPE" else ("ADHESIVE_SHEET" if is_contour_hyb else "FLAT_GLUE")
+        txt_ssb = "ADHESIVE_SHEET" if is_contour_hyb else "FLAT_GLUE"
+        for lm_key in ("layer_metadata", "layer_meta"):
+            if isinstance(hyb.get(lm_key), list) and len(hyb[lm_key]) + 2 == len(b_res["masks"]):
+                lm_ext = list(hyb[lm_key])
+                for add_i, add_ssb in enumerate((plq_ssb, txt_ssb)):
+                    li_add = len(lm_ext)
+                    fin_add = _resolve_hex_finish(b_res["colors"][li_add], getattr(spec, "palette_finishes", None))
+                    lm_ext.append({
+                        "layer_idx": li_add,
+                        "role": "greeting_plaque" if add_i == 0 else "greeting_stencil_text",
+                        "sub_stack_bonding": add_ssb,
+                        "paper_finish": fin_add,
+                        "layer_thickness_mm": 0.34 if fin_add == "glitter" else 0.28,
+                    })
+                hyb[lm_key] = lm_ext
+        if isinstance(hyb.get("sub_stack_bondings"), list) and len(hyb["sub_stack_bondings"]) + 2 == len(b_res["masks"]):
+            hyb["sub_stack_bondings"] = list(hyb["sub_stack_bondings"]) + [plq_ssb, txt_ssb]
         if b_res.get("pen_draw_paths"):
             hyb["pen_draw_paths"] = list(hyb.get("pen_draw_paths") or []) + list(b_res["pen_draw_paths"])
         vec_d = list(hyb.get("vector_layer_paths_pt") or [""] * (len(b_res["masks"]) - 2))
@@ -3821,13 +3969,15 @@ def mask_to_cubic_d_pt(
         n_cc_all, _, st_cc, _ = cv2.connectedComponentsWithStats(m_b.astype(np.uint8), connectivity=8)
         n_cc = n_cc_all - 1
         expected_real_holes = _count_real_interior_holes(m_b, ppm_f, min_hole_mm2=1.15)
-        if n_cc == 1 and expected_real_holes >= 2:
-            # Detect compact 1-piece stencil-window plaque (multiple letter/punctuation apertures inside plaque < 55% canvas)
+        wraps_frame_edges = bool(m_b[0, :].any() and m_b[:, 0].any() and m_b[:, -1].any())
+        if n_cc == 1 and (not wraps_frame_edges) and expected_real_holes >= 2:
+            # Detect compact 1-piece stencil-window plaque (multiple letter/punctuation apertures inside plaque < 35% canvas;
+            # never match frame-anchored artwork layers carrying 4 corner registration pinholes!).
             canvas_frac = float(m_b.sum()) / float(max(1, m_b.size))
             holes_m = binary_fill_holes(m_b) & (~m_b)
             n_hm, _, st_hm, _ = cv2.connectedComponentsWithStats(holes_m.astype(np.uint8), connectivity=8)
             h_areas = [float(st_hm[k, cv2.CC_STAT_AREA]) / p2 for k in range(1, n_hm) if (float(st_hm[k, cv2.CC_STAT_AREA]) / p2) >= 1.15]
-            if canvas_frac <= 0.60 and h_areas and max(h_areas) <= 220.0 and any(a < 45.0 for a in h_areas):
+            if canvas_frac <= 0.40 and h_areas and max(h_areas) <= 220.0 and any(a < 45.0 for a in h_areas):
                 d_st, _, _ = _vectorize_cut_letters_16ppm(m_b, float(w_mm), float(h_mm), ppm_f)
                 if d_st:
                     n_out_d, n_hol_d = _count_cubic_outer_and_holes(d_st)

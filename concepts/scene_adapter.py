@@ -261,6 +261,7 @@ def _detect_spandrel_clipping_signals(
 
     pal_rgb: List[Tuple[int, int, int]] = []
     pal_roles: List[str] = []
+    pal_is_mp: List[bool] = []
     for p in (plan.get("z_planes") or []):
         if not isinstance(p, dict):
             continue
@@ -269,6 +270,10 @@ def _detect_spandrel_clipping_signals(
             try:
                 pal_rgb.append((int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)))
                 pal_roles.append(str(p.get("role") or "").lower())
+                pal_is_mp.append(
+                    bool(p.get("allow_multipiece"))
+                    or str(p.get("anchor_mode") or "").strip().lower() == "multipiece_applique"
+                )
             except ValueError:
                 continue
     if pal_rgb:
@@ -279,7 +284,12 @@ def _detect_spandrel_clipping_signals(
         min_d = dists.min(axis=1).reshape(h, w)
         nearest_idx = np.argmin(dists, axis=1).reshape(h, w)
         for pi in range(len(pal_rgb)):
-            if any(tok in pal_roles[pi] for tok in ("pine", "holly", "foliage", "bough", "leaf", "leaves", "branch", "sky", "backdrop", "night")):
+            skip_toks = (
+                ("pine", "foliage", "bough", "branch", "sky", "backdrop", "night")
+                if pal_is_mp[pi]
+                else ("pine", "holly", "foliage", "bough", "leaf", "leaves", "branch", "sky", "backdrop", "night")
+            )
+            if any(tok in pal_roles[pi] for tok in skip_toks):
                 continue
             swatch_m = (nearest_idx == pi) & (min_d <= 22.0)
             _collect_straddling(swatch_m, sp_union, focal_mask)
@@ -551,7 +561,7 @@ def _apply_aperture_safe_inset_if_clipped(
             focal_mask = np.zeros((sh_ds, sw_ds), dtype=bool)
             if (plan_in.get("z_planes")):
                 _lab_s = cv2.cvtColor(small_rgb.astype(np.float32) / 255.0, cv2.COLOR_RGB2Lab)
-                _pal_rgb, _pal_roles = [], []
+                _pal_rgb, _pal_roles, _pal_mp = [], [], []
                 for _p in (plan_in.get("z_planes") or []):
                     if isinstance(_p, dict):
                         _hx = str(_p.get("swatch_hex") or "").strip().lstrip("#")
@@ -559,6 +569,10 @@ def _apply_aperture_safe_inset_if_clipped(
                             try:
                                 _pal_rgb.append((int(_hx[0:2], 16), int(_hx[2:4], 16), int(_hx[4:6], 16)))
                                 _pal_roles.append(str(_p.get("role") or "").lower())
+                                _pal_mp.append(
+                                    bool(_p.get("allow_multipiece"))
+                                    or str(_p.get("anchor_mode") or "").strip().lower() == "multipiece_applique"
+                                )
                             except ValueError:
                                 pass
                 if _pal_rgb:
@@ -571,7 +585,12 @@ def _apply_aperture_safe_inset_if_clipped(
                     for _, _sm in spandrels:
                         _sp_u |= _sm
                     for _pi in range(len(_pal_rgb)):
-                        if any(tok in _pal_roles[_pi] for tok in ("pine", "holly", "foliage", "bough", "leaf", "leaves", "branch", "sky", "backdrop", "night")):
+                        _skip_t = (
+                            ("pine", "foliage", "bough", "branch", "sky", "backdrop", "night")
+                            if _pal_mp[_pi]
+                            else ("pine", "holly", "foliage", "bough", "leaf", "leaves", "branch", "sky", "backdrop", "night")
+                        )
+                        if any(tok in _pal_roles[_pi] for tok in _skip_t):
                             continue
                         _swm = (_ni == _pi) & (_md <= 22.0) & _sp_focal
                         if (_swm & _sp_u).any() and (_swm & ap_safe).any():
