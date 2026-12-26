@@ -35,7 +35,7 @@ def _normalize_swatch_hex(swatch_hex: Any, default_hex: str = "#C8232C") -> str:
         return default_hex
     if not isinstance(swatch_hex, str):
         raise ValueError(f"Expected swatch_hex string, got {type(swatch_hex).__name__}.")
-    match = HEX_COLOR_RE.match(swatch_hex.strip())
+    match = HEX_COLOR_RE.fullmatch(swatch_hex.strip())
     if not match:
         raise ValueError(f"Invalid hex color {swatch_hex!r}; expected '#RRGGBB'.")
     return f"#{match.group(1).upper()}"
@@ -113,9 +113,14 @@ def compile_test_cut_coupon_svg(
         else normalize_paper_finish(paper_finish)
     )
     norm_hex = _normalize_swatch_hex(swatch_hex, default_hex="#C8232C")
-    neck_in = float(min_neck_mm)
-    if not math.isfinite(neck_in):
-        raise ValueError(f"min_neck_mm must be finite, got {min_neck_mm!r}.")
+    if isinstance(min_neck_mm, bool):
+        raise ValueError(f"min_neck_mm must be a finite positive number, got {min_neck_mm!r}.")
+    try:
+        neck_in = float(min_neck_mm)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"min_neck_mm must be a finite positive number, got {min_neck_mm!r}.") from exc
+    if not math.isfinite(neck_in) or neck_in <= 0.0:
+        raise ValueError(f"min_neck_mm must be finite and > 0, got {min_neck_mm!r}.")
 
     floor_neck_mm = GLITTER_MIN_PEEL_NECK_MM if finish == "glitter" else VM_PEEL_NECK_FAIL_MM
     eff_neck_mm = max(floor_neck_mm, min(4.0, neck_in))
@@ -225,7 +230,7 @@ def _tally_color_groups(layers: int, swatches: Optional[List[Dict[str, Any]]]) -
         if not isinstance(item, dict):
             continue
         raw_hex = item.get("hex") or item.get("swatch_hex") or item.get("color")
-        if not isinstance(raw_hex, str) or not HEX_COLOR_RE.match(raw_hex.strip()):
+        if not isinstance(raw_hex, str) or not HEX_COLOR_RE.fullmatch(raw_hex.strip()):
             continue
         hx = _normalize_swatch_hex(raw_hex)
         raw_fin = item.get("finish") or item.get("paper_finish") or "matte"
@@ -234,10 +239,13 @@ def _tally_color_groups(layers: int, swatches: Optional[List[Dict[str, Any]]]) -
         except ValueError:
             fin = "matte"
         raw_cnt = item.get("count", item.get("layer_count", 1))
-        try:
-            cnt = max(1, int(raw_cnt))
-        except (TypeError, ValueError):
+        if isinstance(raw_cnt, bool):
             cnt = 1
+        else:
+            try:
+                cnt = max(1, min(1024, int(raw_cnt)))
+            except (TypeError, ValueError, OverflowError):
+                cnt = 1
         counts[(hx, fin)] = counts.get((hx, fin), 0) + cnt
         accounted += cnt
 
@@ -256,12 +264,28 @@ def compute_us_letter_trim_guide(
     swatches: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Compute 8.5x11 in US Letter guillotine trim, offcut coupon placement, and 2-up nesting instructions."""
-    raw_w = float(w_mm)
-    raw_h = float(h_mm)
+    if isinstance(w_mm, bool) or isinstance(h_mm, bool):
+        raise ValueError(f"Card dimensions must be finite positive numbers, got ({w_mm!r}, {h_mm!r}).")
+    try:
+        raw_w = float(w_mm)
+        raw_h = float(h_mm)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Card dimensions must be finite positive numbers, got ({w_mm!r}, {h_mm!r}).") from exc
     if not (math.isfinite(raw_w) and math.isfinite(raw_h) and raw_w > 0.0 and raw_h > 0.0):
         raise ValueError(f"Card dimensions must be finite positive numbers, got ({w_mm!r}, {h_mm!r}).")
 
-    layer_count = max(1, int(layers))
+    if isinstance(layers, bool):
+        raise ValueError(f"layers must be a positive integer, got {layers!r}.")
+    try:
+        if isinstance(layers, float) and not math.isfinite(layers):
+            raise ValueError(f"layers must be a finite positive integer, got {layers!r}.")
+        layer_count = int(layers)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"layers must be a positive integer, got {layers!r}.") from exc
+    if layer_count < 1 or layer_count > 1024:
+        raise ValueError(f"layers must be between 1 and 1024, got {layers!r}.")
+    if swatches is not None and not isinstance(swatches, (list, tuple)):
+        raise ValueError("swatches must be a list of dicts or None.")
     if raw_w > JOY_XTRA_MAX_W_MM and raw_h <= JOY_XTRA_MAX_W_MM and raw_w <= JOY_XTRA_MAX_H_MM:
         placed_w, placed_h = raw_h, raw_w
         rotated_for_feed = True

@@ -175,15 +175,25 @@ def _parse_svg_dims_and_viewbox(root: ET.Element) -> Tuple[float, float, float, 
 
     w_val, w_explicit = _len_mm(root.attrib.get("width"))
     h_val, h_explicit = _len_mm(root.attrib.get("height"))
+    if w_val is not None and (not math.isfinite(w_val) or w_val <= 0.0):
+        raise ValueError(f"SVG width must be a finite positive length, got {root.attrib.get('width')!r}.")
+    if h_val is not None and (not math.isfinite(h_val) or h_val <= 0.0):
+        raise ValueError(f"SVG height must be a finite positive length, got {root.attrib.get('height')!r}.")
     if vb is not None:
         vb_x, vb_y, vb_w, vb_h = vb
+        if not (math.isfinite(vb_x) and math.isfinite(vb_y) and math.isfinite(vb_w) and math.isfinite(vb_h)):
+            raise ValueError(f"SVG viewBox must contain finite numbers, got {root.attrib.get('viewBox')!r}.")
+        if vb_w <= 0.0 or vb_h <= 0.0:
+            raise ValueError(f"SVG viewBox width/height must be positive, got {root.attrib.get('viewBox')!r}.")
         w_mm = w_val if (w_val and w_explicit) else (vb_w * MM_PER_PT)
         h_mm = h_val if (h_val and h_explicit) else (vb_h * MM_PER_PT)
     else:
         w_mm = w_val if (w_val and w_val > 0.0) else 127.0
         h_mm = h_val if (h_val and h_val > 0.0) else 177.8
         vb_x, vb_y, vb_w, vb_h = 0.0, 0.0, w_mm * PT_PER_MM, h_mm * PT_PER_MM
-    return float(w_mm), float(h_mm), float(vb_x), float(vb_y), max(1e-6, float(vb_w)), max(1e-6, float(vb_h))
+    if not (math.isfinite(w_mm) and math.isfinite(h_mm) and w_mm > 0.0 and h_mm > 0.0):
+        raise ValueError(f"Resolved SVG dimensions must be finite positive mm, got ({w_mm!r}, {h_mm!r}).")
+    return float(w_mm), float(h_mm), float(vb_x), float(vb_y), float(vb_w), float(vb_h)
 
 
 def _read_num(d: str, pos: int) -> Optional[Tuple[float, int]]:
@@ -645,6 +655,7 @@ def _extract_cut_layers(root: ET.Element, user_to_mm: AffineMat) -> List[Dict[st
 
 _K2_U8 = np.ones((2, 2), dtype=np.uint8)
 _K3_U8 = np.ones((3, 3), dtype=np.uint8)
+_K4_U8 = np.ones((4, 4), dtype=np.uint8)
 
 
 def _refine_local_ball_caliper(
@@ -654,12 +665,13 @@ def _refine_local_ball_caliper(
     yc_full: int,
     ppm: float,
     take_max: bool = False,
+    search_radius: int = 3,
 ) -> Tuple[float, float, float]:
     """Measure exact sub-pixel antipodal chord width inside a bounded local Euclidean ball patch."""
     ch, cw = mask_u8.shape
     xc = max(0, min(cw - 1, int(xc_full)))
     yc = max(0, min(ch - 1, int(yc_full)))
-    rs = 3
+    rs = max(3, int(search_radius))
     ys0, ys1 = max(0, yc - rs), min(ch, yc + rs + 1)
     xs0, xs1 = max(0, xc - rs), min(cw, xc + rs + 1)
     win_d = dist_px[ys0:ys1, xs0:xs1]
@@ -726,6 +738,32 @@ def _refine_local_ball_caliper(
     return float(max(0.5, 2.0 * float(win_d[ry, rx]) - 0.5)) / float(ppm), float(xs0 + rx), float(ys0 + ry)
 
 
+def _clip_polygon_to_box_px(pts: np.ndarray, xmin: float, ymin: float, xmax: float, ymax: float) -> np.ndarray:
+    """Clip a 2D polygon against an axis-aligned bounding box (Sutherland-Hodgman) to prevent int32 overflow."""
+    poly = [(float(p[0]), float(p[1])) for p in pts]
+    for axis, bound, is_min in ((0, xmin, True), (0, xmax, False), (1, ymin, True), (1, ymax, False)):
+        if not poly:
+            break
+        nxt: List[Tuple[float, float]] = []
+        prev = poly[-1]
+        prev_in = (prev[axis] >= bound) if is_min else (prev[axis] <= bound)
+        for cur in poly:
+            cur_in = (cur[axis] >= bound) if is_min else (cur[axis] <= bound)
+            if cur_in != prev_in:
+                denom = cur[axis] - prev[axis]
+                t = (bound - prev[axis]) / denom if abs(denom) > 1e-12 else 0.0
+                ix = prev[0] + t * (cur[0] - prev[0])
+                iy = prev[1] + t * (cur[1] - prev[1])
+                nxt.append((bound, iy) if axis == 0 else (ix, bound))
+            if cur_in:
+                nxt.append(cur)
+            prev, prev_in = cur, cur_in
+        poly = nxt
+    if len(poly) < 3:
+        return np.empty((0, 2), dtype=np.float64)
+    return np.asarray(poly, dtype=np.float64)
+
+
 def _measure_layer_physics(
     shapes: List[Tuple[str, AffineMat]],
     layer_id: str,
@@ -735,12 +773,17 @@ def _measure_layer_physics(
     ppm: float = 6.25,
 ) -> Dict[str, Any]:
     """Rasterize one cut layer at full resolution and compute CCs, confetti, and two-scale local-ball neck widths."""
+    max_side_mm = max(w_mm, h_mm, 1e-6)
+    if max_side_mm * ppm > 2048.0:
+        ppm = max(0.25, 2048.0 / max_side_mm)
     pad = 6
     w_vb_px = max(8, int(round(w_mm * ppm)))
     h_vb_px = max(8, int(round(h_mm * ppm)))
     w_full = w_vb_px + 2 * pad
     h_full = h_vb_px + 2 * pad
     p2 = ppm * ppm
+    clip_lim_x = float(w_full + 64)
+    clip_lim_y = float(h_full + 64)
 
     path_ring_groups: List[Tuple[List[np.ndarray], int, int, int, int]] = []
     small_vec_rings: List[Tuple[float, float, float, int, int, int, int]] = []
@@ -751,7 +794,7 @@ def _measure_layer_physics(
         rings_2x: List[np.ndarray] = []
         px0, py0, px1, py1 = w_full, h_full, 0, 0
         for pts_mm, closed in _sample_svg_path_mm(d_str, mat, max_chord_mm=0.35):
-            if len(pts_mm) < 2:
+            if len(pts_mm) < 2 or not np.isfinite(pts_mm).all():
                 continue
             gap_mm = float(math.hypot(pts_mm[-1, 0] - pts_mm[0, 0], pts_mm[-1, 1] - pts_mm[0, 1]))
             if (not closed) and gap_mm > 0.10:
@@ -762,9 +805,18 @@ def _measure_layer_physics(
             s_area_mm2 = 0.5 * abs(
                 float(np.sum(pts_mm[:, 0] * np.roll(pts_mm[:, 1], -1) - np.roll(pts_mm[:, 0], -1) * pts_mm[:, 1]))
             )
-            if s_area_mm2 <= 1e-6:
+            if not math.isfinite(s_area_mm2) or s_area_mm2 <= 1e-6:
                 continue
             pts_px = pts_mm * ppm + float(pad)
+            if (
+                float(pts_px[:, 0].min()) < -64.0
+                or float(pts_px[:, 1].min()) < -64.0
+                or float(pts_px[:, 0].max()) > clip_lim_x
+                or float(pts_px[:, 1].max()) > clip_lim_y
+            ):
+                pts_px = _clip_polygon_to_box_px(pts_px, -64.0, -64.0, clip_lim_x, clip_lim_y)
+                if len(pts_px) < 3:
+                    continue
             x0 = max(pad, int(math.floor(float(pts_px[:, 0].min()))) - 1)
             y0 = max(pad, int(math.floor(float(pts_px[:, 1].min()))) - 1)
             x1 = min(w_full - pad, int(math.ceil(float(pts_px[:, 0].max()))) + 1)
@@ -842,9 +894,48 @@ def _measure_layer_physics(
             cv2.fillPoly(buf_1x, [ring - off_s4 for ring in rings_s4], 1, shift=4)
             mask_u8[py0 - cy0:py1 - cy0, px0 - cx0:px1 - cx0] |= buf_1x
 
+    return _measure_cropped_raster_physics(
+        mask_u8=mask_u8,
+        cx0=cx0,
+        cy0=cy0,
+        pad=pad,
+        w_vb_px=w_vb_px,
+        h_vb_px=h_vb_px,
+        w_mm=w_mm,
+        h_mm=h_mm,
+        ppm=ppm,
+        layer_id=layer_id,
+        is_text=is_text,
+        target_min_neck_mm=target_min_neck_mm,
+        open_subpaths=open_subpaths,
+        small_vec_rings=small_vec_rings,
+    )
+
+
+def _measure_cropped_raster_physics(
+    *,
+    mask_u8: np.ndarray,
+    cx0: int,
+    cy0: int,
+    pad: int,
+    w_vb_px: int,
+    h_vb_px: int,
+    w_mm: float,
+    h_mm: float,
+    ppm: float,
+    layer_id: str,
+    is_text: bool,
+    target_min_neck_mm: float,
+    open_subpaths: int = 0,
+    small_vec_rings: Sequence[Tuple[float, float, float, int, int, int, int]] = (),
+) -> Dict[str, Any]:
+    """Evaluate connected components, confetti, and morphological Tsuri bridge necks on a binary raster patch."""
+    ch, cw = mask_u8.shape
+    p2 = ppm * ppm
+
     def _to_1000(x_crop: float, y_crop: float) -> List[int]:
-        u = (cx0 + x_crop + 0.5 - pad) / float(w_vb_px)
-        v = (cy0 + y_crop + 0.5 - pad) / float(h_vb_px)
+        u = (cx0 + x_crop + 0.5 - pad) / float(max(1, w_vb_px))
+        v = (cy0 + y_crop + 0.5 - pad) / float(max(1, h_vb_px))
         return [
             int(max(0, min(1000, round(u * 1000.0)))),
             int(max(0, min(1000, round(v * 1000.0)))),
@@ -874,6 +965,7 @@ def _measure_layer_physics(
     fg_px_total = 0
 
     neck_candidates: List[Tuple[float, float, float, str]] = []
+    piece_peaks: List[Tuple[float, int, int]] = []
     for cid in range(1, n_cc):
         area_px = int(cc_stats[cid, cv2.CC_STAT_AREA])
         fg_px_total += area_px
@@ -883,43 +975,60 @@ def _measure_layer_physics(
         w_c = int(cc_stats[cid, cv2.CC_STAT_WIDTH])
         h_c = int(cc_stats[cid, cv2.CC_STAT_HEIGHT])
         if n_cc == 2:
-            _, _, _, max_loc = cv2.minMaxLoc(dist_px[y0_c:y0_c + h_c, x0_c:x0_c + w_c])
+            _, max_val_d, _, max_loc = cv2.minMaxLoc(dist_px[y0_c:y0_c + h_c, x0_c:x0_c + w_c])
+            peak_d = float(max_val_d)
             peak_x, peak_y = x0_c + int(max_loc[0]), y0_c + int(max_loc[1])
         else:
             sub_m = cc_map[y0_c:y0_c + h_c, x0_c:x0_c + w_c] == cid
             sub_d = dist_px[y0_c:y0_c + h_c, x0_c:x0_c + w_c]
-            ry_max, rx_max = np.unravel_index(int(np.argmax(np.where(sub_m, sub_d, -1.0))), sub_d.shape)
+            masked_d = np.where(sub_m, sub_d, -1.0)
+            flat_idx = int(np.argmax(masked_d))
+            ry_max, rx_max = divmod(flat_idx, w_c)
+            peak_d = float(sub_d[ry_max, rx_max])
             peak_x, peak_y = x0_c + int(rx_max), y0_c + int(ry_max)
-        c_max_w_mm, ex_x, ex_y = _refine_local_ball_caliper(mask_u8, dist_px, peak_x, peak_y, ppm, take_max=True)
 
+        approx_w_mm = float(max(0.1, 2.0 * peak_d - 0.5)) / float(ppm)
         if a_mm2 < 2.0:
-            if is_text and a_mm2 >= float(PUNCTUATION_MIN_DOT_AREA_MM2) and c_max_w_mm >= 1.15:
-                micro_shard_count += 1
+            if is_text and a_mm2 >= float(PUNCTUATION_MIN_DOT_AREA_MM2):
+                c_max_w_mm, _, _ = _refine_local_ball_caliper(mask_u8, dist_px, peak_x, peak_y, ppm, take_max=True)
+                if c_max_w_mm >= 1.15:
+                    micro_shard_count += 1
+                    continue
             else:
-                confetti_count += 1
-                confetti_hotspots.append((c_max_w_mm, _to_1000(float(cc_cent[cid, 0]), float(cc_cent[cid, 1]))))
+                c_max_w_mm = approx_w_mm
+            confetti_count += 1
+            confetti_hotspots.append((c_max_w_mm, _to_1000(float(cc_cent[cid, 0]), float(cc_cent[cid, 1]))))
         elif a_mm2 < 4.0:
             micro_shard_count += 1
+            c_max_w_mm, _, _ = _refine_local_ball_caliper(mask_u8, dist_px, peak_x, peak_y, ppm, take_max=True)
             if is_text and c_max_w_mm < 1.00:
                 bad_text_dots += 1
             if not is_text:
                 confetti_hotspots.append((c_max_w_mm, _to_1000(float(cc_cent[cid, 0]), float(cc_cent[cid, 1]))))
         else:
             piece_count += 1
+            piece_peaks.append((approx_w_mm, peak_x, peak_y))
+
+    if piece_peaks:
+        piece_peaks.sort(key=lambda item: item[0])
+        for idx_p, (approx_w, px_k, py_k) in enumerate(piece_peaks[:8]):
+            c_max_w_mm, ex_x, ex_y = _refine_local_ball_caliper(mask_u8, dist_px, px_k, py_k, ppm, take_max=True)
             neck_candidates.append((c_max_w_mm, ex_x, ex_y, "thin_component"))
 
     total_cc = (n_cc - 1) + subpixel_confetti
     total_area_mm2 = round(float(fg_px_total) / p2, 2)
 
-    # L2-cached 3x3 max-pooled grid preserves every 1-px bridge while accelerating global topology 25x
-    pool_k = 3
+    # L2-cached SIMD max-pooled grid preserves every 1-px bridge while accelerating global topology
+    pool_k = 4 if max(ch, cw) >= 720 else 3
+    pool_off = pool_k // 2
+    k_pool = _K4_U8 if pool_k == 4 else _K3_U8
     h2 = (ch + pool_k - 1) // pool_k
     w2 = (cw + pool_k - 1) // pool_k
     if h2 >= 4 and w2 >= 4 and fg_px_total > 0:
         ph_pad = h2 * pool_k - ch
         pw_pad = w2 * pool_k - cw
         d_padded = np.pad(dist_px, ((0, ph_pad), (0, pw_pad)), mode="constant") if (ph_pad or pw_pad) else dist_px
-        d2 = d_padded.reshape(h2, pool_k, w2, pool_k).max(axis=(1, 3))
+        d2 = cv2.dilate(d_padded, k_pool, anchor=(0, 0))[0::pool_k, 0::pool_k]
         m2 = (d2 > 0.0).astype(np.uint8)
         m2_bool = m2 > 0
         ppm2 = float(ppm) / float(pool_k)
@@ -985,21 +1094,23 @@ def _measure_layer_physics(
                     ex_w, ex_x, ex_y = _refine_local_ball_caliper(
                         mask_u8,
                         dist_px,
-                        pool_k * int(all_wx[iw]) + 1,
-                        pool_k * int(all_wy[iw]) + 1,
+                        pool_k * int(all_wx[iw]) + pool_off,
+                        pool_k * int(all_wy[iw]) + pool_off,
                         ppm,
+                        search_radius=pool_k,
                     )
                     neck_candidates.append((ex_w, ex_x, ex_y, "void_wall"))
 
-        # M1: Sparse Foreground Steepest-Ascent Basin Persistence on L2 grid -> exact full-res caliper
+        # M1: 2D SIMD Steepest-Ascent Basin Persistence on L2 grid -> exact full-res caliper
         if len(fg2_y) > 0:
-            n_fg2 = len(fg2_y)
-            fg2_grid = np.full((h2, w2), -1, dtype=np.int32)
-            fg2_grid[fg2_y, fg2_x] = np.arange(n_fg2, dtype=np.int32)
-            dp2 = d2[fg2_y, fg2_x]
-            bs2 = np.zeros(n_fg2, dtype=np.float32)
-            pa2 = np.arange(n_fg2, dtype=np.int32)
+            d2_pad = np.pad(d2, 1, mode="constant", constant_values=0.0)
+            m2_pad = np.pad(m2_bool, 1, mode="constant", constant_values=False)
+            id_pad = np.full((h2 + 2, w2 + 2), -1, dtype=np.int32)
+            flat_ids = np.arange(h2 * w2, dtype=np.int32).reshape(h2, w2)
+            id_pad[1 : h2 + 1, 1 : w2 + 1] = flat_ids
 
+            bs2_g = np.zeros((h2, w2), dtype=np.float32)
+            pa2_g = flat_ids.copy()
             for dy, dx, inv_s in (
                 (-1, 0, 1.0),
                 (1, 0, 1.0),
@@ -1010,26 +1121,24 @@ def _measure_layer_physics(
                 (1, -1, 0.70710678),
                 (1, 1, 0.70710678),
             ):
-                ny2 = np.clip(fg2_y + dy, 0, h2 - 1)
-                nx2 = np.clip(fg2_x + dx, 0, w2 - 1)
-                nid = fg2_grid[ny2, nx2]
-                vn = nid >= 0
-                dq2 = np.where(vn, dp2[np.maximum(0, nid)], 0.0)
-                sl2 = (dq2 - dp2) * inv_s
-                bet = vn & (sl2 > bs2 + 1e-5)
-                bs2 = np.where(bet, sl2, bs2)
-                pa2 = np.where(bet, nid, pa2)
+                ys = slice(1 + dy, h2 + 1 + dy)
+                xs = slice(1 + dx, w2 + 1 + dx)
+                vn = m2_bool & m2_pad[ys, xs]
+                sl2 = (d2_pad[ys, xs] - d2) * inv_s
+                bet = vn & (sl2 > bs2_g + 1e-5)
+                np.copyto(bs2_g, sl2, where=bet)
+                np.copyto(pa2_g, id_pad[ys, xs], where=bet)
 
-            sink2 = np.zeros((h2, w2), dtype=np.uint8)
-            is_s2 = pa2 == np.arange(n_fg2, dtype=np.int32)
-            sink2[fg2_y[is_s2], fg2_x[is_s2]] = 1
+            sink2 = (m2_bool & (pa2_g == flat_ids)).astype(np.uint8)
+            pa2_flat = pa2_g.ravel()
             for _ in range(max(1, int(math.ceil(math.log2(h2 + w2 + 2))))):
-                pa2 = pa2[pa2]
+                pa2_flat = pa2_flat[pa2_flat]
 
             sink2_br = (cv2.dilate(sink2, _K3_U8) > 0) & m2_bool
             nb_p1, s_cc2 = cv2.connectedComponents(sink2_br.astype(np.uint8), connectivity=8)
             if nb_p1 > 2:
-                b2_fg = s_cc2[fg2_y, fg2_x][pa2]
+                b2_grid = np.where(m2_bool, s_cc2.ravel()[pa2_flat].reshape(h2, w2), 0)
+                b2_fg = b2_grid[fg2_y, fg2_x]
                 w2_fg = w2_approx_mm[fg2_y, fg2_x]
                 b_cnt = np.bincount(b2_fg, minlength=nb_p1)
                 b_area = b_cnt.astype(np.float64) / p2_coarse
@@ -1049,25 +1158,25 @@ def _measure_layer_physics(
                 ex_l: List[np.ndarray] = []
                 ey_l: List[np.ndarray] = []
                 for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
-                    ny2 = np.clip(fg2_y + dy, 0, h2 - 1)
-                    nx2 = np.clip(fg2_x + dx, 0, w2 - 1)
-                    nid = fg2_grid[ny2, nx2]
-                    ia = np.flatnonzero(nid >= 0)
-                    if len(ia) == 0:
+                    ys0, ys1 = slice(0, h2 - dy), slice(dy, h2)
+                    xs0 = slice(0, w2 - dx) if dx >= 0 else slice(-dx, w2)
+                    xs1 = slice(dx, w2) if dx >= 0 else slice(0, w2 + dx)
+                    ba_s, bb_s = b2_grid[ys0, xs0], b2_grid[ys1, xs1]
+                    hy, hx = np.nonzero((ba_s > 0) & (bb_s > 0) & (ba_s != bb_s))
+                    if len(hy) == 0:
                         continue
-                    ib = nid[ia]
-                    ba, bb = b2_fg[ia], b2_fg[ib]
-                    dm = (ba > 0) & (bb > 0) & (ba != bb)
-                    if not dm.any():
-                        continue
-                    ia, ib, ua, vb = ia[dm], ib[dm], ba[dm], bb[dm]
-                    wa, wb = w2_fg[ia], w2_fg[ib]
+                    ya = hy
+                    xa = hx + (0 if dx >= 0 else -dx)
+                    yb = hy + dy
+                    xb = xa + dx
+                    ua, vb = b2_grid[ya, xa], b2_grid[yb, xb]
+                    wa, wb = w2_approx_mm[ya, xa], w2_approx_mm[yb, xb]
                     pa_m = wa <= wb
                     lo_l.append(np.minimum(ua, vb))
                     hi_l.append(np.maximum(ua, vb))
                     we_l.append(np.minimum(wa, wb))
-                    ex_l.append(np.where(pa_m, fg2_x[ia], fg2_x[ib]))
-                    ey_l.append(np.where(pa_m, fg2_y[ia], fg2_y[ib]))
+                    ex_l.append(np.where(pa_m, xa, xb))
+                    ey_l.append(np.where(pa_m, ya, yb))
 
                 if we_l:
                     a_lo = np.concatenate(lo_l).astype(np.int64)
@@ -1091,6 +1200,7 @@ def _measure_layer_physics(
                         return x_i
 
                     min_prom = max(0.35, 2.0 / ppm)
+                    saddle_raw: List[Tuple[float, float, float]] = []
                     for ei in best_ep:
                         u0, v0 = int(a_lo[ei]), int(a_hi[ei])
                         w_sad = float(a_we[ei])
@@ -1110,21 +1220,38 @@ def _measure_layer_physics(
                             elif b_peak[v0] <= w_sad + 0.25 and b_cnt[v0] > 0 and b_area[v0] <= 250.0:
                                 sx2 = float(b_sx[v0] / b_cnt[v0])
                                 sy2 = float(b_sy[v0] / b_cnt[v0])
-                            ex_w, ex_x, ex_y = _refine_local_ball_caliper(
-                                mask_u8,
-                                dist_px,
-                                int(round(pool_k * sx2 + 1.0)),
-                                int(round(pool_k * sy2 + 1.0)),
-                                ppm,
-                            )
-                            neck_candidates.append((ex_w, ex_x, ex_y, "bridge_saddle"))
+                            saddle_raw.append((w_sad, sx2, sy2))
                         uf_p[rv] = ru
                         uf_a[ru] += uf_a[rv]
                         if uf_pk[rv] > uf_pk[ru]:
                             uf_pk[ru] = uf_pk[rv]
 
+                    if saddle_raw:
+                        saddle_raw.sort(key=lambda item: item[0])
+                        cell_s = max(4.0, 8.0 * ppm2)
+                        seen_s_cells: set[Tuple[int, int]] = set()
+                        refined_s = 0
+                        for _ws, sx2, sy2 in saddle_raw:
+                            sc_key = (int(sx2 // cell_s), int(sy2 // cell_s))
+                            if sc_key in seen_s_cells:
+                                continue
+                            seen_s_cells.add(sc_key)
+                            ex_w, ex_x, ex_y = _refine_local_ball_caliper(
+                                mask_u8,
+                                dist_px,
+                                int(round(pool_k * sx2 + pool_off)),
+                                int(round(pool_k * sy2 + pool_off)),
+                                ppm,
+                                search_radius=pool_k,
+                            )
+                            neck_candidates.append((ex_w, ex_x, ex_y, "bridge_saddle"))
+                            refined_s += 1
+                            if refined_s >= 6:
+                                break
+
         # M4: Long Cantilever Peninsula Strip on L2 grid -> exact full-res caliper
-        if len(fg2_y) > 0 and len(z2_y) > 0:
+        has_enough_thin_necks = sum(1 for w_c, _, _, k_c in neck_candidates if k_c != "thin_component" and w_c <= 2.5) >= 3
+        if len(fg2_y) > 0 and len(z2_y) > 0 and not has_enough_thin_necks:
             z2_by = np.zeros(max_lbl2 + 1, dtype=np.float32)
             z2_bx = np.zeros(max_lbl2 + 1, dtype=np.float32)
             z2_by[lbl2_z] = z2_y.astype(np.float32)
@@ -1155,6 +1282,7 @@ def _measure_layer_physics(
             if thin_a2.any():
                 tgrp2 = (cv2.dilate(thin_a2.astype(np.uint8), _K3_U8) > 0) & m2_bool & (w2_approx_mm <= 4.4)
                 ntg, tg_cc2, tg_st2, _ = cv2.connectedComponentsWithStats(tgrp2.astype(np.uint8), connectivity=8)
+                pen_raw: List[Tuple[float, int, int]] = []
                 for tid in range(1, ntg):
                     if int(tg_st2[tid, cv2.CC_STAT_AREA]) < max(3, int(round(1.5 * ppm2))):
                         continue
@@ -1169,13 +1297,11 @@ def _measure_layer_physics(
                     w_med = float(np.median(wv))
                     if span_mm >= max(3.5, 2.5 * w_med):
                         mk = int(np.argmin(np.abs(wv - w_med)))
-                        ex_w, ex_x, ex_y = _refine_local_ball_caliper(
-                            mask_u8,
-                            dist_px,
-                            pool_k * (xt + int(rx_t[mk])) + 1,
-                            pool_k * (yt + int(ry_t[mk])) + 1,
-                            ppm,
-                        )
+                        pen_raw.append((w_med, pool_k * (xt + int(rx_t[mk])) + pool_off, pool_k * (yt + int(ry_t[mk])) + pool_off))
+                if pen_raw:
+                    pen_raw.sort(key=lambda item: item[0])
+                    for _wm, px_m, py_m in pen_raw[:5]:
+                        ex_w, ex_x, ex_y = _refine_local_ball_caliper(mask_u8, dist_px, px_m, py_m, ppm, search_radius=pool_k)
                         neck_candidates.append((ex_w, ex_x, ex_y, "peninsula_strip"))
 
     if neck_candidates:
@@ -1273,7 +1399,20 @@ def analyze_svg_tsuri_bridge_heatmap(
 ) -> Dict[str, Any]:
     """Audit all cut layers of a 1:1 Joy Xtra SVG for Tsuri bridge neck stress, piece unity, and zero confetti."""
     t0 = time.perf_counter()
-    target_mm = max(0.1, float(target_min_neck_mm or VM_PEEL_NECK_FAIL_MM))
+    if isinstance(target_min_neck_mm, bool):
+        raise ValueError("target_min_neck_mm must be a finite positive number.")
+    if target_min_neck_mm is None:
+        raw_target = float(VM_PEEL_NECK_FAIL_MM)
+    else:
+        try:
+            raw_target = float(target_min_neck_mm)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("target_min_neck_mm must be a finite positive number.") from exc
+    if not math.isfinite(raw_target) or raw_target <= 0.0:
+        raise ValueError(f"target_min_neck_mm must be finite and > 0, got {target_min_neck_mm!r}.")
+    target_mm = max(0.1, raw_target)
+    if svg_text is not None and not isinstance(svg_text, str):
+        raise ValueError(f"svg_text must be a string, got {type(svg_text).__name__}.")
     cleaned = (svg_text or "").strip()
     if not cleaned:
         return {
@@ -1299,7 +1438,13 @@ def analyze_svg_tsuri_bridge_heatmap(
     user_to_mm: AffineMat = (sx_mm, 0.0, 0.0, sy_mm, -vb_x * sx_mm, -vb_y * sy_mm)
 
     raw_layers = _extract_cut_layers(root, user_to_mm)
-    eff_ppm = 6.0 if len(raw_layers) >= 10 else 6.25
+    total_area_budget = len(raw_layers) * w_mm * h_mm
+    if total_area_budget >= 320_000.0:
+        eff_ppm = 5.0
+    elif len(raw_layers) >= 10:
+        eff_ppm = 6.0
+    else:
+        eff_ppm = 6.25
 
     layer_reports: List[Dict[str, Any]] = []
     for idx, entry in enumerate(raw_layers):
@@ -1341,6 +1486,179 @@ def analyze_svg_tsuri_bridge_heatmap(
         "w_mm": round(w_mm, 4),
         "h_mm": round(h_mm, 4),
         "ppm": eff_ppm,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "layers": layer_reports,
+    }
+
+
+def analyze_masks_tsuri_bridge_heatmap(
+    masks: Sequence[Any],
+    w_mm: float = 127.0,
+    h_mm: float = 177.8,
+    target_min_neck_mm: float = 1.0,
+    *,
+    layer_ids: Optional[Sequence[str]] = None,
+    fill_hexes: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Audit an ordered stack of 2D boolean/binary cardstock masks for Tsuri bridge stress, piece unity, and confetti."""
+    t0 = time.perf_counter()
+    if isinstance(w_mm, bool) or isinstance(h_mm, bool):
+        raise ValueError("w_mm and h_mm must be finite positive numbers.")
+    try:
+        fw_mm = float(w_mm)
+        fh_mm = float(h_mm)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("w_mm and h_mm must be finite positive numbers.") from exc
+    if not (math.isfinite(fw_mm) and math.isfinite(fh_mm) and fw_mm > 0.0 and fh_mm > 0.0):
+        raise ValueError(f"w_mm and h_mm must be finite positive numbers, got ({w_mm!r}, {h_mm!r}).")
+
+    if isinstance(target_min_neck_mm, bool):
+        raise ValueError("target_min_neck_mm must be a finite positive number.")
+    try:
+        raw_target = float(VM_PEEL_NECK_FAIL_MM if target_min_neck_mm is None else target_min_neck_mm)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("target_min_neck_mm must be a finite positive number.") from exc
+    if not math.isfinite(raw_target) or raw_target <= 0.0:
+        raise ValueError(f"target_min_neck_mm must be finite and > 0, got {target_min_neck_mm!r}.")
+    target_mm = max(0.1, raw_target)
+
+    if not isinstance(masks, (list, tuple)):
+        raise ValueError("masks must be a sequence of 2D arrays.")
+    if not masks:
+        return {
+            "overall_min_neck_mm": 0.0,
+            "target_min_neck_mm": round(target_mm, 2),
+            "zero_confetti_verified": False,
+            "single_piece_verified": False,
+            "anti_scam_verdict": "NEEDS_REINFORCEMENT",
+            "total_confetti_count": 0,
+            "total_piece_count": 0,
+            "layer_count": 0,
+            "w_mm": round(fw_mm, 4),
+            "h_mm": round(fh_mm, 4),
+            "ppm": 5.0,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "layers": [],
+        }
+
+    expected_shape: Optional[Tuple[int, int]] = None
+    bool_masks: List[np.ndarray] = []
+    for idx, m in enumerate(masks):
+        arr = np.asarray(m)
+        if arr.ndim != 2 or arr.shape[0] <= 0 or arr.shape[1] <= 0:
+            raise ValueError(f"Mask at index {idx} must be a non-empty 2D array, got shape {arr.shape!r}.")
+        cur_shape = (int(arr.shape[0]), int(arr.shape[1]))
+        if expected_shape is None:
+            expected_shape = cur_shape
+        elif cur_shape != expected_shape:
+            raise ValueError(
+                f"Mismatched mask shape at layer {idx}: expected {expected_shape}, got {cur_shape}."
+            )
+        if np.issubdtype(arr.dtype, np.floating):
+            bool_masks.append(np.isfinite(arr) & (arr > 0))
+        else:
+            bool_masks.append(arr > 0)
+
+    assert expected_shape is not None
+    mh_in, mw_in = expected_shape
+    # Resample non-isotropic or oversized rasters onto an isotropic millimeter grid for exact Euclidean distanceTransform
+    target_ppm = 5.0 if (len(bool_masks) * fw_mm * fh_mm >= 320_000.0) else min(6.25, max(4.0, 0.5 * (mw_in / fw_mm + mh_in / fh_mm)))
+    if max(fw_mm, fh_mm) * target_ppm > 1600.0:
+        target_ppm = max(0.5, 1600.0 / max(fw_mm, fh_mm))
+    iso_w = max(8, int(round(fw_mm * target_ppm)))
+    iso_h = max(8, int(round(fh_mm * target_ppm)))
+    ppm_x = mw_in / fw_mm
+    ppm_y = mh_in / fh_mm
+    need_resample = abs(ppm_x - ppm_y) / max(ppm_x, ppm_y, 1e-6) > 0.04 or max(mw_in, mh_in) > 1600
+    eff_ppm = target_ppm if need_resample else 0.5 * (ppm_x + ppm_y)
+
+    pad = 4
+    layer_reports: List[Dict[str, Any]] = []
+    for idx, bm in enumerate(bool_masks):
+        lid = str(layer_ids[idx]) if (layer_ids and idx < len(layer_ids)) else f"L{idx:02d}_Cut"
+        fhex = str(fill_hexes[idx]) if (fill_hexes and idx < len(fill_hexes)) else "#1B2A4A"
+        is_text = bool(
+            _EXPLICIT_TEXT_ID_RE.search(lid)
+            or (_TEXT_LAYER_ID_RE.search(lid) and not _STRUCT_SINGLE_ID_RE.search(lid))
+        )
+        if need_resample:
+            src_u8 = bm.astype(np.uint8)
+            work_u8 = cv2.resize(src_u8, (iso_w, iso_h), interpolation=cv2.INTER_NEAREST)
+            vb_w_px, vb_h_px = iso_w, iso_h
+        else:
+            work_u8 = bm.astype(np.uint8)
+            vb_w_px, vb_h_px = mw_in, mh_in
+
+        row_hits = np.flatnonzero(work_u8.any(axis=1))
+        if row_hits.size == 0:
+            rep: Dict[str, Any] = {
+                "layer_id": lid,
+                "is_text_or_applique": is_text,
+                "area_mm2": 0.0,
+                "piece_count": 0,
+                "confetti_count": 0,
+                "micro_shard_count": 0,
+                "total_component_count": 0,
+                "open_cut_subpaths": 0,
+                "min_neck_mm": 0.0,
+                "target_min_neck_mm": round(target_mm, 2),
+                "neck_pass": False,
+                "hotspots": [],
+                "hotspot_details": [],
+                "single_piece_verified": False,
+                "zero_confetti_verified": True,
+                "status": "FAIL",
+            }
+        else:
+            col_hits = np.flatnonzero(work_u8.any(axis=0))
+            y0 = max(0, int(row_hits[0]) - 2)
+            y1 = min(vb_h_px, int(row_hits[-1]) + 3)
+            x0 = max(0, int(col_hits[0]) - 2)
+            x1 = min(vb_w_px, int(col_hits[-1]) + 3)
+            crop_padded = np.pad(work_u8[y0:y1, x0:x1], pad, mode="constant", constant_values=0)
+            rep = _measure_cropped_raster_physics(
+                mask_u8=crop_padded,
+                cx0=x0,
+                cy0=y0,
+                pad=pad,
+                w_vb_px=vb_w_px,
+                h_vb_px=vb_h_px,
+                w_mm=fw_mm,
+                h_mm=fh_mm,
+                ppm=eff_ppm,
+                layer_id=lid,
+                is_text=is_text,
+                target_min_neck_mm=target_mm,
+            )
+        rep["layer_index"] = idx
+        rep["layer_idx"] = idx
+        rep["fill_hex"] = fhex
+        layer_reports.append(rep)
+
+    non_empty_necks = [r["min_neck_mm"] for r in layer_reports if r["area_mm2"] > 0.0]
+    overall_min_neck = round(float(min(non_empty_necks)), 2) if non_empty_necks else 0.0
+    total_confetti = sum(int(r["confetti_count"]) for r in layer_reports)
+    total_pieces = sum(int(r["piece_count"]) for r in layer_reports)
+    has_layers = len(layer_reports) > 0 and len(non_empty_necks) == len(layer_reports)
+    all_zero_confetti = has_layers and all(bool(r["zero_confetti_verified"]) for r in layer_reports)
+    all_single_piece = has_layers and all(bool(r["single_piece_verified"]) for r in layer_reports)
+    verdict = (
+        "CERTIFIED_PHYSICAL_STRATA"
+        if (has_layers and all_zero_confetti and all_single_piece and overall_min_neck >= round(target_mm, 2))
+        else "NEEDS_REINFORCEMENT"
+    )
+    return {
+        "overall_min_neck_mm": overall_min_neck,
+        "target_min_neck_mm": round(target_mm, 2),
+        "zero_confetti_verified": bool(all_zero_confetti),
+        "single_piece_verified": bool(all_single_piece),
+        "anti_scam_verdict": verdict,
+        "total_confetti_count": int(total_confetti),
+        "total_piece_count": int(total_pieces),
+        "layer_count": len(layer_reports),
+        "w_mm": round(fw_mm, 4),
+        "h_mm": round(fh_mm, 4),
+        "ppm": round(float(eff_ppm), 4),
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         "layers": layer_reports,
     }
@@ -1474,9 +1792,29 @@ def compile_corner_registration_jig_svg(
     layer_count: int = 8,
 ) -> Tuple[str, Dict[str, Any]]:
     """Compile a 1:1 Joy Xtra 90-degree Corner Registration Stacking Jig SVG with 0.000 mm CriCanvas.wasm scale error."""
-    cw_mm = max(50.0, float(card_w_mm or 127.0))
-    ch_mm = max(50.0, float(card_h_mm or 177.8))
-    n_layers = max(1, int(layer_count or 8))
+    if isinstance(card_w_mm, bool) or isinstance(card_h_mm, bool):
+        raise ValueError(f"Card dimensions must be finite positive numbers, got ({card_w_mm!r}, {card_h_mm!r}).")
+    try:
+        raw_cw_mm = 127.0 if card_w_mm is None else float(card_w_mm)
+        raw_ch_mm = 177.8 if card_h_mm is None else float(card_h_mm)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Card dimensions must be finite positive numbers, got ({card_w_mm!r}, {card_h_mm!r}).") from exc
+    if not (math.isfinite(raw_cw_mm) and math.isfinite(raw_ch_mm) and raw_cw_mm > 0.0 and raw_ch_mm > 0.0):
+        raise ValueError(f"Card dimensions must be finite positive numbers, got ({card_w_mm!r}, {card_h_mm!r}).")
+
+    if isinstance(layer_count, bool):
+        raise ValueError(f"layer_count must be a positive integer, got {layer_count!r}.")
+    try:
+        if isinstance(layer_count, float) and not math.isfinite(layer_count):
+            raise ValueError(f"layer_count must be a finite positive integer, got {layer_count!r}.")
+        n_layers = 8 if layer_count is None else int(layer_count)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"layer_count must be a positive integer, got {layer_count!r}.") from exc
+    if n_layers < 1 or n_layers > 1024:
+        raise ValueError(f"layer_count must be between 1 and 1024, got {layer_count!r}.")
+
+    cw_mm = max(50.0, raw_cw_mm)
+    ch_mm = max(50.0, raw_ch_mm)
 
     arm_span_w_mm = _jig_arm_span_mm(cw_mm)
     arm_span_h_mm = _jig_arm_span_mm(ch_mm)
@@ -1593,8 +1931,8 @@ def compile_corner_registration_jig_svg(
     cardstock_copies = max(3, int(math.ceil(wall_target_mm / 1.08)))
 
     jig_meta: Dict[str, Any] = {
-        "card_w_mm": round(cw_mm, 2),
-        "card_h_mm": round(ch_mm, 2),
+        "card_w_mm": round(raw_cw_mm, 2),
+        "card_h_mm": round(raw_ch_mm, 2),
         "layer_count": n_layers,
         "jig_w_mm": jig_w_mm,
         "jig_h_mm": jig_h_mm,

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+import unicodedata
 
 WasmAuditFn = Callable[[str, int, float, float], Dict[str, Any]]
 
@@ -1328,22 +1329,49 @@ class CraftSpec:
         """Safely construct a CraftSpec from persisted manifest/state JSON (backward-compatible with legacy projects)."""
         if not isinstance(data, dict):
             raise ValueError("CraftSpec payload must be a dict.")
+
+        def _num_float(key: str, default: float) -> float:
+            raw = data.get(key)
+            if raw is None:
+                return default
+            if isinstance(raw, bool):
+                raise ValueError(f"{key} must be a finite number, got bool.")
+            try:
+                return float(raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{key} must be a number, got {raw!r}.") from exc
+
+        def _num_int(key: str, default: int) -> int:
+            raw = data.get(key)
+            if raw is None:
+                return default
+            if isinstance(raw, bool):
+                raise ValueError(f"{key} must be an integer, got bool.")
+            try:
+                if isinstance(raw, float) and not math.isfinite(raw):
+                    raise ValueError(f"{key} must be a finite integer.")
+                return int(raw)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"{key} must be an integer, got {raw!r}.") from exc
+
         raw_tb = data.get("time_budget_min")
         norm_tb: Optional[int] = None
-        if raw_tb is not None and raw_tb != "" and not isinstance(raw_tb, bool):
+        if raw_tb is not None and raw_tb != "":
+            if isinstance(raw_tb, bool):
+                raise ValueError("time_budget_min cannot be a boolean.")
             try:
                 norm_tb = int(raw_tb)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 norm_tb = None
         return cls(
-            prompt=str(data.get("prompt", "")),
-            mode=str(data.get("mode", "shadowbox_framed")),
-            w_mm=float(data.get("w_mm", 127.0)),
-            h_mm=float(data.get("h_mm", 177.8)),
+            prompt=str(data.get("prompt", "") if data.get("prompt") is not None else ""),
+            mode=str(data.get("mode", "shadowbox_framed") or "shadowbox_framed"),
+            w_mm=_num_float("w_mm", 127.0),
+            h_mm=_num_float("h_mm", 177.8),
             frame_shape=data.get("frame_shape", "arch"),
             filigree_style=str(data.get("filigree_style") or "none"),
             pack_theme=str(data.get("pack_theme") or "Custom_72_Swatch"),
-            max_layers=int(data.get("max_layers", 10)),
+            max_layers=_num_int("max_layers", 10),
             custom_text=data.get("custom_text"),
             converter_id=str(data.get("converter_id") or "v8_peel_hardened"),
             adaptation_latitude=str(data.get("adaptation_latitude") or "balanced").strip().lower(),
@@ -1353,13 +1381,13 @@ class CraftSpec:
             custom_palette=normalize_custom_palette(data.get("custom_palette")),
             layer_color_overrides=normalize_layer_color_overrides(data.get("layer_color_overrides")),
             adaptation_notes=str(data.get("adaptation_notes") or ""),
-            swarm_personas=int(data.get("swarm_personas", 3)),
+            swarm_personas=_num_int("swarm_personas", 3),
             medium_autonomy=bool(data.get("medium_autonomy", True)),
-            max_orchestration_rounds=int(data.get("max_orchestration_rounds", 4)),
+            max_orchestration_rounds=_num_int("max_orchestration_rounds", 4),
             palette_locked=bool(data.get("palette_locked", False)),
             palette_finishes=normalize_palette_finishes(data.get("palette_finishes")),
             style_profile=str(data.get("style_profile") or "classic").strip().lower() or "classic",
-            zone_foam_mm=float(data["zone_foam_mm"]) if data.get("zone_foam_mm") is not None else DEFAULT_ZONE_FOAM_MM,
+            zone_foam_mm=_num_float("zone_foam_mm", DEFAULT_ZONE_FOAM_MM),
             font_style=str(data.get("font_style") or "auto").strip().lower() or "auto",
             lettering_mode=str(data.get("lettering_mode") or "stencil_cutout").strip().lower() or "stencil_cutout",
             ergonomic_preset=str(data.get("ergonomic_preset") or "standard").strip().lower() or "standard",
@@ -1380,6 +1408,8 @@ def validate_and_normalize_spec(spec: CraftSpec) -> CraftSpec:
         raise ValueError("Prompt cannot be empty.")
     if spec.mode not in VALID_MODES:
         raise ValueError(f"Unsupported mode: {spec.mode!r}")
+    if isinstance(spec.w_mm, bool) or isinstance(spec.h_mm, bool):
+        raise ValueError("w_mm and h_mm must be finite positive numbers.")
     try:
         w_mm = float(spec.w_mm)
         h_mm = float(spec.h_mm)
@@ -1406,7 +1436,11 @@ def validate_and_normalize_spec(spec: CraftSpec) -> CraftSpec:
         raise ValueError(f"max_layers must be between {MIN_LAYERS} and {MAX_LAYERS}.")
     if spec.custom_text is not None and not isinstance(spec.custom_text, str):
         raise ValueError("custom_text must be a string.")
-    norm_text = normalize_typographic_punctuation(spec.custom_text).strip() if spec.custom_text else ""
+    norm_text = (
+        unicodedata.normalize("NFC", normalize_typographic_punctuation(spec.custom_text)).strip()
+        if spec.custom_text
+        else ""
+    )
     clean_text = norm_text or None
     if clean_text is not None:
         if len(clean_text) > MAX_CUSTOM_TEXT_LEN:
@@ -1451,6 +1485,8 @@ def validate_and_normalize_spec(spec: CraftSpec) -> CraftSpec:
     norm_style = raw_style.strip().lower() or "classic"
     if norm_style not in VALID_STYLE_PROFILES:
         raise ValueError(f"Unsupported style_profile: {spec.style_profile!r} (expected one of {VALID_STYLE_PROFILES}).")
+    if isinstance(spec.zone_foam_mm, bool):
+        raise ValueError("zone_foam_mm must be a finite float between 0.25 and 2.50.")
     try:
         z_foam = float(spec.zone_foam_mm)
     except (TypeError, ValueError) as exc:
@@ -1483,7 +1519,11 @@ def validate_and_normalize_spec(spec: CraftSpec) -> CraftSpec:
 
     if spec.heirloom_dedication is not None and not isinstance(spec.heirloom_dedication, str):
         raise ValueError("heirloom_dedication must be a string or None.")
-    norm_ded_raw = normalize_typographic_punctuation(spec.heirloom_dedication).strip() if spec.heirloom_dedication else ""
+    norm_ded_raw = (
+        unicodedata.normalize("NFC", normalize_typographic_punctuation(spec.heirloom_dedication)).strip()
+        if spec.heirloom_dedication
+        else ""
+    )
     clean_ded = norm_ded_raw or None
     if clean_ded is not None:
         if len(clean_ded) > MAX_HEIRLOOM_DEDICATION_LEN:

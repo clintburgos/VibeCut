@@ -1,6 +1,7 @@
 """Augment L00 rear backplates with Joy Fine-Point Pen heirloom colophons and keepsake tuck-slots, and weld single-piece personal story silhouette inlays onto foreground cardstock masks."""
 from __future__ import annotations
 
+import html
 import math
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -397,6 +398,26 @@ _PERSONAL_INLAY_CATALOG: Tuple[Dict[str, Any], ...] = (
 )
 
 _PATH_TOKEN_RE = re.compile(r"[MLHVCSQTAZmlhvcsqtaz]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?")
+_XML_ATTRS_PAT = r'(?:"[^"]*"|\'[^\']*\'|[^>\'"])*'
+
+
+def _xml_attr_escape(val: str) -> str:
+    """Escape an unescaped string for safe interpolation inside double-quoted XML attributes."""
+    return (
+        str(val)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def _sanitize_svg_layer_id(raw_id: str) -> str:
+    """Normalize an L00 SVG group ID into a valid XML/CriCanvas identifier matching cricut:displayName 1:1."""
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", str(raw_id or "").strip()).strip("_")
+    if not cleaned.startswith("L00"):
+        cleaned = f"L00_{cleaned}" if cleaned else "L00_Base"
+    return cleaned
 
 
 def _cricut_quoted(val: str) -> str:
@@ -972,7 +993,7 @@ def _plan_keepsake_pocket_slots(
 
 def _ensure_root_cricut_xmlns(svg_text: str) -> str:
     """Ensure root <svg> tag declares xmlns:cricut without touching width, height, or viewBox."""
-    m = re.search(r"<svg\b[^>]*>", svg_text)
+    m = re.search(rf"<svg\b{_XML_ATTRS_PAT}>", svg_text, flags=re.DOTALL)
     if not m:
         raise ValueError("Input svg_text does not contain a root <svg> element.")
     svg_open = m.group(0)
@@ -989,17 +1010,20 @@ def _ensure_root_cricut_xmlns(svg_text: str) -> str:
 
 
 def _find_l00_group_span(svg_text: str) -> Tuple[int, int, str, str]:
-    """Locate the exact character span [start, end) and group ID of the top-level L00 <g> block."""
-    g_open_re = re.compile(r'<g\b[^>]*\bid="((?:L00)[^"]*)"[^>]*>')
+    """Locate the exact character span [start, end) and unescaped group ID of the top-level L00 <g> block."""
+    g_open_re = re.compile(
+        rf'<g\b{_XML_ATTRS_PAT}\bid=(["\'])((?:L00).*?)\1{_XML_ATTRS_PAT}>',
+        flags=re.DOTALL,
+    )
     m = g_open_re.search(svg_text)
     if not m:
         raise ValueError("Could not locate an L00 <g id='L00...'> layer in svg_text.")
-    gid = m.group(1)
+    gid = html.unescape(m.group(2))
     start_idx = m.start()
     if m.group(0).rstrip().endswith("/>"):
         raise ValueError(f"L00 group {gid!r} is self-closing and contains no cut <path>.")
 
-    tag_re = re.compile(r"</?g\b[^>]*>")
+    tag_re = re.compile(rf"</?g\b{_XML_ATTRS_PAT}>", flags=re.DOTALL)
     depth = 0
     end_idx = -1
     for tm in tag_re.finditer(svg_text, start_idx):
@@ -1017,9 +1041,9 @@ def _find_l00_group_span(svg_text: str) -> Tuple[int, int, str, str]:
 
 
 def _extract_attr(tag_text: str, attr_name: str, default: str = "") -> str:
-    """Extract an XML attribute value from a single start/self-closing tag string."""
+    """Extract and XML-unescape an attribute value from a single start/self-closing tag string."""
     m = re.search(rf'\b{re.escape(attr_name)}=(["\'])(.*?)\1', tag_text, flags=re.DOTALL)
-    return m.group(2) if m else default
+    return html.unescape(m.group(2)) if m else default
 
 
 def inject_heirloom_l00_backplate(
@@ -1031,8 +1055,12 @@ def inject_heirloom_l00_backplate(
     """Augment L00 of a 1:1 Joy Xtra SVG with a Fine-Point Pen colophon engraving and/or 4-corner keepsake pocket slots."""
     if not isinstance(svg_text, str) or "<svg" not in svg_text:
         raise ValueError("svg_text must be a valid compiled SVG string.")
+    try:
+        ET.fromstring(svg_text)
+    except ET.ParseError as exc:
+        raise ValueError(f"svg_text is not well-formed XML: {exc}") from exc
 
-    svg_head_m = re.search(r"<svg\b[^>]*>", svg_text)
+    svg_head_m = re.search(rf"<svg\b{_XML_ATTRS_PAT}>", svg_text, flags=re.DOTALL)
     if not svg_head_m:
         raise ValueError("Missing root <svg> tag.")
     svg_head = svg_head_m.group(0)
@@ -1040,19 +1068,36 @@ def inject_heirloom_l00_backplate(
     w_attr = _extract_attr(svg_head, "width")
     h_attr = _extract_attr(svg_head, "height")
     if vb_str:
-        vb_nums = [float(x) for x in vb_str.replace(",", " ").split() if x]
-        if len(vb_nums) != 4:
+        try:
+            vb_nums = [float(x) for x in vb_str.replace(",", " ").split() if x]
+        except ValueError as exc:
+            raise ValueError(f"Malformed SVG viewBox: {vb_str!r}") from exc
+        if len(vb_nums) != 4 or not all(math.isfinite(v) for v in vb_nums) or vb_nums[2] <= 0.0 or vb_nums[3] <= 0.0:
             raise ValueError(f"Malformed SVG viewBox: {vb_str!r}")
         compiled_w_mm = round(vb_nums[2] * MM_PER_PT, 4)
         compiled_h_mm = round(vb_nums[3] * MM_PER_PT, 4)
     elif w_attr.endswith("mm") and h_attr.endswith("mm"):
-        compiled_w_mm = round(float(w_attr[:-2]), 4)
-        compiled_h_mm = round(float(h_attr[:-2]), 4)
+        try:
+            w_f = float(w_attr[:-2])
+            h_f = float(h_attr[:-2])
+        except ValueError as exc:
+            raise ValueError(f"Malformed SVG width/height: {w_attr!r}, {h_attr!r}") from exc
+        if not (math.isfinite(w_f) and math.isfinite(h_f) and w_f > 0.0 and h_f > 0.0):
+            raise ValueError(f"SVG width/height must be finite positive mm, got ({w_attr!r}, {h_attr!r}).")
+        compiled_w_mm = round(w_f, 4)
+        compiled_h_mm = round(h_f, 4)
     else:
         raise ValueError("SVG must specify a viewBox or millimeter width/height attributes.")
 
     if w_attr.endswith("mm") and h_attr.endswith("mm"):
-        compiled_dims_mm = (round(float(w_attr[:-2]), 4), round(float(h_attr[:-2]), 4))
+        try:
+            w_f2 = float(w_attr[:-2])
+            h_f2 = float(h_attr[:-2])
+        except ValueError as exc:
+            raise ValueError(f"Malformed SVG width/height: {w_attr!r}, {h_attr!r}") from exc
+        if not (math.isfinite(w_f2) and math.isfinite(h_f2) and w_f2 > 0.0 and h_f2 > 0.0):
+            raise ValueError(f"SVG width/height must be finite positive mm, got ({w_attr!r}, {h_attr!r}).")
+        compiled_dims_mm = (round(w_f2, 4), round(h_f2, 4))
     else:
         compiled_dims_mm = (compiled_w_mm, compiled_h_mm)
 
@@ -1086,32 +1131,36 @@ def inject_heirloom_l00_backplate(
         }
 
     is_pen_group = raw_gid.endswith("_PenGroup")
-    base_id = raw_gid[: -len("_PenGroup")] if is_pen_group else raw_gid
+    raw_base_id = raw_gid[: -len("_PenGroup")] if is_pen_group else raw_gid
+    base_id = _sanitize_svg_layer_id(raw_base_id)
 
-    path_tags = list(re.finditer(r"<path\b[^>]*?/?>", l00_block, flags=re.DOTALL))
+    path_re = re.compile(rf"<path\b{_XML_ATTRS_PAT}/?>", flags=re.DOTALL)
+    path_tags = list(path_re.finditer(l00_block))
     if not path_tags:
         raise ValueError(f"L00 group {raw_gid!r} contains no <path> geometry.")
 
     cut_tag_text: Optional[str] = None
     existing_pen_subgroups: List[Tuple[str, str]] = []
     if is_pen_group:
+        escaped_base_xml = _xml_attr_escape(raw_base_id)
         cut_g_m = re.search(
-            rf'<g\b[^>]*\bid=["\']{re.escape(base_id)}_Cut["\'][^>]*>(.*?)</g>',
+            rf'<g\b{_XML_ATTRS_PAT}\bid=["\'](?:{re.escape(raw_base_id)}|{re.escape(escaped_base_xml)}|{re.escape(base_id)})_Cut["\']{_XML_ATTRS_PAT}>(.*?)</g>',
             l00_block,
             flags=re.DOTALL,
         )
         if cut_g_m:
-            pm = re.search(r"<path\b[^>]*?/?>", cut_g_m.group(1), flags=re.DOTALL)
+            pm = path_re.search(cut_g_m.group(1))
             if pm:
                 cut_tag_text = pm.group(0)
         for pen_gm in re.finditer(
-            rf'<g\b[^>]*\bid=["\']{re.escape(base_id)}_Pen_#?([0-9A-Fa-f]{{6}})["\'][^>]*>(.*?)</g>',
+            rf'<g\b{_XML_ATTRS_PAT}\bid=["\'](?:{re.escape(raw_base_id)}|{re.escape(escaped_base_xml)}|{re.escape(base_id)})_Pen_#?([0-9A-Fa-f]{{6}})["\']{_XML_ATTRS_PAT}>(.*?)</g>',
             l00_block,
             flags=re.DOTALL,
         ):
-            p_hex_clean = pen_gm.group(1).upper()
+            _, snapped_existing_hex = snap_to_joy_xtra_pen_hex(f"#{pen_gm.group(1).upper()}")
+            p_hex_clean = snapped_existing_hex.lstrip("#").upper()
             p_ds = []
-            for pm in re.finditer(r"<path\b[^>]*?/?>", pen_gm.group(2), flags=re.DOTALL):
+            for pm in path_re.finditer(pen_gm.group(2)):
                 ptag = pm.group(0)
                 # Skip previously injected heirloom colophon paths so re-invocation is strictly idempotent.
                 if _extract_attr(ptag, "data-heirloom-colophon") == "1":
@@ -1138,9 +1187,9 @@ def inject_heirloom_l00_backplate(
     cut_stroke_w = _extract_attr(cut_tag_text, "stroke-width")
     cut_extra_stroke_attrs = ""
     if cut_stroke:
-        cut_extra_stroke_attrs += f' stroke="{cut_stroke}"'
+        cut_extra_stroke_attrs += f' stroke="{_xml_attr_escape(cut_stroke)}"'
     if cut_stroke_w:
-        cut_extra_stroke_attrs += f' stroke-width="{cut_stroke_w}"'
+        cut_extra_stroke_attrs += f' stroke-width="{_xml_attr_escape(cut_stroke_w)}"'
 
     prev_slot_count_str = _extract_attr(cut_tag_text, "data-heirloom-keepsake-slots")
     prev_slot_count = int(prev_slot_count_str) if prev_slot_count_str.isdigit() else 0
@@ -1249,6 +1298,9 @@ def inject_heirloom_l00_backplate(
     if has_any_pen:
         pen_group_id = f"{base_id}_PenGroup"
         cut_id = f"{base_id}_Cut"
+        pen_group_id_attr = _xml_attr_escape(pen_group_id)
+        cut_id_attr = _xml_attr_escape(cut_id)
+        cut_fill_attr = _xml_attr_escape(cut_fill)
         snapped_clean = snapped_pen_hex.lstrip("#").upper()
 
         # Keep colophon path tagged separately via data-heirloom-colophon="1" for clean idempotent replacement.
@@ -1260,20 +1312,21 @@ def inject_heirloom_l00_backplate(
 
         # Place Pen Draw subgroup(s) strictly BEFORE L00's Cut subgroup (draw-before-cut invariant) inside AttachedGraphic _PenGroup.
         xml_lines = [
-            f'  <g id="{pen_group_id}" cricut:displayName="{_cricut_quoted(pen_group_id)}" '
+            f'  <g id="{pen_group_id_attr}" cricut:displayName="{_cricut_quoted(pen_group_id)}" '
             f'cricut:graphicContainerSubtypeName="{_cricut_quoted("AttachedGraphic")}">'
         ]
         for hex_clean, path_items in pen_entries_by_hex.items():
             pen_id = f"{base_id}_Pen_{hex_clean}"
+            pen_id_attr = _xml_attr_escape(pen_id)
             ink_hex = f"#{hex_clean}"
-            xml_lines.append(f'    <g id="{pen_id}" data-operation="draw" data-host-layer="{cut_id}">')
+            xml_lines.append(f'    <g id="{pen_id_attr}" data-operation="draw" data-host-layer="{cut_id_attr}">')
             multi = len(path_items) > 1
             for idx_p, (d_part, is_colophon) in enumerate(path_items, start=1):
                 lbl = f"{pen_id}_{idx_p}" if multi else pen_id
                 col_attr = ' data-heirloom-colophon="1"' if is_colophon else ""
                 xml_lines.append(
                     f'      <path fill="none" stroke="{ink_hex}" stroke-width="{JOY_XTRA_FINE_PEN_WIDTH_PT}" '
-                    f'stroke-linecap="round" stroke-linejoin="round"{col_attr} d="{d_part}" '
+                    f'stroke-linecap="round" stroke-linejoin="round"{col_attr} d="{_xml_attr_escape(d_part)}" '
                     f'cricut:layerName="{_cricut_quoted(lbl)}" '
                     f'cricut:layerOutputType="{_cricut_quoted("Draw")}" '
                     f'cricut:originalOutputType="{_cricut_quoted("Draw")}" '
@@ -1282,8 +1335,8 @@ def inject_heirloom_l00_backplate(
             xml_lines.append("    </g>")
         xml_lines.extend(
             [
-                f'    <g id="{cut_id}">',
-                f'      <path fill="{cut_fill}"{cut_extra_stroke_attrs} fill-rule="nonzero"{slot_attr} d="{final_cut_d}" '
+                f'    <g id="{cut_id_attr}">',
+                f'      <path fill="{cut_fill_attr}"{cut_extra_stroke_attrs} fill-rule="nonzero"{slot_attr} d="{_xml_attr_escape(final_cut_d)}" '
                 f'cricut:layerName="{_cricut_quoted(cut_id)}" '
                 f'cricut:layerOutputType="{_cricut_quoted("Cut")}" '
                 f'cricut:originalOutputType="{_cricut_quoted("Cut")}" '
@@ -1295,9 +1348,11 @@ def inject_heirloom_l00_backplate(
         replacement_block = "\n".join(xml_lines)
         final_gid = pen_group_id
     else:
+        base_id_attr = _xml_attr_escape(base_id)
+        cut_fill_attr = _xml_attr_escape(cut_fill)
         xml_lines = [
-            f'  <g id="{base_id}">',
-            f'    <path fill="{cut_fill}"{cut_extra_stroke_attrs} fill-rule="nonzero"{slot_attr} d="{final_cut_d}" '
+            f'  <g id="{base_id_attr}">',
+            f'    <path fill="{cut_fill_attr}"{cut_extra_stroke_attrs} fill-rule="nonzero"{slot_attr} d="{_xml_attr_escape(final_cut_d)}" '
             f'cricut:layerName="{_cricut_quoted(base_id)}" '
             f'cricut:layerOutputType="{_cricut_quoted("Cut")}" '
             f'cricut:originalOutputType="{_cricut_quoted("Cut")}" '
@@ -1697,7 +1752,12 @@ def apply_personal_inlay_to_mask(
     arr = np.asarray(fg_mask)
     if arr.ndim != 2:
         raise ValueError(f"fg_mask must be a 2D array (H, W), got shape {arr.shape!r}.")
-    ppm_f = float(ppm)
+    if isinstance(ppm, bool):
+        raise ValueError(f"ppm must be a positive finite float, got {ppm!r}.")
+    try:
+        ppm_f = float(ppm)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"ppm must be a positive finite float, got {ppm!r}.") from exc
     if not math.isfinite(ppm_f) or ppm_f <= 0.0:
         raise ValueError(f"ppm must be a positive finite float, got {ppm!r}.")
 
@@ -1708,13 +1768,20 @@ def apply_personal_inlay_to_mask(
         )
 
     orig_dtype = arr.dtype
-    before_bool = arr > 0
+    if np.issubdtype(orig_dtype, np.floating):
+        before_bool = np.isfinite(arr) & (arr > 0)
+    else:
+        before_bool = arr > 0
     cc_before = _count_8cc(before_bool)
 
     def _restore_dtype(mask_b: np.ndarray) -> np.ndarray:
         if orig_dtype == np.bool_ or orig_dtype == bool:
             return mask_b.astype(bool)
-        hi = int(arr.max()) if before_bool.any() else (255 if orig_dtype == np.uint8 else 1)
+        if before_bool.any():
+            max_v = float(arr[before_bool].max())
+            hi = int(max_v) if math.isfinite(max_v) and max_v >= 1.0 else 1
+        else:
+            hi = 255 if orig_dtype == np.uint8 else 1
         scale = hi if hi > 1 else 1
         return (mask_b.astype(orig_dtype) * scale).astype(orig_dtype)
 

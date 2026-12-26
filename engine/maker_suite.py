@@ -174,19 +174,48 @@ def apply_personal_inlay_to_ctx_masks(
     if not candidates:
         candidates = [0]
 
-    target_idx = candidates[0]
+    preferred_candidates: List[int] = []
+    fallback_candidates: List[int] = []
     for idx in candidates:
         arr = np.asarray(masks[idx]) > 0
-        if arr.size <= 0:
+        if arr.size <= 0 or arr.ndim != 2:
             continue
         fill_ratio = float(arr.sum()) / float(arr.size)
         if 0.03 <= fill_ratio <= 0.90:
-            target_idx = idx
-            break
+            preferred_candidates.append(idx)
+        elif fill_ratio > 0.0:
+            fallback_candidates.append(idx)
+
+    ordered_candidates = preferred_candidates + fallback_candidates
+    if not ordered_candidates:
+        ordered_candidates = [candidates[0]]
 
     ppm = float(ctx.get("ppm", 5.0) or 5.0)
-    welded_mask, tele = apply_personal_inlay_to_mask(masks[target_idx], motif, ppm=ppm)
-    if not tele.get("applied"):
+    welded_mask = None
+    tele: Optional[Dict[str, Any]] = None
+    target_idx = ordered_candidates[0]
+    last_err: Optional[str] = None
+    for cand_idx in ordered_candidates:
+        try:
+            cand_mask, cand_tele = apply_personal_inlay_to_mask(masks[cand_idx], motif, ppm=ppm)
+        except ValueError as exc:
+            last_err = str(exc)
+            continue
+        target_idx = cand_idx
+        welded_mask = cand_mask
+        tele = cand_tele
+        if cand_tele.get("applied"):
+            break
+
+    if tele is None:
+        return {
+            "applied": False,
+            "motif_id": motif,
+            "ppm": ppm,
+            "layer_idx": int(target_idx),
+            "skipped_reason": last_err or "No foreground mask had sufficient interior room for personal inlay.",
+        }
+    if not tele.get("applied") or welded_mask is None:
         return tele
 
     new_masks = list(masks)
@@ -300,9 +329,13 @@ def build_maker_suite_preview(
         if isinstance(mats, bool):
             raise ValueError("mats must be an integer or None.")
         try:
+            if isinstance(mats, float) and not _math.isfinite(mats):
+                raise ValueError("mats must be a finite integer or None.")
             mats_int = int(mats)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError("mats must be an integer or None.") from exc
+        if mats_int < 0:
+            raise ValueError("mats must be >= 0 or None.")
     else:
         mats_int = 0
     if est_cut_min is not None:
@@ -312,8 +345,8 @@ def build_maker_suite_preview(
             cut_float = float(est_cut_min)
         except (TypeError, ValueError) as exc:
             raise ValueError("est_cut_min must be a finite number or None.") from exc
-        if not _math.isfinite(cut_float):
-            raise ValueError("est_cut_min must be a finite number or None.")
+        if not _math.isfinite(cut_float) or cut_float < 0.0:
+            raise ValueError("est_cut_min must be a finite non-negative number or None.")
     else:
         cut_float = 0.0
 
@@ -342,6 +375,8 @@ def build_maker_suite_preview(
         min_neck_mm=target_neck,
         multipiece_count=1 if norm_spec.allow_multipiece_applique else 0,
         preset=norm_spec.ergonomic_preset,
+        palette_locked=bool(norm_spec.palette_locked),
+        allowed_palette=norm_spec.custom_palette,
     )
     time_budget = compute_kitchen_table_time_budget(
         eff_cut_min,
@@ -413,20 +448,23 @@ def _refresh_bundle_zip_with_maker_files(
         replace_names.add("cricut_joy_xtra.svg")
 
     tmp_zip = project_dir / "bundle.maker.tmp.zip"
-    with zipfile.ZipFile(zip_path, "r") as zin, zipfile.ZipFile(
-        tmp_zip, "w", compression=zipfile.ZIP_DEFLATED
-    ) as zout:
-        for info in zin.infolist():
-            base_name = Path(info.filename).name
-            if base_name in replace_names or info.filename in replace_names:
-                continue
-            zout.writestr(info, zin.read(info.filename))
-        if refresh_cricut_svg and svg_main.is_file():
-            zout.write(svg_main, arcname="cricut_joy_xtra.svg")
-        for arc_name, src_p in extra_entries:
-            if src_p.is_file() and not src_p.is_symlink():
-                zout.write(src_p, arcname=arc_name)
-    tmp_zip.replace(zip_path)
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zin, zipfile.ZipFile(
+            tmp_zip, "w", compression=zipfile.ZIP_DEFLATED
+        ) as zout:
+            for info in zin.infolist():
+                base_name = Path(info.filename).name
+                if base_name in replace_names or info.filename in replace_names:
+                    continue
+                zout.writestr(info, zin.read(info.filename))
+            if refresh_cricut_svg and svg_main.is_file():
+                zout.write(svg_main, arcname="cricut_joy_xtra.svg")
+            for arc_name, src_p in extra_entries:
+                if src_p.is_file() and not src_p.is_symlink():
+                    zout.write(src_p, arcname=arc_name)
+        tmp_zip.replace(zip_path)
+    except (zipfile.BadZipFile, OSError):
+        tmp_zip.unlink(missing_ok=True)
 
 
 def materialize_project_maker_suite(
@@ -472,12 +510,28 @@ def materialize_project_maker_suite(
     svg_modified = False
 
     if (spec.heirloom_dedication and spec.heirloom_dedication.strip()) or bool(spec.heirloom_keepsake_pocket):
-        aug_svg, h_tele = inject_heirloom_l00_backplate(
-            orig_svg_text,
-            dedication_text=spec.heirloom_dedication,
-            keepsake_pocket=bool(spec.heirloom_keepsake_pocket),
-        )
-        if h_tele.get("applied") and aug_svg != orig_svg_text:
+        aug_svg = orig_svg_text
+        h_tele: Optional[Dict[str, Any]] = None
+        try:
+            aug_svg, h_tele = inject_heirloom_l00_backplate(
+                orig_svg_text,
+                dedication_text=spec.heirloom_dedication,
+                keepsake_pocket=bool(spec.heirloom_keepsake_pocket),
+            )
+        except ValueError as exc:
+            if bool(spec.heirloom_keepsake_pocket) and spec.heirloom_dedication and spec.heirloom_dedication.strip():
+                try:
+                    aug_svg, h_tele = inject_heirloom_l00_backplate(
+                        orig_svg_text,
+                        dedication_text=spec.heirloom_dedication,
+                        keepsake_pocket=False,
+                    )
+                    h_tele["keepsake_pocket_skipped_reason"] = str(exc)
+                except ValueError as exc2:
+                    heirloom_tele["skipped_reason"] = str(exc2)
+            else:
+                heirloom_tele["skipped_reason"] = str(exc)
+        if h_tele is not None and h_tele.get("applied") and aug_svg != orig_svg_text:
             tmp_svg = pdir / "cricut_joy_xtra.heirloom.tmp.svg"
             tmp_svg.write_text(aug_svg, encoding="utf-8")
             expected_pens = _count_svg_draw_pen_groups(aug_svg)
@@ -497,7 +551,25 @@ def materialize_project_maker_suite(
                 tmp_svg.unlink(missing_ok=True)
 
     target_neck = target_min_neck_for_spec(spec, swatches)
-    heatmap = analyze_svg_tsuri_bridge_heatmap(final_svg_text, target_min_neck_mm=target_neck)
+    try:
+        heatmap = analyze_svg_tsuri_bridge_heatmap(final_svg_text, target_min_neck_mm=target_neck)
+    except (ET.ParseError, ValueError) as exc:
+        heatmap = {
+            "overall_min_neck_mm": 0.0,
+            "target_min_neck_mm": round(float(target_neck), 2),
+            "zero_confetti_verified": False,
+            "single_piece_verified": False,
+            "anti_scam_verdict": "NEEDS_REINFORCEMENT",
+            "total_confetti_count": 0,
+            "total_piece_count": 0,
+            "layer_count": 0,
+            "w_mm": round(float(compiled_w_mm), 4),
+            "h_mm": round(float(compiled_h_mm), 4),
+            "ppm": 6.25,
+            "elapsed_ms": 0.0,
+            "layers": [],
+            "error": str(exc),
+        }
     hm_tmp = pdir / "tsuri_heatmap.tmp.json"
     hm_tmp.write_text(json.dumps(heatmap, indent=2), encoding="utf-8")
     hm_tmp.replace(pdir / "tsuri_heatmap.json")
@@ -543,6 +615,8 @@ def materialize_project_maker_suite(
         min_neck_mm=measured_neck if measured_neck > 0.0 else target_neck,
         multipiece_count=multipiece_layers,
         preset=spec.ergonomic_preset,
+        palette_locked=bool(spec.palette_locked),
+        allowed_palette=spec.custom_palette,
     )
     time_budget = compute_kitchen_table_time_budget(
         float(est_cut_min),

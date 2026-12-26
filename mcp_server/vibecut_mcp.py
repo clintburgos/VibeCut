@@ -231,13 +231,17 @@ def _artifact_paths_for_project(pdir: Path) -> Dict[str, str]:
 
 def _cap_call_tool_result(result: Dict[str, Any]) -> Dict[str, Any]:
     """Enforce strict <= 1 MiB (1,048,576 bytes) CallToolResult JSON payload ceiling."""
-    encoded = json.dumps(result, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    clean_res = json_safe(result)
+    encoded = json.dumps(clean_res, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(encoded) <= MAX_CALL_TOOL_RESULT_BYTES:
-        return result
+        return clean_res
 
-    trimmed = json.loads(json.dumps(result))
+    trimmed = json.loads(encoded.decode("utf-8"))
     sc = trimmed.get("structuredContent")
     if isinstance(sc, dict):
+        if "project_id" in sc and "files" in sc and "project" not in sc and "maker_suite" not in sc:
+            trimmed["structuredContent"] = _compact_project_summary(sc)
+            sc = trimmed["structuredContent"]
         if isinstance(sc.get("projects"), list):
             sc["projects"] = [_compact_project_summary(p) for p in sc["projects"][:25]]
         for pkey in ("project", "bundle"):
@@ -249,7 +253,7 @@ def _cap_call_tool_result(result: Dict[str, Any]) -> Dict[str, Any]:
                     pobj["swatches"] = pobj["swatches"][:16]
         if isinstance(sc.get("swatch_catalog"), list) and len(sc["swatch_catalog"]) > 24:
             sc["swatch_catalog"] = sc["swatch_catalog"][:24]
-    encoded2 = json.dumps(trimmed, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    encoded2 = json.dumps(trimmed, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(encoded2) <= MAX_CALL_TOOL_RESULT_BYTES:
         return trimmed
 
@@ -259,7 +263,9 @@ def _cap_call_tool_result(result: Dict[str, Any]) -> Dict[str, Any]:
         sc.pop("swatch_catalog", None)
         if isinstance(sc.get("project"), dict):
             sc["project"] = _compact_project_summary(sc["project"])
-    encoded3 = json.dumps(trimmed, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        if isinstance(sc.get("bundle"), dict):
+            sc["bundle"] = _compact_project_summary(sc["bundle"])
+    encoded3 = json.dumps(trimmed, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(encoded3) <= MAX_CALL_TOOL_RESULT_BYTES:
         return trimmed
 
@@ -1053,13 +1059,27 @@ def _tool_app_read_artifact(args: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError(f"Text artifact {fpath.name} exceeds safe 1 MiB MCP App payload budget.")
         return _ok_result(f"Read {fpath.name}", {"filename": fpath.name, "mime_type": mime, "text": txt})
     if mode == "json":
+        if len(raw_bytes) > _SAFE_CALL_TOOL_BUDGET_BYTES:
+            raise ValueError(f"JSON artifact {fpath.name} exceeds safe 1 MiB MCP App payload budget.")
         obj = json.loads(raw_bytes.decode("utf-8"))
         return _ok_result(f"Read {fpath.name}", obj if isinstance(obj, dict) else {"data": obj})
 
     if mode == "base64":
         total_bytes = len(raw_bytes)
-        offset = max(0, int(args.get("offset") or 0))
-        req_chunk = int(args.get("chunk_bytes") or 600_000)
+        raw_offset = args.get("offset")
+        if isinstance(raw_offset, bool):
+            raise ValueError("offset must be an integer, got bool.")
+        try:
+            offset = max(0, int(0 if raw_offset is None else raw_offset))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Invalid offset: {raw_offset!r}") from exc
+        raw_chunk = args.get("chunk_bytes")
+        if isinstance(raw_chunk, bool):
+            raise ValueError("chunk_bytes must be an integer, got bool.")
+        try:
+            req_chunk = int(600_000 if raw_chunk is None else raw_chunk)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Invalid chunk_bytes: {raw_chunk!r}") from exc
         chunk_bytes = max(64_000, min(req_chunk, 650_000))
         if offset > total_bytes:
             offset = total_bytes

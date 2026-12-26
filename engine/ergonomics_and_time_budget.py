@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import math
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from contracts import (
     CARDSTOCK_72_SWATCHES,
@@ -36,6 +36,33 @@ TIME_BUDGET_LAYER_CAPS: Dict[int, int] = {
     45: 9,
     60: 11,
 }
+
+
+def _recommended_layer_cap_for_budget(norm_budget: int) -> int:
+    """Return a strictly monotonically non-decreasing layer cap in [MIN_LAYERS, MAX_LAYERS] for any minute budget."""
+    if norm_budget in TIME_BUDGET_LAYER_CAPS:
+        return TIME_BUDGET_LAYER_CAPS[norm_budget]
+    if norm_budget < 25:
+        return MIN_LAYERS
+    if norm_budget <= 34:
+        return 7
+    if norm_budget <= 40:
+        return 8
+    if norm_budget <= 52:
+        return 9
+    if norm_budget <= 57:
+        return 10
+    if norm_budget <= 67:
+        return 11
+    if norm_budget <= 78:
+        return 12
+    if norm_budget <= 90:
+        return 13
+    if norm_budget <= 102:
+        return 14
+    if norm_budget <= 114:
+        return 15
+    return MAX_LAYERS
 
 _CIE_EPSILON: float = (6.0 / 29.0) ** 3
 _CIE_KAPPA: float = (29.0 / 3.0) ** 3
@@ -215,17 +242,19 @@ def _pick_colorplan_contrast_swap(
     next_l_star: Optional[float] = None,
     next_hex: Optional[str] = None,
     min_delta: float = GENTLE_HANDS_MIN_DELTA_L_STAR,
-) -> Tuple[str, str, float]:
-    """Select the hue-closest Colorplan 72 swatch achieving >= min_delta CIE L* from adjacent neighbors."""
+    candidate_catalog: Optional[Sequence[Tuple[str, str, float, float, float]]] = None,
+) -> Optional[Tuple[str, str, float]]:
+    """Select the hue-closest allowed swatch achieving >= min_delta CIE L* from adjacent neighbors."""
     _orig_l, orig_a, orig_b = _hex_to_cielab(orig_hex)
     forbidden_hexes = {prev_hex.upper(), orig_hex.upper()}
     if next_hex:
         forbidden_hexes.add(next_hex.upper())
 
+    catalog = candidate_catalog if candidate_catalog is not None else _COLORPLAN_LAB_CATALOG
     best_dual: Optional[Tuple[float, str, str, float]] = None
     best_prev_only: Optional[Tuple[float, str, str, float]] = None
 
-    for cand_name, cand_hex, cand_l, cand_a, cand_b in _COLORPLAN_LAB_CATALOG:
+    for cand_name, cand_hex, cand_l, cand_a, cand_b in catalog:
         if cand_hex in forbidden_hexes:
             continue
         d_prev = abs(cand_l - prev_l_star)
@@ -248,6 +277,8 @@ def _pick_colorplan_contrast_swap(
     chosen = best_dual or best_prev_only
     if chosen is not None:
         return chosen[1], chosen[2], chosen[3]
+    if candidate_catalog is not None:
+        return None
     # Mathematically unreachable given CARDSTOCK_72_SWATCHES spans L* 8.66..100.00, kept as total guard.
     fallback = _COLORPLAN_LAB_CATALOG[0] if prev_l_star < 50.0 else _COLORPLAN_LAB_CATALOG[13]
     return fallback[0], fallback[1], fallback[2]
@@ -258,13 +289,20 @@ def _extract_swatch_row(raw: Dict[str, Any], fallback_idx: int) -> Tuple[int, st
     if not isinstance(raw, dict):
         raise ValueError(f"Each swatch entry must be a dict, got {type(raw).__name__}.")
     raw_idx = raw.get("layer_idx", fallback_idx)
+    if raw_idx is None:
+        raw_idx = fallback_idx
     if isinstance(raw_idx, bool):
         raise ValueError("Swatch layer_idx cannot be a boolean.")
-    layer_idx = int(raw_idx)
+    try:
+        if isinstance(raw_idx, float) and not math.isfinite(raw_idx):
+            raise ValueError("Swatch layer_idx must be a finite integer.")
+        layer_idx = int(raw_idx)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"Swatch layer_idx must be an integer, got {raw_idx!r}.") from exc
     raw_hex = raw.get("swatch_hex") or raw.get("hex") or raw.get("color") or raw.get("hex_color")
-    if not raw_hex:
-        raise ValueError(f"Swatch at layer_idx={layer_idx} is missing 'swatch_hex'/'hex'.")
-    r, g, b = _hex_to_rgb8(str(raw_hex))
+    if not raw_hex or not isinstance(raw_hex, str):
+        raise ValueError(f"Swatch at layer_idx={layer_idx} is missing a string 'swatch_hex'/'hex'.")
+    r, g, b = _hex_to_rgb8(raw_hex)
     hx = f"#{r:02X}{g:02X}{b:02X}"
     raw_name = raw.get("swatch_name") or raw.get("name")
     name = str(raw_name).strip() if raw_name else (swatch_name_for_hex(hx) or hx)
@@ -324,14 +362,22 @@ def evaluate_gentle_hands_ergonomics(
     min_neck_mm: float = 1.2,
     multipiece_count: Union[int, List[Any], Tuple[Any, ...]] = 0,
     preset: str = "standard",
+    *,
+    palette_locked: bool = False,
+    allowed_palette: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Audit ordered layer CIE L* contrast, peel-neck safety, zero-tweezer topology, and Colorplan swaps."""
     norm_preset = _normalize_preset_token(preset)
     gentle_active = norm_preset == "gentle_hands"
+    if not isinstance(palette_locked, bool):
+        raise ValueError("palette_locked must be a boolean.")
 
     if isinstance(min_neck_mm, bool):
         raise ValueError("min_neck_mm must be a finite number.")
-    neck_val = float(min_neck_mm)
+    try:
+        neck_val = float(min_neck_mm)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("min_neck_mm must be a finite number.") from exc
     if not math.isfinite(neck_val) or neck_val < 0.0:
         raise ValueError("min_neck_mm must be a non-negative finite number.")
 
@@ -342,7 +388,12 @@ def evaluate_gentle_hands_ergonomics(
     else:
         if isinstance(multipiece_count, bool):
             raise ValueError("multipiece_count must be an integer >= 0.")
-        mp_count = int(multipiece_count)
+        try:
+            if isinstance(multipiece_count, float) and not math.isfinite(multipiece_count):
+                raise ValueError("multipiece_count must be a finite integer >= 0.")
+            mp_count = int(multipiece_count)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("multipiece_count must be an integer >= 0.") from exc
     if mp_count < 0:
         raise ValueError("multipiece_count must be >= 0.")
 
@@ -394,6 +445,25 @@ def evaluate_gentle_hands_ergonomics(
         if not passes_pair:
             muddy_pairs.append(pair_entry)
 
+    locked_catalog: Optional[List[Tuple[str, str, float, float, float]]] = None
+    if palette_locked:
+        raw_allowed: List[str] = []
+        if allowed_palette is not None:
+            if not isinstance(allowed_palette, (list, tuple, set)):
+                raise ValueError("allowed_palette must be a sequence of hex color strings or None.")
+            raw_allowed = [str(x) for x in allowed_palette if isinstance(x, str) and x.strip()]
+        if not raw_allowed:
+            raw_allowed = [row["swatch_hex"] for row in layer_luminance]
+        seen_locked: set[str] = set()
+        locked_catalog = []
+        for hx_in in raw_allowed:
+            r8, g8, b8 = _hex_to_rgb8(hx_in)
+            hx_norm = f"#{r8:02X}{g8:02X}{b8:02X}"
+            if hx_norm in seen_locked:
+                continue
+            seen_locked.add(hx_norm)
+            locked_catalog.append((swatch_name_for_hex(hx_norm) or hx_norm, hx_norm, *_hex_to_cielab(hx_norm)))
+
     swap_recommendations: List[Dict[str, Any]] = []
     recommended_overrides: Dict[int, str] = {}
     if gentle_active and muddy_pairs:
@@ -407,14 +477,18 @@ def evaluate_gentle_hands_ergonomics(
             target_pos = idx + 1
             next_l = working_l[target_pos + 1] if (target_pos + 1) < len(working_l) else None
             next_hx = working_hex[target_pos + 1] if (target_pos + 1) < len(working_hex) else None
-            cand_name, cand_hex, cand_l = _pick_colorplan_contrast_swap(
+            picked = _pick_colorplan_contrast_swap(
                 orig_hex=working_hex[target_pos],
                 prev_l_star=working_l[idx],
                 prev_hex=working_hex[idx],
                 next_l_star=next_l,
                 next_hex=next_hx,
                 min_delta=GENTLE_HANDS_MIN_DELTA_L_STAR,
+                candidate_catalog=locked_catalog,
             )
+            if picked is None:
+                continue
+            cand_name, cand_hex, cand_l = picked
             prev_delta_round = round(cur_delta, 2)
             proj_delta_round = round(abs(cand_l - working_l[idx]), 2)
             target_layer_idx = layer_luminance[target_pos]["layer_idx"]
@@ -483,6 +557,7 @@ def evaluate_gentle_hands_ergonomics(
     return {
         "preset": norm_preset,
         "gentle_hands_active": gentle_active,
+        "palette_locked": bool(palette_locked),
         "ergonomic_score": ergonomic_score,
         "passes_gentle_hands": bool(contrast_pass and neck_pass and zero_tweezer_pass and layer_cap_pass),
         "checks": {
@@ -519,19 +594,32 @@ def compute_kitchen_table_time_budget(
     """Compute realistic end-to-end kitchen-table evening session minutes, headroom, and budget-fit remedies."""
     if isinstance(est_cut_min, bool):
         raise ValueError("est_cut_min must be a finite non-negative number.")
-    cut_val = float(est_cut_min)
+    try:
+        cut_val = float(est_cut_min)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("est_cut_min must be a finite non-negative number.") from exc
     if not math.isfinite(cut_val) or cut_val < 0.0:
         raise ValueError("est_cut_min must be a finite non-negative number.")
 
     if isinstance(layers, bool):
         raise ValueError("layers must be an integer >= 0.")
-    n_layers = int(layers)
+    try:
+        if isinstance(layers, float) and not math.isfinite(layers):
+            raise ValueError("layers must be a finite integer >= 0.")
+        n_layers = int(layers)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("layers must be an integer >= 0.") from exc
     if n_layers < 0:
         raise ValueError("layers must be >= 0.")
 
     if isinstance(mats, bool):
         raise ValueError("mats must be an integer >= 0.")
-    n_mats = int(mats)
+    try:
+        if isinstance(mats, float) and not math.isfinite(mats):
+            raise ValueError("mats must be a finite integer >= 0.")
+        n_mats = int(mats)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("mats must be an integer >= 0.") from exc
     if n_mats < 0:
         raise ValueError("mats must be >= 0.")
 
@@ -542,7 +630,12 @@ def compute_kitchen_table_time_budget(
     else:
         if isinstance(multipiece_layers, bool):
             raise ValueError("multipiece_layers must be an integer >= 0.")
-        n_mp = int(multipiece_layers)
+        try:
+            if isinstance(multipiece_layers, float) and not math.isfinite(multipiece_layers):
+                raise ValueError("multipiece_layers must be a finite integer >= 0.")
+            n_mp = int(multipiece_layers)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("multipiece_layers must be an integer >= 0.") from exc
     if n_mp < 0:
         raise ValueError("multipiece_layers must be >= 0.")
 
@@ -550,7 +643,12 @@ def compute_kitchen_table_time_budget(
     if budget_min is not None:
         if isinstance(budget_min, bool):
             raise ValueError("budget_min must be a positive integer or None.")
-        norm_budget = int(budget_min)
+        try:
+            if isinstance(budget_min, float) and not math.isfinite(budget_min):
+                raise ValueError("budget_min must be a finite positive integer or None.")
+            norm_budget = int(budget_min)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("budget_min must be a positive integer or None.") from exc
         if norm_budget <= 0:
             raise ValueError("budget_min must be > 0 when specified.")
 
@@ -582,9 +680,7 @@ def compute_kitchen_table_time_budget(
                     f"Enable Gentle-Hands single-piece stencil topology (allow_multipiece_applique=False) "
                     f"to save ~{saved_mp:.1f} min of multi-piece appliqué placement."
                 )
-            target_cap = TIME_BUDGET_LAYER_CAPS.get(norm_budget)
-            if target_cap is None:
-                target_cap = 7 if norm_budget <= 30 else (9 if norm_budget <= 45 else 11)
+            target_cap = _recommended_layer_cap_for_budget(norm_budget)
             if n_layers > MIN_LAYERS:
                 rec_layers = max(MIN_LAYERS, min(n_layers - 1, target_cap))
                 saved_foam = round((n_layers - rec_layers) * FOAM_LAYER_ASSEMBLY_MIN, 1)
@@ -622,7 +718,7 @@ def compute_kitchen_table_time_budget(
         "headroom_min": headroom_min,
         "over_budget_min": over_budget_min,
         "utilization_pct": utilization_pct,
-        "recommended_max_layers": TIME_BUDGET_LAYER_CAPS.get(norm_budget) if norm_budget is not None else None,
+        "recommended_max_layers": _recommended_layer_cap_for_budget(norm_budget) if norm_budget is not None else None,
         "inputs": {
             "est_cut_min": round(cut_val, 2),
             "layers": n_layers,

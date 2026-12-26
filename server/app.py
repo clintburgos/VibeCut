@@ -2553,19 +2553,52 @@ def _normalize_draft_spec_dict(
     fallback_prompt: str = "Cozy layered Christmas card shadow box",
 ) -> Tuple[CraftSpec, Dict[str, Any]]:
     """Build and validate a normalized CraftSpec + JSON-safe dict with size_preset included."""
+    if raw is not None and not isinstance(raw, dict):
+        raise ValueError("spec must be a JSON object or null.")
     src = dict(raw) if isinstance(raw, dict) else {}
     size_preset = str(src.get("size_preset") or "").strip()
-    if size_preset in SIZE_PRESETS_MM and ("w_mm" not in src or "h_mm" not in src):
-        src["w_mm"], src["h_mm"] = SIZE_PRESETS_MM[size_preset]
+    if size_preset in SIZE_PRESETS_MM and (src.get("w_mm") is None or src.get("h_mm") is None):
+        if src.get("w_mm") is None:
+            src["w_mm"] = SIZE_PRESETS_MM[size_preset][0]
+        if src.get("h_mm") is None:
+            src["h_mm"] = SIZE_PRESETS_MM[size_preset][1]
     elif size_preset in SIZE_PRESETS_MM and src.get("_apply_size_preset"):
         src["w_mm"], src["h_mm"] = SIZE_PRESETS_MM[size_preset]
+
+    def _draft_float(key: str, default: float) -> float:
+        val = src.get(key)
+        if val is None:
+            return default
+        if isinstance(val, bool):
+            raise ValueError(f"{key} must be a finite number, got bool.")
+        try:
+            fval = float(val)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{key} must be a finite number, got {val!r}.") from exc
+        if not math.isfinite(fval):
+            raise ValueError(f"{key} must be a finite number, got {val!r}.")
+        return fval
+
+    def _draft_int_clamped(key: str, default: int, lo: int, hi: int) -> int:
+        val = src.get(key)
+        if val is None:
+            return default
+        if isinstance(val, bool):
+            raise ValueError(f"{key} must be an integer, got bool.")
+        try:
+            if isinstance(val, float) and not math.isfinite(val):
+                raise ValueError(f"{key} must be a finite integer.")
+            ival = int(val)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{key} must be an integer, got {val!r}.") from exc
+        return max(lo, min(hi, ival))
 
     prompt_val = str(src.get("prompt") or "").strip() or fallback_prompt
     mode_val = str(src.get("mode") or "shadowbox_framed").strip()
     if mode_val not in VALID_MODES:
         mode_val = "shadowbox_framed"
-    w_mm = float(src.get("w_mm", 127.0))
-    h_mm = float(src.get("h_mm", 177.8))
+    w_mm = _draft_float("w_mm", 127.0)
+    h_mm = _draft_float("h_mm", 177.8)
     frame_val = src.get("frame_shape", "arch")
     if frame_val not in (*VALID_FRAMES, None, ""):
         frame_val = "arch"
@@ -2575,7 +2608,7 @@ def _normalize_draft_spec_dict(
     pack_val = str(src.get("pack_theme") or "Custom_72_Swatch")
     if pack_val not in VALID_PACKS:
         pack_val = "Custom_72_Swatch"
-    max_layers_val = max(MIN_LAYERS, min(MAX_LAYERS, int(src.get("max_layers", 10))))
+    max_layers_val = _draft_int_clamped("max_layers", 10, MIN_LAYERS, MAX_LAYERS)
     conv_val = str(src.get("converter_id") or "semantic_adaptation")
     valid_convs = {c["id"] for c in list_converters()}
     if conv_val not in valid_convs:
@@ -2594,12 +2627,18 @@ def _normalize_draft_spec_dict(
     style_val = str(src.get("style_profile") or "classic").strip().lower()
     if style_val not in VALID_STYLE_PROFILES:
         style_val = "classic"
-    try:
-        z_foam = float(src.get("zone_foam_mm", DEFAULT_ZONE_FOAM_MM))
-    except (TypeError, ValueError):
+    raw_zf = src.get("zone_foam_mm")
+    if raw_zf is None:
         z_foam = DEFAULT_ZONE_FOAM_MM
-    if not math.isfinite(z_foam):
-        z_foam = DEFAULT_ZONE_FOAM_MM
+    elif isinstance(raw_zf, bool):
+        raise ValueError("zone_foam_mm must be a finite number, got bool.")
+    else:
+        try:
+            z_foam = float(raw_zf)
+        except (TypeError, ValueError):
+            z_foam = DEFAULT_ZONE_FOAM_MM
+        if not math.isfinite(z_foam):
+            raise ValueError(f"zone_foam_mm must be a finite number, got {raw_zf!r}.")
     z_foam = max(0.25, min(2.50, z_foam))
     font_val = str(src.get("font_style") or "auto").strip().lower()
     if font_val not in VALID_FONT_STYLES:
@@ -2610,9 +2649,11 @@ def _normalize_draft_spec_dict(
         let_val = "stencil_cutout"
     if let_val == "applique_letters" and not allow_mp:
         let_val = "stencil_cutout"
-    swarm_p = max(1, min(4, int(src.get("swarm_personas", 3))))
-    max_r = max(1, min(4, int(src.get("max_orchestration_rounds", 3))))
+    swarm_p = _draft_int_clamped("swarm_personas", 3, 1, 4)
+    max_r = _draft_int_clamped("max_orchestration_rounds", 3, 1, 4)
     raw_text = src.get("custom_text")
+    if raw_text is not None and not isinstance(raw_text, str):
+        raise ValueError("custom_text must be a string or null.")
     clean_text = str(raw_text).strip() if isinstance(raw_text, str) and raw_text.strip() else None
 
     ergo_val = str(src.get("ergonomic_preset") or "standard").strip().lower()
@@ -2620,14 +2661,18 @@ def _normalize_draft_spec_dict(
         ergo_val = "standard"
     raw_tbud = src.get("time_budget_min")
     tbud_val: Optional[int] = None
-    if raw_tbud is not None and raw_tbud != "" and not isinstance(raw_tbud, bool):
+    if raw_tbud is not None and raw_tbud != "":
+        if isinstance(raw_tbud, bool):
+            raise ValueError("time_budget_min cannot be a boolean.")
         try:
             cand_tb = int(raw_tbud)
             if cand_tb in VALID_TIME_BUDGETS_MIN:
                 tbud_val = cand_tb
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             tbud_val = None
     raw_hded = src.get("heirloom_dedication")
+    if raw_hded is not None and not isinstance(raw_hded, str):
+        raise ValueError("heirloom_dedication must be a string or null.")
     hded_val = str(raw_hded).strip()[:MAX_HEIRLOOM_DEDICATION_LEN] if isinstance(raw_hded, str) and str(raw_hded).strip() else None
     hpock_val = bool(src.get("heirloom_keepsake_pocket", False))
     inlay_val = str(src.get("personal_inlay_motif") or "none").strip().lower()
@@ -5029,18 +5074,67 @@ async def stage_existing_project_stream_endpoint(project_id: str, req: ProjectSt
 
 
 class MakerSuitePreviewRequest(BaseModel):
-    spec: Optional[Dict[str, Any]] = None
-    swatches: Optional[List[Dict[str, Any]]] = None
-    est_cut_min: Optional[float] = None
-    mats: Optional[int] = None
-    include_svgs: bool = False
+    spec: Optional[Any] = None
+    swatches: Optional[Any] = None
+    est_cut_min: Optional[Any] = None
+    mats: Optional[Any] = None
+    include_svgs: Any = False
+
+
+def _safe_pos_float(raw: Any, fallback: float) -> float:
+    if raw is None or isinstance(raw, bool):
+        return fallback
+    try:
+        val = float(raw)
+        return val if math.isfinite(val) and val > 0.0 else fallback
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _safe_nonneg_float(raw: Any, fallback: float) -> float:
+    if raw is None or isinstance(raw, bool):
+        return fallback
+    try:
+        val = float(raw)
+        return val if math.isfinite(val) and val >= 0.0 else fallback
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _safe_nonneg_int(raw: Any, fallback: int) -> int:
+    if raw is None or isinstance(raw, bool):
+        return fallback
+    try:
+        if isinstance(raw, float) and not math.isfinite(raw):
+            return fallback
+        val = int(raw)
+        return val if val >= 0 else fallback
+    except (TypeError, ValueError, OverflowError):
+        return fallback
 
 
 def _get_or_materialize_project_maker_suite(project_id: str) -> Dict[str, Any]:
     """Return Maker Suite telemetry for project_id, lazily materializing missing artifacts on built projects."""
     pdir = validate_project_dir(PROJECTS_DIR, project_id)
     manifest = store_load_manifest(PROJECTS_DIR, project_id)
-    spec_obj, _ = _normalize_draft_spec_dict(manifest.get("spec") if isinstance(manifest.get("spec"), dict) else {})
+    raw_spec_dict = manifest.get("spec") if isinstance(manifest.get("spec"), dict) else {}
+    try:
+        spec_obj, _ = _normalize_draft_spec_dict(raw_spec_dict)
+    except ValueError:
+        spec_obj, _ = _normalize_draft_spec_dict({})
+    raw_sw = manifest.get("swatches")
+    valid_swatches: List[Dict[str, Any]] = []
+    if isinstance(raw_sw, list):
+        for item in raw_sw:
+            if not isinstance(item, dict):
+                continue
+            hx = item.get("swatch_hex") or item.get("hex") or item.get("color")
+            if isinstance(hx, str):
+                try:
+                    normalize_hex_color(hx)
+                    valid_swatches.append(item)
+                except ValueError:
+                    continue
     has_svg = _has_confined_regular_file(pdir, "cricut_joy_xtra.svg")
     has_all_maker_files = (
         _has_confined_regular_file(pdir, "test_cut_coupon.svg")
@@ -5050,27 +5144,32 @@ def _get_or_materialize_project_maker_suite(project_id: str) -> Dict[str, Any]:
     if has_svg and (not isinstance(manifest.get("maker_suite"), dict) or not has_all_maker_files):
         with get_project_lock(project_id, projects_dir=PROJECTS_DIR):
             manifest = store_load_manifest(PROJECTS_DIR, project_id)
-            comp_w = float(manifest.get("compiled_w_mm") or spec_obj.w_mm)
-            comp_h = float(manifest.get("compiled_h_mm") or spec_obj.h_mm)
-            swatches = list(manifest.get("swatches") or [])
+            comp_w = _safe_pos_float(manifest.get("compiled_w_mm"), spec_obj.w_mm)
+            comp_h = _safe_pos_float(manifest.get("compiled_h_mm"), spec_obj.h_mm)
+            eff_swatches = valid_swatches or None
+            if not eff_swatches:
+                from engine.maker_suite import _synthesize_fallback_swatches
+                eff_swatches = _synthesize_fallback_swatches(spec_obj)
             maker_res = materialize_project_maker_suite(
                 pdir,
                 project_id,
                 spec_obj,
-                swatches=swatches,
+                swatches=eff_swatches,
                 compiled_w_mm=comp_w,
                 compiled_h_mm=comp_h,
-                est_cut_min=float(manifest.get("est_cut_min") or 0.0),
-                mats=int(manifest.get("mats") or max(1, len(swatches))),
-                pen_layers=int(manifest.get("pen_layers") or 0),
-                multipiece_layers=manifest.get("multipiece_layers") or 0,
+                est_cut_min=_safe_nonneg_float(manifest.get("est_cut_min"), 0.0),
+                mats=max(1, _safe_nonneg_int(manifest.get("mats"), max(1, len(eff_swatches)))),
+                pen_layers=_safe_nonneg_int(manifest.get("pen_layers"), 0),
+                multipiece_layers=_safe_nonneg_int(manifest.get("multipiece_layers"), 0)
+                if not isinstance(manifest.get("multipiece_layers"), (list, tuple))
+                else manifest.get("multipiece_layers"),
                 wasm_audit_fn=run_wasm_single,
             )
             files = dict(manifest.get("files") or {})
             for fk, fv in (maker_res.get("extra_files") or {}).items():
                 files[fk] = fv
             manifest["files"] = files
-            manifest["pen_layers"] = int(maker_res.get("pen_layers", manifest.get("pen_layers", 0)))
+            manifest["pen_layers"] = int(maker_res.get("pen_layers", _safe_nonneg_int(manifest.get("pen_layers"), 0)))
             if maker_res.get("svg_kb"):
                 manifest["svg_kb"] = float(maker_res["svg_kb"])
             manifest["maker_suite"] = json_safe(maker_res["maker_suite"])
@@ -5081,11 +5180,11 @@ def _get_or_materialize_project_maker_suite(project_id: str) -> Dict[str, Any]:
         manifest["maker_suite"] = json_safe(
             build_maker_suite_preview(
                 spec_obj,
-                swatches=list(manifest.get("swatches") or []) or None,
+                swatches=valid_swatches or None,
                 include_svgs=False,
             )
         )
-    http_proj = _attach_http_file_urls(manifest, expected_project_id=project_id)
+    http_proj = json_safe(_attach_http_file_urls(manifest, expected_project_id=project_id))
     return {
         "project_id": project_id,
         "maker_suite": http_proj.get("maker_suite"),
@@ -5098,22 +5197,24 @@ def _get_or_materialize_project_maker_suite(project_id: str) -> Dict[str, Any]:
 async def maker_suite_preview_endpoint(req: MakerSuitePreviewRequest) -> Dict[str, Any]:
     """Compute stateless Maker Suite preview telemetry (and optional test-coupon / stacking-jig SVGs) from a draft CraftSpec."""
     def _compute() -> Dict[str, Any]:
+        if not isinstance(req.include_svgs, bool):
+            raise ValueError("include_svgs must be a boolean.")
         spec_obj, spec_dict = _normalize_draft_spec_dict(req.spec)
         preview = build_maker_suite_preview(
             spec_obj,
             swatches=req.swatches,
             est_cut_min=req.est_cut_min,
             mats=req.mats,
-            include_svgs=bool(req.include_svgs),
+            include_svgs=req.include_svgs,
         )
-        return {
+        return json_safe({
             "spec": spec_dict,
-            "maker_suite": json_safe(preview),
-        }
+            "maker_suite": preview,
+        })
 
     try:
         return await asyncio.to_thread(_compute)
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
@@ -5124,6 +5225,8 @@ async def get_project_maker_suite_endpoint(project_id: str) -> Dict[str, Any]:
         return await asyncio.to_thread(_get_or_materialize_project_maker_suite, project_id)
     except ProjectNotFoundError:
         raise HTTPException(status_code=404, detail="Project not found") from None
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid or corrupt project manifest: {exc}") from None
 
 
 if WEB_DIR.is_dir():
