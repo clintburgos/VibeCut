@@ -66,6 +66,7 @@ class AnnotatedPanelSpec:
     callouts: Tuple[DefectCallout, ...] = ()
     is_revised: bool = False
     revised_note: str = ""
+    preserve_existing: bool = False
 
 
 @dataclass(frozen=True)
@@ -566,9 +567,9 @@ def build_default_arcs(
                 AnnotatedPanelSpec(
                     slug="revised",
                     stage_label="REVISED (CERTIFIED PASS 10/10)",
-                    project_id=_rev("20_merry_christmas_baubles", "hol_20_merry_christmas", "hol_20_merry_christmas_b_102205"),
+                    project_id=_rev("20_merry_christmas_baubles", "proj_w2_20_baubles", "proj_w2_20_baubles"),
                     is_revised=True,
-                    revised_note="CERTIFIED PASS 10/10: 3 crisp snowflake baubles + clean 1-piece 'MERRY CHRISTMAS' stencil (intact 'Y', open 'R'/'A')",
+                    revised_note="CERTIFIED PASS 10/10 · VM 100.0 (BlindEye 8.5 · Aes 6.85): D8-symmetric 8-pt starbursts across all 3 baubles, 6 open bow loops, unclipped holly & 1-piece 'MERRY CHRISTMAS' stencil",
                 ),
             ),
         ),
@@ -953,6 +954,7 @@ def build_default_arcs(
                     stage_label="WAVE 3 FLAGSHIP (15L CONTOUR-RELIEF)",
                     project_id="flagship_8x8_aurora_cabin",
                     revised_note="Braided aurora/river wave lattice + warm backlit windows (0.000mm WASM, 0 VM err, 149.07 KB, Gate 11 PASS, BlindEye 7.8; 3 snow/spot polish items flagged)",
+                    preserve_existing=True,
                     callouts=(
                         DefectCallout(
                             cx_norm=0.23,
@@ -991,6 +993,13 @@ def build_default_arcs(
                             seed=233,
                         ),
                     ),
+                ),
+                AnnotatedPanelSpec(
+                    slug="revised",
+                    stage_label="REVISED (CERTIFIED PASS 10/10)",
+                    project_id=_rev("23_aurora_cabin_contour_relief_8x8", "flagship_8x8_aurora_cabin", "flagship_8x8_aurora_cabin"),
+                    is_revised=True,
+                    revised_note="CERTIFIED PASS 10/10 · VM 100.0: crisp white glitter snow, glowing multi-pane golden windows, unbroken snow roof & braided river",
                 ),
             ),
         ),
@@ -1035,9 +1044,12 @@ def generate_gallery(
         panel_ims: List[Image.Image] = []
         panel_paths: List[Tuple[AnnotatedPanelSpec, Path]] = []
         for pspec in arc.panels:
-            im = render_annotated_panel(pspec, projects_dir)
             out_p = out_dir / f"{arc.arc_id}_{pspec.slug}.png"
-            im.save(out_p, optimize=True)
+            if pspec.preserve_existing and out_p.is_file():
+                im = Image.open(out_p).convert("RGB")
+            else:
+                im = render_annotated_panel(pspec, projects_dir)
+                im.save(out_p, optimize=True)
             panel_ims.append(im)
             panel_paths.append((pspec, out_p))
             outputs[f"{arc.arc_id}_{pspec.slug}"] = out_p

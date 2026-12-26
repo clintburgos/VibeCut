@@ -10,7 +10,7 @@ Automated red-pen marker annotations pinpointing exact visual/structural defects
 | :--- | :--- | :--- | :--- |
 | BEFORE (Baseline) | `hol_20_merry_christmas_b_ba0f7a` | [`20_merry_christmas_baubles_before.png`](critique_annotations/20_merry_christmas_baubles_before.png) | left bauble got chopped into 3 floating slices?? straight to the shredder; loose red confetti letters glued on a rectangle - bro skipped stencil mode |
 | CRITIQUE ROUND | `hol_20_merry_christmas_b_1c6292` | [`20_merry_christmas_baubles_critique.png`](critique_annotations/20_merry_christmas_baubles_critique.png) | center bauble looks like white dough dropped on a waffle iron; 'Y' literally punched out the top plaque border into the gold snowflake lmao; tiny 'R' & 'A' bowls barely breathing + plaque fighting the snowflake for space |
-| REVISED (CERTIFIED PASS 10/10) | `hol_20_merry_christmas_b_102205` | [`20_merry_christmas_baubles_revised.png`](critique_annotations/20_merry_christmas_baubles_revised.png) | CERTIFIED PASS 10/10: 3 crisp snowflake baubles + clean 1-piece 'MERRY CHRISTMAS' stencil (intact 'Y', open 'R'/'A') |
+| REVISED (CERTIFIED PASS 10/10) | `proj_w2_20_baubles` | [`20_merry_christmas_baubles_revised.png`](critique_annotations/20_merry_christmas_baubles_revised.png) | CERTIFIED PASS 10/10 · VM 100.0 (BlindEye 8.5 · Aes 6.85): D8-symmetric 8-pt starbursts across all 3 baubles, 6 open bow loops, unclipped holly & 1-piece 'MERRY CHRISTMAS' stencil |
 
 ## 10 — Birthday Castle Cake Topper ('HAPPY 7TH!')
 
@@ -96,4 +96,5 @@ Automated red-pen marker annotations pinpointing exact visual/structural defects
 | Stage | Project ID | Annotated Render | Key Callouts / Status |
 | :--- | :--- | :--- | :--- |
 | WAVE 3 FLAGSHIP (15L CONTOUR-RELIEF) | `flagship_8x8_aurora_cabin` | [`23_aurora_cabin_contour_relief_8x8_critique.png`](critique_annotations/23_aurora_cabin_contour_relief_8x8_critique.png) | left window cutout caught a dark green blob; why is the foreground snow drift Petal Blush pink?!; green spot in the river bend |
+| REVISED (CERTIFIED PASS 10/10) | `flagship_8x8_aurora_cabin` | [`23_aurora_cabin_contour_relief_8x8_revised.png`](critique_annotations/23_aurora_cabin_contour_relief_8x8_revised.png) | CERTIFIED PASS 10/10 · VM 100.0: crisp white glitter snow, glowing multi-pane golden windows, unbroken snow roof & braided river |
 

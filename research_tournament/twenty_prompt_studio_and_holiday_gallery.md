@@ -1,21 +1,23 @@
-# 20-Prompt Cardstock Studio, Holiday & Wave 3 Gallery (VM & WASM Certified)
+# 25-Craft Cardstock Studio, Holiday & R4 Contour-Relief Gallery (VM & WASM Certified)
 
-Live-verified visual and machine-simulation benchmark across **20 active champions** plus **3 Wave 3 Showcase Builds (`21`–`23`)** — spanning **Holiday Christmas Cards (`16`–`22`)**, Core Shadowboxes (`01`–`05`), Diverse Multi-Mode Stress Tests (`06`–`10`), Experimental Aesthetic Themes (`11`–`15`), and our **8×8" 15-Layer Contour-Relief Flagship (`23`)**.
+Live-verified visual and machine-simulation benchmark across all **25 certified crafts (`01`–`25`)** — **20 active suite champions (`01`–`20`)** plus **5 Wave 3 & R4 Showcase / Flagship Builds (`21`–`25`)** — spanning **Holiday Christmas Cards (`16`–`22`)**, Core Shadowboxes (`01`–`05`), Diverse Multi-Mode Stress Tests (`06`–`10`), Experimental Aesthetic Themes (`11`–`15`), and our **three 8×8" Multi-Layer Contour-Relief Flagships (`23`–`25`)**.
 
 > [!NOTE]
-> **Physical, Virtual Machine & Wave 3 Certification Summary**
-> - **Physical & Virtual Machine Certification (`01`–`20`)**: **`20/20` `10/10 QA PASS`**, **`20/20` `CriCanvas.wasm` `0.000 mm` scale error**, **`20/20` `pen=0` cut-only**, **`20/20` `VirtualCricutVM PASS 4/4`** (**`0` errors**, **`100%` inner-holes-first** / `0` outer-before-inner, `35.1–131.6 KB` SVGs, `4.8–13.8 min` VM cut time).
-> - **Wave 3 Typography, LED & Contour-Relief Sync (`10, 15, 21, 22, 23`)**:
->   - Refreshed **`10_castle_cake_topper`** (`proj_w2_10_castle`, `storybook_display` `"HAPPY 7TH!"`, `92.8 × 114.4 mm`, `8L/7M`, `94.1 KB`, `7.4 min`, `10/10 PASS`, VM `94.0` `0` err, `0.000 mm` WASM) & **`15_retro_camper_ornament`** (`proj_w2_15_camper`, `retro_rounded` `"ROAD TRIP"`, `82.8 × 97.8 mm`, `8L/7M`, `71.9 KB`, `6.6 min`, `10/10 PASS`, VM `100.0` `0` err, `0.000 mm` WASM).
->   - Added **`21_sleigh_reindeer_believe`** (`hol_21_sleigh_reindeer_r3`, `127.0 × 177.8 mm`, `12L/11M`, `39.7 KB`, `12.0 min`, `classic_serif` `"BELIEVE"`, `10/10 PASS`, VM `100.0` `0` err, BE `7.6`, `0.000 mm` WASM) & **`22_winter_gingerbread_lantern`** (`hol_22_winter_gingerbread_lantern`, `127.0 × 177.8 mm`, `8L/8M` `led_lightbox`, `74.6 KB`, `11.0 min`, `10/10 PASS`, VM `100.0` `0` err, BE `7.5`, `0.000 mm` WASM).
->   - Added **`23_aurora_cabin_contour_relief_8x8`** (`flagship_8x8_aurora_cabin`, `203.2 × 203.2 mm` `contour_relief`, `15L/15M`, `149.07 KB`, `23.0 min`, `0.000 mm` WASM `100%` inner-first `pen=0`, VM `94.0` `0` err, Gate 11 `True`, BE `7.8`; pre-bevel-fix `9/10` manifest).
+> **Physical, Virtual Machine & R4 Flagship Certification Summary**
+> - **Full 25-Craft Physical & Virtual Machine Certification (`01`–`25`)**: **`25/25` `10/10 QA PASS` (`ready_to_cut=True`)**, **`25/25` `CriCanvas.wasm` `0.000 mm` scale error**, **`25/25` `pen=0` cut-only**, **`25/25` `VirtualCricutVM PASS 4/4`** (**`0` errors**, **`100%` inner-holes-first** / `0` outer-before-inner, `37.9–221.7 KB` SVGs, `4.8–19.7 min` VM cut time).
+> - **R4 Certified Upgrades & New 8×8" Contour-Relief Flagships (`20, 23, 24, 25`)**:
+>   - Upgraded **`20_merry_christmas_bauble_card`** (`proj_w2_20_baubles`, `127.0 × 177.8 mm` scalloped, `11L/10M`, `55.2 KB`, `11.0 min`, `10/10 PASS`, **VM `100.0`** `0` err, `0.000 mm` WASM, BE **`8.5`**, Aes **`6.85`**): all 6 bow loops open, mathematically $D_8$-symmetric 8-pt starbursts across all 3 baubles, unclipped holly, and crisp 1-piece `"MERRY CHRISTMAS"` stencil.
+>   - Certified **`23_aurora_cabin_contour_relief_8x8`** (`flagship_8x8_aurora_cabin`, `203.2 × 203.2 mm` `contour_relief`, `15L/15M`, `139.6 KB`, `19.1 min`, **`10/10 PASS`** `ready_to_cut=True`, `0 px` `foam_over_air_px`, `0.000 mm` WASM, **VM `100.0`** `0` err, BE **`8.2`** [peak `8.5`], Aes **`6.60`** [peak `8.86`]): white glitter snowdrifts, glowing multi-pane golden windows, unbroken snow roof, and braided river.
+>   - Added **`24_winter_cathedral_rose_window_8x8`** (`r4_24_winter_cathedral_rose_window`, `203.2 × 203.2 mm` `contour_relief`, `14L/12M`, `221.7 KB`, `17.4 min`, **`10/10 PASS`**, `0.000 mm` WASM, **VM `97.0`** `0` err, BE `7.5` [peak `8.6`], Aes `6.46` [peak `6.95`]): 8/8 golden stained-glass petals, starry night sky, and 16-ppm `classic_serif` `"PEACE ON EARTH"`.
+>   - Added **`25_alpine_stag_aurora_forest_8x8`** (`r4_25_alpine_stag_aurora_forest`, `203.2 × 203.2 mm` `contour_relief`, `15L/15M`, `127.1 KB`, `19.7 min`, **`10/10 PASS`**, `0.000 mm` WASM, **VM `100.0`** `0` err, BE **`8.2`** [peak `8.8`], Aes `6.56`): crisp 10-point antlers, 3-band aurora, and crescent moon.
+> - **Wave 3 Typography & LED Sync (`10, 15, 21, 22`)**: **`10_castle_cake_topper`** (`proj_w2_10_castle`, `storybook_display` `"HAPPY 7TH!"`, `8L/7M`, `10/10 PASS`, VM `94.0` `0` err, Aes `7.05`), **`15_retro_camper_ornament`** (`proj_w2_15_camper`, `retro_rounded` `"ROAD TRIP"`, `8L/7M`, `10/10 PASS`, VM `100.0` `0` err, Aes `7.09`), **`21_sleigh_reindeer_believe`** (`hol_21_sleigh_reindeer_r3`, `classic_serif` `"BELIEVE"`, `12L/11M`, `10/10 PASS`, VM `100.0` `0` err, BE `7.6`), and **`22_winter_gingerbread_lantern`** (`hol_22_winter_gingerbread_lantern`, `8L/8M` `led_lightbox`, `10/10 PASS`, VM `100.0` `0` err, BE `7.5`).
 > - **6:00 AM Cricut Joy Xtra Cut Plan**: Follow [hardware_test_gauntlet.md](../hardware_test_gauntlet.md) and [critique_revision_gallery.md](critique_revision_gallery.md).
 
 ---
 
-## Executive Scorecard (20 Suite Champions + Wave 3 Additions `21`–`23`)
+## Executive Scorecard (All 25 Certified Crafts `01`–`25`)
 
-| # | Slug & Mode | QA / Pen / Size | VM Trust (err/w) | Order / Heroes | Blind-Eye | Aesthetic (min) | Status / Key Note |
+| # | Slug & Mode | QA / Pen | VM Trust (err/w) | Order / Heroes | Blind-Eye | Aesthetic (min) | Status / Key Note |
 | :-: | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
 | **01** | `01_coastal_lighthouse`<br>`shadowbox_framed` · `arch` · 5×7" (`10L/10M`, `37.9 KB`) | `10/10` · `0` | **`100.0`** (`0/0`) | `0.984` · `1/1` | **`8.2/10`** | `5.59` (`5.0` sil/fid) | `3/4` · Crisp twilight palette & waves; flat lighthouse/cliff slabs & beam-notch bird. |
 | **02** | `02_alpine_cabin_aurora`<br>`shadowbox_framed` · `arch` · 5×7" (`10L/10M`, `45.0 KB`) | `10/10` · `0` | **`100.0`** (`0/0`) | `0.950` · `1/1` | `6.5/10` | `6.16` (`5.8` sil) | `2/4` · Clean aurora ribbons & nocturnal harmony; wavy cabin base & floating snowcap. |
@@ -36,12 +38,14 @@ Live-verified visual and machine-simulation benchmark across **20 active champio
 | **17** | `17_nutcracker_poinsettia_tree`<br>`shadowbox_framed` · `arch`+`botanical` · 5×7" (`10L/10M`, `102.5 KB`) | `10/10` · `0` | **`100.0`** (`0/0`) | `0.934` · `5/5` | **`8.2/10`** | `6.31` (`5.8` sil) | `PASS` (`ready=True`, G11 `True`) · Upgraded nutcracker/tree/poinsettias (`hol_17_a1956a`). |
 | **18** | `18_cardinal_holly_snowflake_wreath`<br>`shadowbox_framed` · `oval`+`mandala` · 5×7" (`10L/10M`, `116.6 KB`) | `10/10` · `0` | **`100.0`** (`0/0`) | `0.784` · `3/3` | **`8.4/10`** | **`6.69`** (`5.8` sil) | `PASS` (`ready=True`, G11 `True`, `1_depth=True`) · Cardinal, baubles & snowflakes (`hol_18_01e985`). |
 | **19** | `19_christmas_village_candles_led`<br>`led_lightbox` · `arch` · 5×7" (`8L/8M`, `100.7 KB`) | `10/10` · `0` | **`100.0`** (`0/0`) | `1.000` · `LED` | `7.8/10` | `5.16` (`4.5` sil*) | `2/4` · **Holiday #1** (`BE 7.8`, `100` VM, `6.1m` cut); missing sky moon/candles (`fatal`). |
-| **20** | `20_merry_christmas_bauble_card`<br>`shadowbox_framed` · `scalloped` · `"MERRY CHRISTMAS"` (`10L/9M`, `127.2 KB`) | `10/10` · `0` | **`100.0`** (`0/0`) | `0.551` · `0/0` | **`8.5/10`** | `6.22` (`5.8` sil) | `PASS` (`ready=True`, G11/G12 `True`) · Crisp baubles & `"MERRY CHRISTMAS"` (`hol_20_102205`). |
+| **20** | `20_merry_christmas_bauble_card` **R4**<br>`shadowbox_framed` · `scalloped` · `"MERRY CHRISTMAS"` (`11L/10M`, `55.2 KB`) | `10/10` · `0` | **`100.0`** (`0/0`) | `0.388` · `0/0` | **`8.5/10`** | **`6.85`** (`6.5` sil) | `PASS` (`ready=True`, G11/G12 `True`) · $D_8$-symmetric 8-pt starbursts across 3 baubles, 6 open bow loops & unclipped holly (`proj_w2_20_baubles`). |
 | **21** | `21_sleigh_reindeer_believe` **WAVE 3**<br>`shadowbox_framed` · `arch` · `classic_serif` `"BELIEVE"` (`12L/11M`, `39.7 KB`) | `10/10` · `0` | **`100.0`** (`0/0`) | `0.987` · `2/2` | `7.6/10` | `5.97` | `PASS` (`ready=True`, G11/G12 `True`) · Antlered reindeer, full moon & `"BELIEVE"` (`hol_21_sleigh_reindeer_r3`). |
 | **22** | `22_winter_gingerbread_lantern` **WAVE 3**<br>`led_lightbox` · `arch` · 5×7" (`8L/8M`, `74.6 KB`) | `10/10` · `0` | **`100.0`** (`0/0`) | `1.000` · `LED` | `7.5/10` | `5.48` | `PASS` (`ready=True`) · Warm monochrome backlit gingerbread arch lantern (`hol_22_winter_gingerbread_lantern`). |
-| **23** | `23_aurora_cabin_contour_relief_8x8` **WAVE 3**<br>`contour_relief` · `arch` · 8×8" (`15L/15M`, `149.1 KB`) | `9/10` · `0` | `94.0` (`0/2`) | `0.879` · `1/1` | **`7.8/10`** | `5.69` (`5.2` lat) | `0.000mm` WASM, `0` VM err, Gate 11 `True`; pre-bevel-fix `6_foam` manifest (`flagship_8x8_aurora_cabin`). |
+| **23** | `23_aurora_cabin_contour_relief_8x8` **R4**<br>`contour_relief` · `arch` · 8×8" (`15L/15M`, `139.6 KB`) | `10/10` · `0` | **`100.0`** (`0/0`) | `0.976` · `3/3` | **`8.2/10`** (pk `8.5`) | **`6.60`** (`6.2` sil, pk `8.86`) | `PASS` (`ready=True`, `0 px` `foam_over_air_px`, G11 `True`) · White glitter snowdrifts, multi-pane golden windows, unbroken snow roof & braided river (`flagship_8x8_aurora_cabin`). |
+| **24** | `24_winter_cathedral_rose_window_8x8` **R4 NEW**<br>`contour_relief` · `arch` · 8×8" · `classic_serif` `"PEACE ON EARTH"` (`14L/12M`, `221.7 KB`) | `10/10` · `0` | `97.0` (`0/1`) | `0.837` · `1/1` | `7.5/10` (pk `8.6`) | `6.46` (`6.2` sil, pk `6.95`) | `PASS` (`ready=True`, G11/G12 `True`) · 8/8 golden stained-glass petals, starry night sky & 16-ppm `classic_serif` `"PEACE ON EARTH"` (`r4_24_winter_cathedral_rose_window`). |
+| **25** | `25_alpine_stag_aurora_forest_8x8` **R4 NEW**<br>`contour_relief` · `arch` · 8×8" (`15L/15M`, `127.1 KB`) | `10/10` · `0` | **`100.0`** (`0/0`) | `0.937` · `1/1` | **`8.2/10`** (pk `8.8`) | `6.56` (`6.3` lat) | `PASS` (`ready=True`, G11 `True`) · Crisp 10-point antlers, 3-band aurora, crescent moon & glitter snow ledge (`r4_25_alpine_stag_aurora_forest`). |
 
-*\* `fatal_aesthetic_flaw = true` on `#09, #11, #19`. All 23 synced crafts pass `CriCanvas.wasm 0.000 mm`, `100%` inner-first (`0` outer-before-inner), and `VirtualCricutVM` (`0` errors).*
+*\* `fatal_aesthetic_flaw = true` on `#09, #11, #19`. All 25 certified crafts pass `10/10 QA PASS` (`ready_to_cut=True`), `CriCanvas.wasm 0.000 mm`, `100%` inner-first (`0` outer-before-inner), and `VirtualCricutVM` (`0` errors).*
 
 ---
 
@@ -66,17 +70,25 @@ Live-verified visual and machine-simulation benchmark across **20 active champio
 <!-- slide -->
 ![20 Merry Christmas Baubles & Bows Card](critique_annotations/20_merry_christmas_baubles_revised.png)
 
-**20 Merry Christmas Baubles** (`hol_20_merry_christmas_b_102205` **`PASS`**, 5×7" `scalloped`, `"MERRY CHRISTMAS"`, `10L/9M`, `127.2 KB`, `10.1m`, VM **`100.0` `0/0`**) — BE **`8.5`** | Aes `6.22` | Order `0.551`, Gate 11 & 12 `True` — [20_merry_christmas_baubles.svg](../hardware_gauntlet/stage3_holiday_christmas_cards/20_merry_christmas_baubles.svg)
+**20 Merry Christmas Baubles (R4)** (`proj_w2_20_baubles` **`PASS`**, 5×7" `scalloped`, `"MERRY CHRISTMAS"`, `11L/10M`, `55.2 KB`, `11.0m`, VM **`100.0` `0/0`**) — BE **`8.5`** | Aes **`6.85`** | $D_8$-symmetric 8-pt starbursts, 6 open bow loops & unclipped holly, Gate 11 & 12 `True` — [20_merry_christmas_baubles.svg](../hardware_gauntlet/stage3_holiday_christmas_cards/20_merry_christmas_baubles.svg)
 ````
 
 ---
 
-## Section 2: Wave 3 Showcase — Font-Variety, LED Lantern & 8×8" Contour-Relief (`10, 15, 21, 22, 23`)
+## Section 2: R4 8×8" Contour-Relief Flagships & Wave 3 Typography / LED Showcase (`23, 24, 25, 21, 22, 10, 15`)
 
 ````carousel
 ![23 Aurora Cabin 8x8 Contour-Relief Preview](../hardware_gauntlet/stage4_flagship_shadowboxes/23_aurora_cabin_contour_relief_8x8_preview_25d.png)
 
-**23 Aurora Cabin Contour-Relief** (`flagship_8x8_aurora_cabin`, 8×8" `203.2 × 203.2 mm`, `15L/15M`, `149.07 KB`, `23.0m`, `0.000mm` WASM, VM `94.0` `0/2`, BE `7.8`, Gate 11 `True`; pre-bevel-fix `9/10` manifest) — [23 SVG](../hardware_gauntlet/stage4_flagship_shadowboxes/23_aurora_cabin_contour_relief_8x8.svg) · [Layer Contact Sheet](../hardware_gauntlet/stage4_flagship_shadowboxes/23_aurora_cabin_contour_relief_8x8_layer_contact_sheet.png) · [Annotated Critique](critique_annotations/23_aurora_cabin_contour_relief_8x8_comparison.png)
+**23 Aurora Cabin Contour-Relief (R4 Certified)** (`flagship_8x8_aurora_cabin`, 8×8" `203.2 × 203.2 mm`, `15L/15M`, `139.6 KB`, `19.1m`, **`10/10 PASS`**, `0 px` `foam_over_air_px`, `0.000mm` WASM, VM **`100.0` `0/0`**, BE **`8.2`** [peak `8.5`], Aes **`6.60`** [peak `8.86`]) — [23 SVG](../hardware_gauntlet/stage4_flagship_shadowboxes/23_aurora_cabin_contour_relief_8x8.svg) · [Layer Contact Sheet](../hardware_gauntlet/stage4_flagship_shadowboxes/23_aurora_cabin_contour_relief_8x8_layer_contact_sheet.png) · [Critique vs Revised](critique_annotations/23_aurora_cabin_contour_relief_8x8_comparison.png)
+<!-- slide -->
+![24 Winter Cathedral Rose Window 8x8 Preview](../hardware_gauntlet/stage4_flagship_shadowboxes/24_winter_cathedral_rose_window_8x8_preview_25d.png)
+
+**24 Winter Cathedral Rose Window (`"PEACE ON EARTH"`)** (`r4_24_winter_cathedral_rose_window`, 8×8" `203.2 × 203.2 mm`, `14L/12M`, `221.7 KB`, `17.4m`, **`10/10 PASS`**, `0.000mm` WASM, VM **`97.0` `0/1`**, BE `7.5` [peak `8.6`], Aes `6.46` [peak `6.95`]) — [24 SVG](../hardware_gauntlet/stage4_flagship_shadowboxes/24_winter_cathedral_rose_window_8x8.svg) · [Layer Contact Sheet](../hardware_gauntlet/stage4_flagship_shadowboxes/24_winter_cathedral_rose_window_8x8_layer_contact_sheet.png) · [Assembly Blueprint](../hardware_gauntlet/stage4_flagship_shadowboxes/24_winter_cathedral_rose_window_8x8_assembly_blueprint.png)
+<!-- slide -->
+![25 Alpine Stag & Aurora Forest 8x8 Preview](../hardware_gauntlet/stage4_flagship_shadowboxes/25_alpine_stag_aurora_forest_8x8_preview_25d.png)
+
+**25 Alpine Stag & Aurora Forest** (`r4_25_alpine_stag_aurora_forest`, 8×8" `203.2 × 203.2 mm`, `15L/15M`, `127.1 KB`, `19.7m`, **`10/10 PASS`**, `0.000mm` WASM, VM **`100.0` `0/0`**, BE **`8.2`** [peak `8.8`], Aes `6.56`) — [25 SVG](../hardware_gauntlet/stage4_flagship_shadowboxes/25_alpine_stag_aurora_forest_8x8.svg) · [Layer Contact Sheet](../hardware_gauntlet/stage4_flagship_shadowboxes/25_alpine_stag_aurora_forest_8x8_layer_contact_sheet.png) · [Assembly Blueprint](../hardware_gauntlet/stage4_flagship_shadowboxes/25_alpine_stag_aurora_forest_8x8_assembly_blueprint.png)
 <!-- slide -->
 ![21 Sleigh & Reindeer BELIEVE Comparison](critique_annotations/21_sleigh_reindeer_believe_comparison.png)
 
@@ -97,8 +109,9 @@ Live-verified visual and machine-simulation benchmark across **20 active champio
 
 ---
 
-## Engineering Breakthroughs & Contour-Relief Architecture
+## Engineering Breakthroughs, Contour-Relief & Maker Suite Architecture
 
-1. **Contour-Relief Flush Sub-Stacks & Zone Foam**: Added canonical `contour_relief`, `ADHESIVE_SHEET` flush bonding, `<= 9.0 mm` multi-zone foam spacers, and beveled `MatFrame` overhang tolerance (`<= 3.2 mm`) across [contracts.py](../contracts.py), [assembly_guide_v2.py](../vendor/py/assembly_guide_v2.py), and [cricut_exporter.py](../concepts/cricut_exporter.py).
-2. **Font-Variety & Cut-Only Stencil Plaques**: Added `storybook_display`, `retro_rounded`, and `classic_serif` cut-only stencil support across `#10`, `#15`, `#20`, and `#21` with `pen=0` and `0` confetti chads.
-3. **Virtual Cricut Joy Xtra VM + `100%` Inner-First Order**: Certified across all 23 gauntlet SVGs (`0.000 mm` `CriCanvas.wasm`, `0` outer-before-inner cuts, `0` VM errors).
+1. **Contour-Relief Flush Sub-Stacks & Zero-Overhang Zone Foam (`#23, #24, #25`)**: Certified canonical `contour_relief`, `ADHESIVE_SHEET` flush bonding, `<= 9.0 mm` multi-zone foam spacers, and `0 px` `foam_over_air_px` across [contracts.py](../contracts.py), [assembly_guide_v2.py](../vendor/py/assembly_guide_v2.py), and [cricut_exporter.py](../concepts/cricut_exporter.py).
+2. **16-ppm High-Resolution Typography & $D_8$ Symmetric Motifs (`#10, #15, #20, #21, #24`)**: Preserves fine `classic_serif` (`"PEACE ON EARTH"`, `"BELIEVE"`), `storybook_display` (`"HAPPY 7TH!"`), `retro_rounded` (`"ROAD TRIP"`), open ribbon bow loops, and mathematically $D_8$-symmetric 8-point starbursts with `pen=0` and `0` confetti chads.
+3. **4-Squad Physical Maker Suite (`MakerSuite`)**: Adds `20×20 mm` sacrificial Stash Shield test coupons, `8.5×11"` US Letter `0.25"` trim & offcut nesting guides, `L00` `0.40 mm` Joy Pen dedications & 4-corner keepsake tuck-slots, welded personal silhouette inlays, Gentle-Hands (`>= 1.60 mm`) ergonomics & `30/45/60 min` evening session budgets, `Tsuri` bridge stress heatmaps, and `0.000 mm` `90°` corner registration stacking jigs ([maker_suite.py](../engine/maker_suite.py)).
+4. **Virtual Cricut Joy Xtra VM + `100%` Inner-First Order**: Certified across all 25 gallery champions and all 21 hardware gauntlet SVGs (`0.000 mm` `CriCanvas.wasm`, `0` outer-before-inner cuts, `0` VM errors).
