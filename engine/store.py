@@ -25,6 +25,7 @@ from contracts import (
     ProjectNotFoundError,
     read_svg_compiled_dims_mm,
 )
+from engine.maker_suite import materialize_project_maker_suite
 
 # Refcounted per-(projects_dir, project_id) thread locks (zero cross-dir collision or TOCTOU race)
 _PROJECT_LOCKS: Dict[Tuple[str, str], List[Any]] = {}
@@ -172,16 +173,16 @@ def remove_project_lock(project_id: str, projects_dir: Path) -> None:
 
 
 def json_safe(obj: Any) -> Any:
-    """Convert NumPy scalars/arrays recursively into RFC-8259 JSON-safe Python types (sanitizing NaN/Inf)."""
+    """Convert NumPy scalars/arrays recursively into strict RFC-8259 JSON-serializable Python types."""
     if isinstance(obj, np.ndarray):
         return json_safe(obj.tolist())
-    if isinstance(obj, np.integer):
+    if isinstance(obj, (bool, np.bool_)):
+        return bool(obj)
+    if isinstance(obj, (int, np.integer)):
         return int(obj)
     if isinstance(obj, (float, np.floating)):
         val = float(obj)
         return val if math.isfinite(val) else None
-    if isinstance(obj, np.bool_):
-        return bool(obj)
     if isinstance(obj, dict):
         return {str(k): json_safe(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
@@ -635,6 +636,38 @@ def persist_project(
         and ctx.get("ready_to_cut", True) is not False
     )
 
+    base_files = artifact_filenames(
+        has_adapted=has_adapted,
+        has_adaptation_plan=has_plan,
+        has_orchestration_trace=has_trace,
+        has_layer_contact_sheet=has_sheet,
+        has_depth_map_viz=has_depth_viz,
+        has_perceptual_audit=has_perc_audit,
+    )
+    eff_pen_layers = int(wasm_dict.get("pen", 0))
+    eff_svg_kb = float(qa_dict["metrics"]["svg_kb"])
+    maker_suite_payload: Optional[Dict[str, Any]] = None
+    if (project_dir / "cricut_joy_xtra.svg").is_file():
+        maker_res = materialize_project_maker_suite(
+            project_dir,
+            project_id,
+            spec,
+            swatches=list(ctx["swatch_rows"]),
+            compiled_w_mm=float(comp_w),
+            compiled_h_mm=float(comp_h),
+            est_cut_min=float(ctx["bom"]["total_est_min"]),
+            mats=int(wasm_dict.get("mats", len(ctx["masks"]))),
+            pen_layers=eff_pen_layers,
+            multipiece_layers=mp_layers,
+            inlay_telemetry=ctx.get("personal_inlay_telemetry"),
+            wasm_audit_fn=ctx.get("wasm_audit_fn"),
+        )
+        base_files.update(maker_res.get("extra_files") or {})
+        eff_pen_layers = int(maker_res.get("pen_layers", eff_pen_layers))
+        if maker_res.get("svg_kb"):
+            eff_svg_kb = float(maker_res["svg_kb"])
+        maker_suite_payload = json_safe(maker_res.get("maker_suite"))
+
     result = BundleResult(
         project_id=project_id,
         version=version,
@@ -642,8 +675,8 @@ def persist_project(
         edit_history=list(edit_history),
         layers=len(ctx["masks"]),
         mats=int(wasm_dict.get("mats", len(ctx["masks"]))),
-        pen_layers=int(wasm_dict.get("pen", 0)),
-        svg_kb=float(qa_dict["metrics"]["svg_kb"]),
+        pen_layers=eff_pen_layers,
+        svg_kb=eff_svg_kb,
         est_cut_min=float(ctx["bom"]["total_est_min"]),
         est_cost_usd=float(ctx["bom"]["total_material_cost_usd"]),
         qa_score=str(qa_dict["score"]),
@@ -651,14 +684,7 @@ def persist_project(
         qa_checks={k: bool(v) for k, v in qa_dict["checks"].items()},
         wasm_pass=wasm_pass_eff,
         swatches=list(ctx["swatch_rows"]),
-        files=artifact_filenames(
-            has_adapted=has_adapted,
-            has_adaptation_plan=has_plan,
-            has_orchestration_trace=has_trace,
-            has_layer_contact_sheet=has_sheet,
-            has_depth_map_viz=has_depth_viz,
-            has_perceptual_audit=has_perc_audit,
-        ),
+        files=base_files,
         compiled_w_mm=comp_w,
         compiled_h_mm=comp_h,
         adapted_img="adapted.png" if has_adapted else None,
@@ -667,6 +693,7 @@ def persist_project(
         perceptual_audit=json_safe(perc_audit) if isinstance(perc_audit, dict) else None,
         severe_defects=severe_defects_out,
         ready_to_cut=ready_to_cut_eff,
+        maker_suite=maker_suite_payload,
     )
 
     mask_dict = {f"m{i}": m.astype(np.uint8) for i, m in enumerate(ctx["interior_masks"])}

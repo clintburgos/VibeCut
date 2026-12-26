@@ -1,4 +1,5 @@
 """Zero-Dependency Single-File HTML/SVG 3D Assembly Explorer (Round 28)."""
+import html as _html
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -39,38 +40,43 @@ def _render_interactive_html(item_id, layers_js, vb, vw, vh, mfg_info):
     base_h = int(round(520 * float(vh) / max(1e-6, float(vw))))
     est_cut = float(mfg_info.get("est_cut_min", 0) or 0)
     mat_swaps = int(mfg_info.get("mat_swaps", len(layers_js)) or len(layers_js))
+    safe_item_id = _html.escape(str(item_id or ""), quote=True)
+    safe_vb = _html.escape(str(vb or "0 0 600 600"), quote=True)
+    safe_layers_json = json.dumps(layers_js).replace("</", "<\\/")
     return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>{item_id} — 3D Cardstock Assembly Explorer</title>
+<html lang="en"><head><meta charset="utf-8"><title>VIBECUT // {safe_item_id} — 3D Relief Stack Explorer</title>
 <style>
-  body {{ margin:0; font-family:system-ui,-apple-system,sans-serif; background:#11141a; color:#e6ecf5; display:flex; height:100vh; overflow:hidden; user-select:none; }}
-  #side {{ width:280px; flex-shrink:0; background:#181c24; padding:14px; overflow-y:auto; border-right:1px solid #2a3140; box-sizing:border-box; }}
-  #stage {{ flex:1; display:flex; align-items:center; justify-content:center; perspective:1100px; cursor:grab; position:relative; overflow:hidden; padding:24px; box-sizing:border-box; touch-action:none; }}
+  body {{ margin:0; font-family:"Space Grotesk","Plus Jakarta Sans",system-ui,-apple-system,sans-serif; background:#0B0C0E; color:#F4F1EA; display:flex; height:100vh; overflow:hidden; user-select:none; }}
+  #side {{ width:286px; flex-shrink:0; background:#12151A; padding:14px; overflow-y:auto; border-right:1.5px solid #2A303B; box-sizing:border-box; }}
+  #stage {{ flex:1; display:flex; align-items:center; justify-content:center; perspective:1100px; cursor:grab; position:relative; overflow:hidden; padding:24px; box-sizing:border-box; touch-action:none; background:linear-gradient(to right, rgba(244,241,234,0.045) 1px, transparent 1px) 0 0 / 24px 24px, linear-gradient(to bottom, rgba(244,241,234,0.045) 1px, transparent 1px) 0 0 / 24px 24px, radial-gradient(ellipse at 50% 42%, rgba(255,77,28,0.09) 0%, transparent 64%), #0B0C0E; }}
   #stage.dragging {{ cursor:grabbing; }}
   #stack {{ position:relative; width:520px; height:{base_h}px; transform-style:preserve-3d; transform-origin:center center; }}
-  .layer-svg {{ position:absolute; inset:0; width:100%; height:100%; filter:drop-shadow(0 4px 6px rgba(0,0,0,0.45)); pointer-events:none; }}
-  .layer-svg.flat-glue {{ filter:drop-shadow(0 1px 1.5px rgba(0,0,0,0.24)); }}
-  .row {{ display:flex; align-items:center; gap:8px; padding:6px 4px; border-bottom:1px solid #242b38; font-size:12px; }}
-  .chip {{ width:16px; height:16px; border-radius:3px; border:1px solid #555; flex-shrink:0; }}
-  .badge {{ font-size:10px; padding:2px 5px; border-radius:3px; background:#263244; color:#8fd3f4; margin-left:auto; }}
-  .badge.flat {{ background:#2f2b24; color:#e6c98c; }}
-  input[type=range] {{ width:100%; }}
-  h2 {{ margin:0 0 8px; font-size:16px; color:#8ce1b4; }}
-  .meta {{ font-size:12px; color:#9aa6ba; margin-bottom:12px; }}
-  .toolbar {{ position:absolute; top:14px; right:14px; z-index:20; display:flex; align-items:center; gap:4px; padding:5px 7px; border-radius:10px; background:rgba(24,28,36,0.92); border:1px solid #30394b; box-shadow:0 6px 20px rgba(0,0,0,0.38); backdrop-filter:blur(6px); }}
-  .tb-btn {{ appearance:none; border:1px solid #364156; background:#212836; color:#e6ecf5; border-radius:6px; height:28px; min-width:28px; padding:0 8px; font-size:14px; font-weight:700; line-height:1; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; transition:background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease; }}
-  .tb-btn:hover:not(:disabled) {{ background:#2d374a; border-color:#8ce1b4; color:#ffffff; }}
+  .layer-svg {{ position:absolute; inset:0; width:100%; height:100%; filter:drop-shadow(0 6px 12px rgba(0,0,0,0.62)); pointer-events:none; }}
+  .layer-svg.flat-glue {{ filter:drop-shadow(0 1px 2px rgba(0,0,0,0.34)); }}
+  .vc-kicker {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:10px; font-weight:800; letter-spacing:0.12em; color:#FF4D1C; text-transform:uppercase; margin-bottom:4px; }}
+  .row {{ display:flex; align-items:center; gap:8px; padding:7px 4px; border-bottom:1px solid #232832; font-size:12px; }}
+  .chip {{ width:16px; height:20px; border-radius:1px; border:1px solid rgba(244,241,234,0.42); flex-shrink:0; clip-path:polygon(0 0, calc(100% - 4px) 0, 100% 4px, 100% 100%, 0 100%); }}
+  .badge {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:9.5px; font-weight:800; letter-spacing:0.05em; padding:2px 6px; border-radius:2px; border:1px solid rgba(22,199,132,0.4); background:rgba(22,199,132,0.13); color:#16C784; margin-left:auto; }}
+  .badge.flat {{ border-color:rgba(255,184,48,0.4); background:rgba(255,184,48,0.13); color:#FFB830; }}
+  input[type=range] {{ width:100%; accent-color:#FF4D1C; }}
+  h2 {{ margin:0 0 6px; font-size:15px; font-weight:800; letter-spacing:-0.01em; color:#F4F1EA; }}
+  .meta {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:10.5px; color:#A8A39A; margin-bottom:12px; text-transform:uppercase; letter-spacing:0.04em; }}
+  .toolbar {{ position:absolute; top:14px; right:14px; z-index:20; display:flex; align-items:center; gap:3px; padding:4px 6px; border-radius:2px; background:rgba(18,21,26,0.94); border:1.5px solid #363E4C; box-shadow:3px 3px 0 #000000; }}
+  .tb-btn {{ appearance:none; border:1px solid #363E4C; background:#1B2028; color:#F4F1EA; border-radius:2px; height:27px; min-width:27px; padding:0 8px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; font-weight:800; line-height:1; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; transition:background 0.1s ease, border-color 0.1s ease; }}
+  .tb-btn:hover:not(:disabled) {{ background:#262C36; border-color:#FF4D1C; color:#FFFFFF; }}
   .tb-btn:active:not(:disabled) {{ transform:translateY(1px); }}
   .tb-btn:disabled {{ opacity:0.4; cursor:not-allowed; }}
-  .tb-reset {{ font-size:11px; font-weight:600; padding:0 10px; margin-left:4px; }}
-  .zoom-readout {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; font-weight:700; color:#8ce1b4; min-width:44px; text-align:center; padding:0 2px; }}
-  .stage-hint {{ position:absolute; left:14px; bottom:12px; z-index:10; font-size:11px; color:#8a96aa; background:rgba(17,20,26,0.72); padding:4px 9px; border-radius:999px; border:1px solid #262e3d; pointer-events:none; }}
+  .tb-reset {{ font-size:10.5px; letter-spacing:0.06em; text-transform:uppercase; padding:0 10px; margin-left:3px; }}
+  .zoom-readout {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px; font-weight:800; color:#FFB830; min-width:46px; text-align:center; padding:0 2px; }}
+  .stage-hint {{ position:absolute; left:14px; bottom:12px; z-index:10; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:10px; letter-spacing:0.06em; text-transform:uppercase; color:#B5B0A6; background:rgba(11,12,14,0.92); padding:5px 10px; border-radius:2px; border:1px solid #363E4C; pointer-events:none; }}
 </style></head><body>
 <div id="side">
-  <h2>{item_id}</h2>
-  <div class="meta">Layers: {len(layers_js)} | Cut: {est_cut:.1f} min | Mat Swaps: {mat_swaps}</div>
-  <label style="font-size:12px;">Z-Explode Spacing: <span id="zval">10</span> px</label>
+  <div class="vc-kicker">VIBECUT // 3D RELIEF STACK</div>
+  <h2>{safe_item_id}</h2>
+  <div class="meta">{len(layers_js)} STRATA &bull; {est_cut:.1f} MIN &bull; {mat_swaps} MATS</div>
+  <label style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;text-transform:uppercase;letter-spacing:0.05em;">Z-Caliper Spread: <span id="zval">10</span> px</label>
   <input id="zslider" type="range" min="0" max="24" value="10">
-  <div style="font-size:11px;color:#8a96aa;margin:8px 0;">Drag canvas to orbit, scroll/pinch or use +/- to zoom. Toggle sheets below:</div>
+  <div style="font-size:11px;color:#9BA2AE;margin:8px 0;">Drag mat to orbit &bull; Scroll/pinch or +/- to zoom. Toggle strata:</div>
   <div id="list"></div>
 </div>
 <div id="stage">
@@ -84,7 +90,7 @@ def _render_interactive_html(item_id, layers_js, vb, vw, vh, mfg_info):
   <div class="stage-hint">Drag to orbit &bull; Scroll / pinch to zoom</div>
 </div>
 <script>
-const LAYERS = {json.dumps(layers_js)};
+const LAYERS = {safe_layers_json};
 const BASE_W = 520, BASE_H = {base_h};
 const DEFAULT_ROT_X = 12, DEFAULT_ROT_Y = -18, DEFAULT_EXPLODE = 10, DEFAULT_ZOOM = 1.0;
 const MIN_ZOOM = 0.4, MAX_ZOOM = 3.5, ZOOM_STEP = 0.25;
@@ -151,16 +157,20 @@ function render() {{
   }});
   updateZoomUi();
 }}
+function escHtml(v) {{
+  return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}}
 LAYERS.forEach((l, i) => {{
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  s.setAttribute("viewBox", "{vb}");
+  s.setAttribute("viewBox", "{safe_vb}");
   s.setAttribute("class", l.is_flat ? "layer-svg flat-glue" : "layer-svg");
   s.id = "svg_" + i;
   s.innerHTML = l.svg_inner;
   stack.appendChild(s);
   const row = document.createElement("div");
   row.className = "row";
-  row.innerHTML = `<input type="checkbox" checked data-i="${{i}}"><span class="chip" style="background:${{l.hex}}"></span><div><div>L${{i}}: ${{l.swatch}}</div><div style="color:#8894a8;font-size:10px">${{l.foam_info}}</div></div><span class="${{l.is_flat ? "badge flat" : "badge"}}">${{l.bond}}</span>`;
+  const safeHex = /^#[0-9A-Fa-f]{{6}}$/.test(String(l.hex || "")) ? l.hex : "#808080";
+  row.innerHTML = `<input type="checkbox" checked data-i="${{i}}"><span class="chip" style="background:${{safeHex}}"></span><div><div>L${{i}}: ${{escHtml(l.swatch)}}</div><div style="color:#8894a8;font-size:10px">${{escHtml(l.foam_info)}}</div></div><span class="${{l.is_flat ? "badge flat" : "badge"}}">${{escHtml(l.bond)}}</span>`;
   row.querySelector("input").onchange = e => {{ document.getElementById("svg_" + i).style.display = e.target.checked ? "block" : "none"; }};
   list.appendChild(row);
 }});
@@ -276,10 +286,10 @@ def export_interactive_html(item_id, svg_path, swatches, bondings, placements, m
         paths = []
         for elem in g.iter():
             if elem.tag.endswith("path"):
-                d = elem.attrib.get("d", "")
-                fill = elem.attrib.get("fill", "none")
-                stroke = elem.attrib.get("stroke", "none")
-                sw = elem.attrib.get("stroke-width", "0")
+                d = _html.escape(str(elem.attrib.get("d", "")), quote=True)
+                fill = _html.escape(str(elem.attrib.get("fill", "none")), quote=True)
+                stroke = _html.escape(str(elem.attrib.get("stroke", "none")), quote=True)
+                sw = _html.escape(str(elem.attrib.get("stroke-width", "0")), quote=True)
                 paths.append(f'<path d="{d}" fill="{fill}" fill-rule="nonzero" stroke="{stroke}" stroke-width="{sw}"/>')
         if paths:
             raw_layers.append((gid, "".join(paths)))

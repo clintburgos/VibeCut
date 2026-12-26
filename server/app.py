@@ -35,6 +35,7 @@ from contracts import (
     GeminiSourcePayload,
     GenerationCancelledError,
     MAX_CUSTOM_PALETTE_COLORS,
+    MAX_HEIRLOOM_DEDICATION_LEN,
     MAX_LAYERS,
     MAX_PROMPT_LEN,
     MAX_UPLOAD_BYTES,
@@ -45,6 +46,7 @@ from contracts import (
     SampleNotFoundError,
     SevereQualityDefectError,
     UpstreamProviderError,
+    VALID_ERGONOMIC_PRESETS,
     VALID_FILIGREE,
     VALID_FONT_STYLES,
     VALID_FRAMES,
@@ -52,12 +54,16 @@ from contracts import (
     VALID_MODES,
     VALID_PACKS,
     VALID_PAPER_FINISHES,
+    VALID_PERSONAL_INLAY_MOTIFS,
     VALID_RESUME_CHECKPOINTS,
     VALID_STYLE_PROFILES,
+    VALID_TIME_BUDGETS_MIN,
+    format_region_annotations_prompt,
     normalize_custom_palette,
     normalize_hex_color,
     normalize_palette_finishes,
     normalize_paper_finish,
+    normalize_region_annotations,
     parse_limited_palette_and_finishes,
     pick_gemini_aspect_ratio,
     resolve_env_gemini_api_key,
@@ -65,6 +71,12 @@ from contracts import (
     validate_and_normalize_spec,
 )
 from engine import cricut_bridge
+from engine.maker_suite import (
+    apply_maker_spec_constraints,
+    build_maker_suite_preview,
+    materialize_project_maker_suite,
+    parse_maker_suite_nl_patch,
+)
 from engine.editor import (
     apply_followup_edit,
     preflight_followup_edit,
@@ -208,7 +220,7 @@ async def _lifespan(app_instance: FastAPI):
         await asyncio.to_thread(executor.shutdown, wait=True, cancel_futures=True)
 
 
-app = FastAPI(title="Cardstock Studio API", version="1.0.0", lifespan=_lifespan)
+app = FastAPI(title="VibeCut Atelier API", version="1.0.0", lifespan=_lifespan)
 app.state.compute_executor = None
 
 
@@ -266,6 +278,11 @@ class ReconvertRequest(BaseModel):
     zone_foam_mm: Optional[float] = None
     font_style: Optional[str] = None
     lettering_mode: Optional[str] = None
+    ergonomic_preset: Optional[str] = None
+    time_budget_min: Optional[int] = None
+    heirloom_dedication: Optional[str] = None
+    heirloom_keepsake_pocket: Optional[bool] = None
+    personal_inlay_motif: Optional[str] = None
     adaptation_notes: Optional[str] = None
     swarm_personas: Any = 3
     medium_autonomy: bool = True
@@ -292,6 +309,11 @@ class ResumeProjectRequest(BaseModel):
     zone_foam_mm: Optional[float] = None
     font_style: Optional[str] = None
     lettering_mode: Optional[str] = None
+    ergonomic_preset: Optional[str] = None
+    time_budget_min: Optional[int] = None
+    heirloom_dedication: Optional[str] = None
+    heirloom_keepsake_pocket: Optional[bool] = None
+    personal_inlay_motif: Optional[str] = None
     converter_id: Optional[str] = None
     pack_theme: Optional[str] = None
     frame_shape: Optional[str] = None
@@ -355,6 +377,11 @@ _RESUME_TOP_LEVEL_SPEC_FIELDS: Tuple[str, ...] = (
     "zone_foam_mm",
     "font_style",
     "lettering_mode",
+    "ergonomic_preset",
+    "time_budget_min",
+    "heirloom_dedication",
+    "heirloom_keepsake_pocket",
+    "personal_inlay_motif",
     "converter_id",
     "pack_theme",
     "frame_shape",
@@ -798,9 +825,20 @@ def _sample_catalog_with_urls() -> List[Dict[str, Any]]:
     ]
 
 
+_VIBECUT_FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">'
+    '<path d="M2 2H29L34 7V34H2V2Z" fill="#0B0C0E" stroke="#F4F1EA" stroke-width="2"/>'
+    '<path d="M6 30V15C6 10.6 9.6 7 14 7H23V30H6Z" fill="#16C784"/>'
+    '<path d="M11 30V17C11 13.7 13.7 11 17 11H26V30H11Z" fill="#F4F1EA"/>'
+    '<path d="M22 4L32 14L20 26H15V21L22 4Z" fill="#FF4D1C"/>'
+    '<circle cx="7.5" cy="7.5" r="1.4" fill="#FFB830"/>'
+    "</svg>"
+)
+
+
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon() -> Response:
-    return Response(status_code=204)
+    return Response(content=_VIBECUT_FAVICON_SVG, media_type="image/svg+xml")
 
 
 @app.get("/api/health")
@@ -1201,37 +1239,49 @@ async def _prepare_reconvert_inputs(
     eff_zfoam = float(req.zone_foam_mm) if req.zone_foam_mm is not None else float(old_spec_dict.get("zone_foam_mm") or DEFAULT_ZONE_FOAM_MM)
     eff_font = req.font_style if req.font_style is not None else str(old_spec_dict.get("font_style") or "auto")
     eff_lmode = req.lettering_mode if req.lettering_mode is not None else str(old_spec_dict.get("lettering_mode") or "stencil_cutout")
+    eff_ergo = req.ergonomic_preset if "ergonomic_preset" in fields_set and req.ergonomic_preset is not None else str(old_spec_dict.get("ergonomic_preset") or "standard")
+    eff_tbud = req.time_budget_min if "time_budget_min" in fields_set else old_spec_dict.get("time_budget_min")
+    eff_hded = req.heirloom_dedication if "heirloom_dedication" in fields_set else old_spec_dict.get("heirloom_dedication")
+    eff_hpock = req.heirloom_keepsake_pocket if "heirloom_keepsake_pocket" in fields_set and req.heirloom_keepsake_pocket is not None else bool(old_spec_dict.get("heirloom_keepsake_pocket", False))
+    eff_inlay = req.personal_inlay_motif if "personal_inlay_motif" in fields_set and req.personal_inlay_motif is not None else str(old_spec_dict.get("personal_inlay_motif") or "none")
 
     try:
         norm_palette = _parse_custom_palette_input(raw_palette)
         norm_finishes = normalize_palette_finishes(raw_finishes)
-        spec = validate_and_normalize_spec(
-            CraftSpec(
-                prompt=eff_prompt,
-                mode=req.mode,
-                w_mm=w_mm,
-                h_mm=h_mm,
-                frame_shape=req.frame_shape,
-                filigree_style=req.filigree_style,
-                pack_theme=req.pack_theme,
-                max_layers=int(req.max_layers),
-                custom_text=req.custom_text,
-                converter_id=req.converter_id,
-                adaptation_latitude=eff_lat,
-                allow_multipiece_applique=bool(eff_mp),
-                use_semantic_adaptation=bool(eff_use_sem),
-                custom_palette=norm_palette,
-                palette_locked=bool(raw_locked),
-                palette_finishes=norm_finishes,
-                style_profile=eff_style,
-                zone_foam_mm=eff_zfoam,
-                font_style=eff_font,
-                lettering_mode=eff_lmode,
-                adaptation_notes=eff_notes,
-                swarm_personas=swarm_p,
-                medium_autonomy=bool(req.medium_autonomy),
-                enable_pen_accents=bool(eff_pen),
-                max_orchestration_rounds=max_r,
+        spec, _ = apply_maker_spec_constraints(
+            validate_and_normalize_spec(
+                CraftSpec(
+                    prompt=eff_prompt,
+                    mode=req.mode,
+                    w_mm=w_mm,
+                    h_mm=h_mm,
+                    frame_shape=req.frame_shape,
+                    filigree_style=req.filigree_style,
+                    pack_theme=req.pack_theme,
+                    max_layers=int(req.max_layers),
+                    custom_text=req.custom_text,
+                    converter_id=req.converter_id,
+                    adaptation_latitude=eff_lat,
+                    allow_multipiece_applique=bool(eff_mp),
+                    use_semantic_adaptation=bool(eff_use_sem),
+                    custom_palette=norm_palette,
+                    palette_locked=bool(raw_locked),
+                    palette_finishes=norm_finishes,
+                    style_profile=eff_style,
+                    zone_foam_mm=eff_zfoam,
+                    font_style=eff_font,
+                    lettering_mode=eff_lmode,
+                    ergonomic_preset=eff_ergo,
+                    time_budget_min=eff_tbud,
+                    heirloom_dedication=eff_hded,
+                    heirloom_keepsake_pocket=bool(eff_hpock),
+                    personal_inlay_motif=eff_inlay,
+                    adaptation_notes=eff_notes,
+                    swarm_personas=swarm_p,
+                    medium_autonomy=bool(req.medium_autonomy),
+                    enable_pen_accents=bool(eff_pen),
+                    max_orchestration_rounds=max_r,
+                )
             )
         )
     except ValueError as exc:
@@ -2041,6 +2091,12 @@ class ChatTurnRequest(BaseModel):
     api_key: Optional[str] = None
     dirty_controls: Optional[List[str]] = None
     revealed_controls: Optional[List[str]] = None
+    region_annotations: Optional[List[Dict[str, Any]]] = None
+
+
+class SaveRegionAnnotationsRequest(BaseModel):
+    region_annotations: List[Dict[str, Any]] = []
+    target_artifact: str = "source_img"
 
 
 _CONTROL_REGISTRY_KEYS: Tuple[str, ...] = (
@@ -2057,6 +2113,8 @@ _CONTROL_REGISTRY_KEYS: Tuple[str, ...] = (
     "enable_pen_accents",
     "allow_multipiece_applique",
     "adaptation_fidelity",
+    "ergonomics",
+    "heirloom",
 )
 
 _CONTROL_TRIGGER_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
@@ -2073,6 +2131,8 @@ _CONTROL_TRIGGER_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("enable_pen_accents", re.compile(r"\b(?:joy\s*pen|pen\s+accents?|cut[-\s]?only|drawn\s+lines?|without\s+pen)\b", re.I)),
     ("allow_multipiece_applique", re.compile(r"\b(?:appliqu[eé]|multi[-\s]?piece|1[-\s]?piece|single[-\s]?piece)\b", re.I)),
     ("adaptation_fidelity", re.compile(r"\b(?:faithful|balanced|bold|fidelity|latitude|converter)\b", re.I)),
+    ("ergonomics", re.compile(r"\b(?:gentle[-\s]*hands?|arthritis|low[-\s]*dexterity|zero[-\s]*tweezer|time\s*budget|30\s*min|45\s*min|60\s*min|evening\s+clock)\b", re.I)),
+    ("heirloom", re.compile(r"\b(?:heirloom|dedication|engrav(?:e|ing)|colophon|keepsake\s+pocket|note\s+pocket|photo\s+pocket|inlay|family_dog|sleeping_cat|memorial_cardinal|nursery_moon|pine_crest)\b", re.I)),
 )
 
 _SPEC_CHANGE_TO_CONTROL: Dict[str, str] = {
@@ -2096,6 +2156,11 @@ _SPEC_CHANGE_TO_CONTROL: Dict[str, str] = {
     "allow_multipiece_applique": "allow_multipiece_applique",
     "adaptation_latitude": "adaptation_fidelity",
     "converter_id": "adaptation_fidelity",
+    "ergonomic_preset": "ergonomics",
+    "time_budget_min": "ergonomics",
+    "heirloom_dedication": "heirloom",
+    "heirloom_keepsake_pocket": "heirloom",
+    "personal_inlay_motif": "heirloom",
 }
 
 _VAGUE_OPENER_RE = re.compile(
@@ -2426,6 +2491,7 @@ class ProjectStageRequest(BaseModel):
     clear_layer_color_overrides: bool = False
     api_key: Optional[str] = None
     force_regenerate: bool = False
+    region_annotations: Optional[List[Dict[str, Any]]] = None
 
 
 def _size_preset_for_dims(w_mm: float, h_mm: float) -> str:
@@ -2488,11 +2554,14 @@ def _normalize_draft_spec_dict(
 ) -> Tuple[CraftSpec, Dict[str, Any]]:
     """Build and validate a normalized CraftSpec + JSON-safe dict with size_preset included."""
     if raw is not None and not isinstance(raw, dict):
-        raise ValueError("spec must be a JSON object.")
+        raise ValueError("spec must be a JSON object or null.")
     src = dict(raw) if isinstance(raw, dict) else {}
     size_preset = str(src.get("size_preset") or "").strip()
-    if size_preset in SIZE_PRESETS_MM and ("w_mm" not in src or "h_mm" not in src):
-        src["w_mm"], src["h_mm"] = SIZE_PRESETS_MM[size_preset]
+    if size_preset in SIZE_PRESETS_MM and (src.get("w_mm") is None or src.get("h_mm") is None):
+        if src.get("w_mm") is None:
+            src["w_mm"] = SIZE_PRESETS_MM[size_preset][0]
+        if src.get("h_mm") is None:
+            src["h_mm"] = SIZE_PRESETS_MM[size_preset][1]
     elif size_preset in SIZE_PRESETS_MM and src.get("_apply_size_preset"):
         src["w_mm"], src["h_mm"] = SIZE_PRESETS_MM[size_preset]
 
@@ -2561,12 +2630,18 @@ def _normalize_draft_spec_dict(
     style_val = str(src.get("style_profile") or "classic").strip().lower()
     if style_val not in VALID_STYLE_PROFILES:
         style_val = "classic"
-    try:
-        z_foam = float(src.get("zone_foam_mm", DEFAULT_ZONE_FOAM_MM))
-    except (TypeError, ValueError, OverflowError):
+    raw_zf = src.get("zone_foam_mm")
+    if raw_zf is None:
         z_foam = DEFAULT_ZONE_FOAM_MM
-    if not math.isfinite(z_foam):
-        z_foam = DEFAULT_ZONE_FOAM_MM
+    elif isinstance(raw_zf, bool):
+        raise ValueError("zone_foam_mm must be a finite number, got bool.")
+    else:
+        try:
+            z_foam = float(raw_zf)
+        except (TypeError, ValueError, OverflowError):
+            z_foam = DEFAULT_ZONE_FOAM_MM
+        if not math.isfinite(z_foam):
+            raise ValueError(f"zone_foam_mm must be a finite number, got {raw_zf!r}.")
     z_foam = max(0.25, min(2.50, z_foam))
     font_val = str(src.get("font_style") or "auto").strip().lower()
     if font_val not in VALID_FONT_STYLES:
@@ -2581,13 +2656,36 @@ def _normalize_draft_spec_dict(
     max_r = max(1, min(4, _req_int("max_orchestration_rounds", 3)))
     raw_text = src.get("custom_text")
     if raw_text is not None and not isinstance(raw_text, str):
-        raise ValueError("custom_text must be a string.")
+        raise ValueError("custom_text must be a string or null.")
     clean_text = str(raw_text).strip() if isinstance(raw_text, str) and raw_text.strip() else None
     raw_notes = src.get("adaptation_notes")
     if raw_notes is not None and not isinstance(raw_notes, str):
         raise ValueError("adaptation_notes must be a string.")
 
-    spec = validate_and_normalize_spec(
+    ergo_val = str(src.get("ergonomic_preset") or "standard").strip().lower()
+    if ergo_val not in VALID_ERGONOMIC_PRESETS:
+        ergo_val = "standard"
+    raw_tbud = src.get("time_budget_min")
+    tbud_val: Optional[int] = None
+    if raw_tbud is not None and raw_tbud != "":
+        if isinstance(raw_tbud, bool):
+            raise ValueError("time_budget_min cannot be a boolean.")
+        try:
+            cand_tb = int(raw_tbud)
+            if cand_tb in VALID_TIME_BUDGETS_MIN:
+                tbud_val = cand_tb
+        except (TypeError, ValueError, OverflowError):
+            tbud_val = None
+    raw_hded = src.get("heirloom_dedication")
+    if raw_hded is not None and not isinstance(raw_hded, str):
+        raise ValueError("heirloom_dedication must be a string or null.")
+    hded_val = str(raw_hded).strip()[:MAX_HEIRLOOM_DEDICATION_LEN] if isinstance(raw_hded, str) and str(raw_hded).strip() else None
+    hpock_val = bool(src.get("heirloom_keepsake_pocket", False))
+    inlay_val = str(src.get("personal_inlay_motif") or "none").strip().lower()
+    if inlay_val not in VALID_PERSONAL_INLAY_MOTIFS:
+        inlay_val = "none"
+
+    base_spec = validate_and_normalize_spec(
         CraftSpec(
             prompt=prompt_val,
             mode=mode_val,
@@ -2610,6 +2708,11 @@ def _normalize_draft_spec_dict(
             zone_foam_mm=z_foam,
             font_style=font_val,
             lettering_mode=let_val,
+            ergonomic_preset=ergo_val,
+            time_budget_min=tbud_val,
+            heirloom_dedication=hded_val,
+            heirloom_keepsake_pocket=hpock_val,
+            personal_inlay_motif=inlay_val,
             layer_color_overrides=src.get("layer_color_overrides"),
             adaptation_notes=str(src.get("adaptation_notes") or ""),
             swarm_personas=swarm_p,
@@ -2617,6 +2720,7 @@ def _normalize_draft_spec_dict(
             max_orchestration_rounds=max_r,
         )
     )
+    spec, _ = apply_maker_spec_constraints(base_spec)
     out_dict = spec.to_dict()
     out_dict["size_preset"] = _size_preset_for_dims(spec.w_mm, spec.h_mm)
     return spec, out_dict
@@ -3006,11 +3110,17 @@ def _offline_chat_router(
     sample_id: Optional[str] = None,
     dirty_controls: Optional[List[str]] = None,
     revealed_controls: Optional[List[str]] = None,
+    region_annotations: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Deterministic paper-craft studio assistant router & intent parser (works 100% offline)."""
     from concepts import prompt_brief
 
     msg = (message or "").strip()[:MAX_PROMPT_LEN]
+    norm_regions = normalize_region_annotations(region_annotations)
+    commented_regions = [r for r in norm_regions if r.get("comment")]
+    if not commented_regions and norm_regions and msg:
+        norm_regions[0] = {**norm_regions[0], "comment": msg}
+        commented_regions = [norm_regions[0]]
     low = msg.lower()
     dirty_set = {str(x).strip() for x in (dirty_controls or []) if str(x).strip()}
     base_raw = dict(draft_spec_in) if isinstance(draft_spec_in, dict) else {}
@@ -3142,6 +3252,11 @@ def _offline_chat_router(
         base_raw["allow_multipiece_applique"] = False
         spec_changes.append("1-piece sheets")
 
+    maker_nl_patch, maker_nl_changes = parse_maker_suite_nl_patch(msg)
+    if maker_nl_patch:
+        base_raw.update(maker_nl_patch)
+        spec_changes.extend(maker_nl_changes)
+
     # Detect constrained colors/finishes, curated holiday palettes, or explicit hex colors in message
     parsed_pal = parse_limited_palette_and_finishes(msg)
     detected_limited_palette = False
@@ -3199,7 +3314,36 @@ def _offline_chat_router(
     assistant_msg = ""
     clarifying: List[str] = []
 
-    if _ACTION_INSPECT_RE.search(msg) and active_manifest is not None:
+    if commented_regions and stage_ctx != "none":
+        reg_summary = "; ".join(f"#{r['id']} {r['label']} (“{r['comment'][:72]}”)" for r in commented_regions[:4])
+        targets = {str(r.get("target_artifact") or "source_img") for r in commented_regions}
+        if stage_ctx == "source" or ("source_img" in targets and stage_ctx != "built"):
+            tool_name = "generate_concept_mockup"
+            tool_label = "Applying Nano Banana highlighted region edit to concept mockup…"
+            tool_args = {
+                "stage": "source",
+                "refinement_notes": msg,
+                "region_annotations": norm_regions,
+            }
+            auto_run = True
+            assistant_msg = (
+                f"Applying your spatial highlight feedback ({reg_summary}) directly inside the marked region(s) "
+                "while keeping the surrounding mockup composition locked."
+            )
+        else:
+            tool_name = "adapt_to_cardstock_plan"
+            tool_label = "Applying highlighted region edit to flat cardstock plan…"
+            tool_args = {
+                "stage": "adapted",
+                "iterative_notes": f"{msg}\n{format_region_annotations_prompt(norm_regions)}".strip(),
+                "region_annotations": norm_regions,
+            }
+            auto_run = True
+            assistant_msg = (
+                f"Applying your highlighted region notes ({reg_summary}) to the flat cardstock plan "
+                "using native spatial callouts so you can verify the updated planes before cutting."
+            )
+    elif _ACTION_INSPECT_RE.search(msg) and active_manifest is not None:
         tool_name = "inspect_cut_readiness"
         tool_label = "Checking Cricut Joy Xtra cut physics & readiness…"
         auto_run = True
@@ -3414,12 +3558,17 @@ def _call_gemini_chat_router(
     api_key: str,
     dirty_controls: Optional[List[str]] = None,
     revealed_controls: Optional[List[str]] = None,
+    region_annotations: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Use Gemini 4 reasoning tier as a master paper-craft studio assistant with tool selection."""
     import httpx
 
     clean_key = (api_key or "").strip()
     if not clean_key:
+        return None
+    norm_regions = normalize_region_annotations(region_annotations)
+    if norm_regions:
+        # Delegate localized spatial region highlights deterministically so bbox_1000 pins pass straight to Nano Banana
         return None
 
     swatches_brief: List[str] = []
@@ -3436,7 +3585,7 @@ def _call_gemini_chat_router(
             recent_hist.append(f"{turn['role'].upper()}: {str(turn.get('content') or '')[:320]}")
 
     system_prompt = (
-        "You are a master paper-craft creative director & Cricut Joy Xtra studio assistant.\n"
+        "You are the VibeCut Atelier Creative Director & Cricut Joy Xtra 1:1 relief-engineering partner.\n"
         "You collaborate fluidly with the maker — NOT as a rigid step-by-step wizard — using your studio procedures "
         "whenever helpful and presenting intermediate mockups for feedback.\n"
         "Cricut Joy Xtra domain craft knowledge:\n"
@@ -3523,6 +3672,9 @@ def _call_gemini_chat_router(
                     merged_raw["palette_finishes"] = dict(parsed_pal.get("palette_finishes") or {})
                     merged_raw["pack_theme"] = "Custom_72_Swatch"
                     detected_lim = True
+                maker_nl_patch_g, maker_nl_chg_g = parse_maker_suite_nl_patch(message)
+                if maker_nl_patch_g:
+                    merged_raw.update(maker_nl_patch_g)
                 spec_obj, spec_dict = _normalize_draft_spec_dict(merged_raw, fallback_prompt=message)
                 tc = parsed.get("tool_call") if isinstance(parsed.get("tool_call"), dict) else {}
                 tool_name = str(tc.get("tool") or "none").strip()
@@ -3776,21 +3928,181 @@ def _render_offline_studio_sketch(spec: CraftSpec, refinement_notes: str = "") -
     return np.asarray(img, dtype=np.uint8)
 
 
+def _apply_offline_region_edit(
+    base_rgb: Any,
+    spec: CraftSpec,
+    region_annotations: List[Dict[str, Any]],
+) -> Any:
+    """Deterministically apply flat-gouache cardstock edits strictly inside highlighted [ymin, xmin, ymax, xmax] boxes."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    out = np.array(base_rgb[:, :, :3], dtype=np.uint8, copy=True)
+    pins = normalize_region_annotations(region_annotations)
+    if not pins:
+        return out
+
+    h, w = out.shape[:2]
+    if h < 8 or w < 8:
+        return out
+    pal = list(spec.custom_palette) if spec.custom_palette and len(spec.custom_palette) >= 2 else list(_CURATED_STUDIO_PALETTES["Christmas Hearth"])
+
+    for idx, pin in enumerate(pins):
+        y0_n, x0_n, y1_n, x1_n = pin["bbox_1000"]
+        x0 = max(0, min(w - 4, int(round(x0_n * w / 1000.0))))
+        y0 = max(0, min(h - 4, int(round(y0_n * h / 1000.0))))
+        x1 = max(x0 + 4, min(w, int(round(x1_n * w / 1000.0))))
+        y1 = max(y0 + 4, min(h, int(round(y1_n * h / 1000.0))))
+        comment = str(pin.get("comment") or "").lower()
+
+        picked_hex = None
+        parsed_c = parse_limited_palette_and_finishes(comment)
+        if parsed_c.get("colors"):
+            picked_hex = parsed_c["colors"][0]
+        if not picked_hex:
+            for tok in re.findall(r"#[0-9a-fA-F]{6}|[a-zA-Z]+", comment):
+                cand = _resolve_swatch_hex_by_name(tok)
+                if cand:
+                    picked_hex = cand
+                    break
+        if not picked_hex:
+            picked_hex = pal[(idx + 1) % len(pal)]
+        sec_hex = pal[(idx + 2) % len(pal)]
+        c_main = _hex_to_rgb_tuple(picked_hex, (200, 35, 44))
+        c_sec = _hex_to_rgb_tuple(sec_hex, (246, 241, 227))
+
+        pw = x1 - x0
+        ph = y1 - y0
+        patch_im = Image.fromarray(out[y0:y1, x0:x1], mode="RGB")
+        draw = ImageDraw.Draw(patch_im)
+        cx, cy = pw // 2, ph // 2
+        rad = max(4, int(min(pw, ph) * 0.36))
+
+        if any(k in comment for k in ("moon", "crescent", "lunar")):
+            draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=c_main)
+            bg_sample = tuple(int(v) for v in out[y0 + 1, x0 + 1])
+            off = max(3, int(rad * 0.38))
+            draw.ellipse([cx - rad + off, cy - rad - off // 2, cx + rad + off, cy + rad - off // 2], fill=bg_sample)
+        elif any(k in comment for k in ("star", "sparkle", "sun", "glow", "light", "candle")):
+            pts = [
+                (cx, max(1, cy - rad)),
+                (min(pw - 2, cx + rad // 3), max(1, cy - rad // 3)),
+                (min(pw - 2, cx + rad), cy),
+                (min(pw - 2, cx + rad // 3), min(ph - 2, cy + rad // 3)),
+                (cx, min(ph - 2, cy + rad)),
+                (max(1, cx - rad // 3), min(ph - 2, cy + rad // 3)),
+                (max(1, cx - rad), cy),
+                (max(1, cx - rad // 3), max(1, cy - rad // 3)),
+            ]
+            draw.polygon(pts, fill=c_main)
+            ir = max(2, rad // 3)
+            draw.ellipse([cx - ir, cy - ir, cx + ir, cy + ir], fill=c_sec)
+        elif any(k in comment for k in ("tree", "pine", "fir", "spruce", "branch")):
+            draw.polygon([(cx, max(2, int(ph * 0.12))), (max(2, int(pw * 0.16)), min(ph - 2, int(ph * 0.86))), (min(pw - 2, int(pw * 0.84)), min(ph - 2, int(ph * 0.86)))], fill=c_main)
+            draw.polygon([(cx, max(2, int(ph * 0.28))), (max(2, int(pw * 0.24)), min(ph - 2, int(ph * 0.66))), (min(pw - 2, int(pw * 0.76)), min(ph - 2, int(ph * 0.66)))], fill=c_sec)
+        elif any(k in comment for k in ("berr", "holly", "wreath", "garland", "bow", "flower", "poinsettia")):
+            r_b = max(3, int(rad * 0.48))
+            for ox, oy in ((-r_b // 2, 0), (r_b // 2, 0), (0, -r_b // 2), (0, r_b // 2)):
+                draw.ellipse([cx + ox - r_b, cy + oy - r_b, cx + ox + r_b, cy + oy + r_b], fill=c_main)
+            ir = max(2, r_b // 2)
+            draw.ellipse([cx - ir, cy - ir, cx + ir, cy + ir], fill=c_sec)
+        else:
+            pad_x = max(2, int(pw * 0.14))
+            pad_y = max(2, int(ph * 0.14))
+            draw.rounded_rectangle([pad_x, pad_y, max(pad_x + 2, pw - pad_x), max(pad_y + 2, ph - pad_y)], radius=max(3, min(pw, ph) // 5), fill=c_main)
+            in_x = max(pad_x + 2, int(pw * 0.28))
+            in_y = max(pad_y + 2, int(ph * 0.28))
+            if pw - in_x > in_x and ph - in_y > in_y:
+                draw.ellipse([in_x, in_y, pw - in_x, ph - in_y], fill=c_sec)
+
+        out[y0:y1, x0:x1] = np.asarray(patch_im, dtype=np.uint8)
+    return out
+
+
+def _persist_project_region_annotations(
+    pdir: Path,
+    pid: str,
+    raw_annotations: Any,
+    *,
+    target_artifact: str = "source_img",
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Atomically save region_annotations.json and render region_callout.png for Nano Banana visual prompting."""
+    from PIL import Image
+    from engine.ai_driver import render_region_callout_image
+
+    clean_target = (
+        target_artifact
+        if target_artifact in ("source_img", "adapted_img", "preview_25d")
+        else "source_img"
+    )
+    pins = normalize_region_annotations(raw_annotations, default_target_artifact=clean_target)
+    cur_man = store_load_manifest(PROJECTS_DIR, pid)
+    files = dict(cur_man.get("files") or {})
+
+    if not pins:
+        for fn in ("region_callout.png", "region_annotations.json"):
+            fp = pdir / fn
+            if fp.is_file() and not fp.is_symlink():
+                fp.unlink(missing_ok=True)
+        files.pop("region_callout", None)
+        files.pop("region_annotations", None)
+        cur_man["files"] = files
+        cur_man["region_annotations"] = []
+    else:
+        tgt_file = (
+            "adapted.png"
+            if clean_target == "adapted_img" and (pdir / "adapted.png").is_file()
+            else (
+                "preview_25d.png"
+                if clean_target == "preview_25d" and (pdir / "preview_25d.png").is_file()
+                else "source.png"
+            )
+        )
+        base_rgb = None
+        for cand_fn in (tgt_file, "source.png", "adapted.png", "preview_25d.png"):
+            base_rgb = load_confined_image_rgb(pdir, cand_fn)
+            if base_rgb is not None:
+                break
+        ann_tmp = pdir / "region_annotations.tmp.json"
+        ann_tmp.write_text(json.dumps(json_safe({"region_annotations": pins, "target_artifact": clean_target}), indent=2), encoding="utf-8")
+        ann_tmp.replace(pdir / "region_annotations.json")
+        files["region_annotations"] = "region_annotations.json"
+
+        if base_rgb is not None:
+            callout_rgb = render_region_callout_image(base_rgb, pins)
+            co_tmp = pdir / "region_callout.tmp.png"
+            Image.fromarray(callout_rgb).save(co_tmp, format="PNG")
+            co_tmp.replace(pdir / "region_callout.png")
+            files["region_callout"] = "region_callout.png"
+
+        cur_man["files"] = {k: v for k, v in files.items() if v in ALLOWED_ARTIFACT_FILES}
+        cur_man["region_annotations"] = pins
+
+    man_tmp = pdir / "manifest.tmp.json"
+    man_tmp.write_text(json.dumps(json_safe(cur_man), indent=2), encoding="utf-8")
+    man_tmp.replace(pdir / "manifest.json")
+    return pins, cur_man
+
+
 def _edit_concept_with_gemini(
     source_rgb: Any,
     spec: CraftSpec,
     refinement_notes: str,
     api_key: str,
+    *,
+    region_annotations: Optional[List[Dict[str, Any]]] = None,
 ) -> Any:
-    """Refine an existing concept mockup inline via Gemini Image while preserving cardstock gouache style."""
+    """Refine an existing concept mockup inline via Gemini / Nano Banana Image (with native dual-image region callouts)."""
     import httpx
     from PIL import Image
     from concepts import prompt_brief
+    from engine.ai_driver import build_nano_banana_region_edit_prompt, render_region_callout_image
 
     clean_key = (api_key or "").strip()
     if not clean_key:
         raise ValueError("Gemini API key is required for concept refinement.")
 
+    pins = normalize_region_annotations(region_annotations)
     buf = io.BytesIO()
     Image.fromarray(source_rgb[:, :, :3]).save(buf, format="PNG")
     b64_png = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -3805,18 +4117,29 @@ def _edit_concept_with_gemini(
         w_mm=spec.w_mm,
         h_mm=spec.h_mm,
     )
-    edit_instruction = (
-        f"Edit this flat-vector matte gouache paper-craft concept illustration to apply the user's feedback: "
-        f"{refinement_notes.strip()}. Keep the overall layout and flat unshaded cardstock-ready shapes coherent. "
-        f"Style rules: {opt['optimized_prompt']}"
-    )
+    parts: List[Dict[str, Any]] = [{"inlineData": {"mimeType": "image/png", "data": b64_png}}]
+    if pins:
+        callout_rgb = render_region_callout_image(source_rgb, pins)
+        cbuf = io.BytesIO()
+        Image.fromarray(callout_rgb).save(cbuf, format="PNG")
+        parts.append({"inlineData": {"mimeType": "image/png", "data": base64.b64encode(cbuf.getvalue()).decode("ascii")}})
+        edit_instruction = build_nano_banana_region_edit_prompt(
+            spec,
+            pins,
+            extra_notes=refinement_notes,
+            style_clause=opt["optimized_prompt"],
+        )
+    else:
+        edit_instruction = (
+            f"Edit this flat-vector matte gouache paper-craft concept illustration to apply the user's feedback: "
+            f"{refinement_notes.strip()}. Keep the overall layout and flat unshaded cardstock-ready shapes coherent. "
+            f"Style rules: {opt['optimized_prompt']}"
+        )
+    parts.append({"text": edit_instruction})
     payload = {
         "contents": [
             {
-                "parts": [
-                    {"inlineData": {"mimeType": "image/png", "data": b64_png}},
-                    {"text": edit_instruction},
-                ]
+                "parts": parts
             }
         ],
         "generationConfig": {
@@ -3997,7 +4320,9 @@ def _execute_project_stage_sync(
         merged_spec_raw["_apply_size_preset"] = True
 
     spec, spec_dict = _normalize_draft_spec_dict(merged_spec_raw)
-    is_holiday = bool(_HOLIDAY_MOTIF_RE.search(f"{spec.prompt} {req.refinement_notes} {req.iterative_notes}"))
+    norm_regions = normalize_region_annotations(req.region_annotations)
+    reg_prompt_block = format_region_annotations_prompt(norm_regions)
+    is_holiday = bool(_HOLIDAY_MOTIF_RE.search(f"{spec.prompt} {req.refinement_notes} {req.iterative_notes} {reg_prompt_block}"))
 
     # --- STAGE 1: CONCEPT ARTWORK MOCKUP ("source") ---
     if stage == "source":
@@ -4008,17 +4333,29 @@ def _execute_project_stage_sync(
         source_origin = "studio"
         existing_src = load_confined_image_rgb(PROJECTS_DIR / existing_pid, "source.png") if existing_pid else None
         clean_ref = (req.refinement_notes or "").strip()
+        if reg_prompt_block and reg_prompt_block not in clean_ref:
+            eff_ref = f"{clean_ref}\n{reg_prompt_block}".strip() if clean_ref else reg_prompt_block
+        else:
+            eff_ref = clean_ref
 
         if req.sample_id and req.sample_id.strip():
             src_rgb = prompt_brief.load_sample_image(req.sample_id.strip())
             source_origin = f"sample:{req.sample_id.strip()}"
+        elif existing_src is not None and norm_regions and resolved_key:
+            _emit_status("generate_concept_mockup", "Applying Nano Banana region highlight edit…", eff_ref[:120], 45)
+            src_rgb = _edit_concept_with_gemini(existing_src, spec, clean_ref, resolved_key, region_annotations=norm_regions)
+            source_origin = "nano_banana_region_edit"
+        elif existing_src is not None and norm_regions and not resolved_key:
+            _emit_status("generate_concept_mockup", "Applying localized cardstock region edit…", eff_ref[:120], 48)
+            src_rgb = _apply_offline_region_edit(existing_src, spec, norm_regions)
+            source_origin = "offline_region_edit"
         elif existing_src is not None and clean_ref and resolved_key:
             _emit_status("generate_concept_mockup", "Refining concept mockup…", clean_ref[:120], 45)
             src_rgb = _edit_concept_with_gemini(existing_src, spec, clean_ref, resolved_key)
             source_origin = "gemini_edit"
         elif resolved_key and (existing_src is None or req.force_regenerate or clean_ref):
             _emit_status("generate_concept_mockup", "Generating concept artwork with Gemini…", "Rendering cardstock-native flat gouache concept", 45)
-            eff_prompt = f"{spec.prompt}. Visual refinement: {clean_ref}" if clean_ref else spec.prompt
+            eff_prompt = f"{spec.prompt}. Visual refinement: {eff_ref}" if eff_ref else spec.prompt
             opt = prompt_brief.optimize(
                 eff_prompt,
                 spec.mode,
@@ -4041,8 +4378,8 @@ def _execute_project_stage_sync(
             src_rgb = existing_src
             source_origin = str((existing_manifest or {}).get("source_origin") or "studio")
         else:
-            _emit_status("generate_concept_mockup", "Sketching studio concept preview…", "Synthesizing flat-gouache studio concept", 52)
-            src_rgb = _render_offline_studio_sketch(spec, clean_ref)
+            _emit_status("generate_concept_mockup", "VIBECUT // Sketching concept preview…", "Synthesizing flat-gouache VibeCut concept", 52)
+            src_rgb = _render_offline_studio_sketch(spec, eff_ref)
             source_origin = "offline_sketch"
 
         _check_cancel()
@@ -4060,6 +4397,13 @@ def _execute_project_stage_sync(
                 )
                 with get_project_lock(pid, projects_dir=PROJECTS_DIR):
                     stage_dir.replace(PROJECTS_DIR / pid)
+                    if norm_regions:
+                        _, manifest = _persist_project_region_annotations(
+                            PROJECTS_DIR / pid,
+                            pid,
+                            norm_regions,
+                            target_artifact="source_img",
+                        )
             finally:
                 if stage_dir.exists():
                     shutil.rmtree(stage_dir, ignore_errors=True)
@@ -4081,10 +4425,12 @@ def _execute_project_stage_sync(
                 manifest = _write_draft_manifest(
                     pdir, pid, new_ver, "source", spec, history, {"source_img": "source.png"}, source_origin=source_origin
                 )
+                if norm_regions:
+                    _, manifest = _persist_project_region_annotations(pdir, pid, norm_regions, target_artifact="source_img")
 
         http_proj = _attach_http_file_urls(manifest, expected_project_id=pid)
         offline_note = (
-            " (Using an offline studio sketch — connect a Gemini API key anytime for bespoke AI artwork, or drop in your own image.)"
+            " (Using an offline VibeCut atelier sketch — connect a Gemini API key anytime for bespoke AI artwork, or drop in your own image.)"
             if source_origin == "offline_sketch"
             else ""
         )
@@ -4135,9 +4481,16 @@ def _execute_project_stage_sync(
             raise ProjectNotFoundError("Project source raster (source.png) not found.")
 
         eff_notes = (req.iterative_notes or "").strip() or (spec.adaptation_notes or "").strip()
+        if reg_prompt_block and reg_prompt_block not in eff_notes:
+            eff_notes = f"{eff_notes}\n{reg_prompt_block}".strip() if eff_notes else reg_prompt_block
         if eff_notes:
             spec = replace(spec, adaptation_notes=eff_notes)
             spec_dict = {**spec.to_dict(), "size_preset": _size_preset_for_dims(spec.w_mm, spec.h_mm)}
+
+        callout_rgb_adapt = None
+        if norm_regions:
+            from engine.ai_driver import render_region_callout_image
+            callout_rgb_adapt = render_region_callout_image(src_rgb, norm_regions)
 
         def _adapt_cb(ev: Dict[str, Any]) -> None:
             if emit is not None:
@@ -4152,7 +4505,15 @@ def _execute_project_stage_sync(
 
         if ai_driver is not None:
             plan_dict = ai_driver.plan_director(src_rgb, spec, iterative_notes=eff_notes)
-            adapted_rgb = ai_driver.realize_image(spec.prompt, src_rgb, spec, plan_dict, iterative_notes=eff_notes)
+            adapted_rgb = ai_driver.realize_image(
+                spec.prompt,
+                src_rgb,
+                spec,
+                plan_dict,
+                iterative_notes=eff_notes,
+                region_callout_rgb=callout_rgb_adapt,
+                region_annotations=norm_regions or None,
+            )
         else:
             adapted_rgb, plan_dict = scene_adapter.adapt_scene(
                 src_rgb,
@@ -4161,6 +4522,8 @@ def _execute_project_stage_sync(
                 iterative_notes=eff_notes,
                 progress_cb=_adapt_cb,
             )
+            if norm_regions and not resolved_key:
+                adapted_rgb = _apply_offline_region_edit(adapted_rgb, spec, norm_regions)
         _check_cancel()
         planned_swatches = _planned_swatches_from_plan(plan_dict, spec_dict)
 
@@ -4193,6 +4556,8 @@ def _execute_project_stage_sync(
                 swatches=planned_swatches,
                 source_origin=str(cur_man.get("source_origin") or "studio"),
             )
+            if norm_regions:
+                _, manifest = _persist_project_region_annotations(pdir, pid, norm_regions, target_artifact="adapted_img")
 
         http_proj = _attach_http_file_urls(manifest, expected_project_id=pid)
         essence = str(plan_dict.get("subject_essence") or plan_dict.get("story_essence") or "").strip()
@@ -4438,6 +4803,7 @@ async def chat_turn_endpoint(req: ChatTurnRequest) -> Dict[str, Any]:
                 resolved_key,
                 dirty_controls=req.dirty_controls,
                 revealed_controls=req.revealed_controls,
+                region_annotations=req.region_annotations,
             )
         result = llm_res or _offline_chat_router(
             msg,
@@ -4447,6 +4813,7 @@ async def chat_turn_endpoint(req: ChatTurnRequest) -> Dict[str, Any]:
             req.sample_id,
             dirty_controls=req.dirty_controls,
             revealed_controls=req.revealed_controls,
+            region_annotations=req.region_annotations,
         )
         if result.get("tool_call", {}).get("tool") == "inspect_cut_readiness" and req.project_id:
             rep = _build_readiness_report(req.project_id)
@@ -4683,6 +5050,37 @@ async def stage_project_stream_endpoint(req: ProjectStageRequest) -> StreamingRe
     return _stream_stage_job(req, resolved_key)
 
 
+@app.post("/api/projects/{project_id}/annotations")
+async def save_project_region_annotations_endpoint(
+    project_id: str,
+    req: SaveRegionAnnotationsRequest,
+) -> Dict[str, Any]:
+    """Persist spatial region highlights & comments and render region_callout.png for Nano Banana visual prompting."""
+    def _save() -> Dict[str, Any]:
+        pdir = validate_project_dir(PROJECTS_DIR, project_id)
+        with get_project_lock(project_id, projects_dir=PROJECTS_DIR):
+            pins, man = _persist_project_region_annotations(
+                pdir,
+                project_id,
+                req.region_annotations,
+                target_artifact=req.target_artifact,
+            )
+        http_proj = _attach_http_file_urls(man, expected_project_id=project_id)
+        return {
+            "project_id": project_id,
+            "region_annotations": pins,
+            "region_callout_url": (http_proj.get("files") or {}).get("region_callout"),
+            "project": http_proj,
+        }
+
+    try:
+        return await asyncio.to_thread(_save)
+    except ProjectNotFoundError:
+        raise HTTPException(status_code=404, detail="Project not found") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
 @app.post("/api/projects/{project_id}/stage")
 async def stage_existing_project_endpoint(project_id: str, req: ProjectStageRequest) -> Any:
     """Run a staged studio procedure against an existing project_id."""
@@ -4695,6 +5093,162 @@ async def stage_existing_project_stream_endpoint(project_id: str, req: ProjectSt
     """Stream a staged studio procedure against an existing project_id."""
     bound = req.model_copy(update={"project_id": project_id})
     return await stage_project_stream_endpoint(bound)
+
+
+class MakerSuitePreviewRequest(BaseModel):
+    spec: Optional[Any] = None
+    swatches: Optional[Any] = None
+    est_cut_min: Optional[Any] = None
+    mats: Optional[Any] = None
+    include_svgs: Any = False
+
+
+def _safe_pos_float(raw: Any, fallback: float) -> float:
+    if raw is None or isinstance(raw, bool):
+        return fallback
+    try:
+        val = float(raw)
+        return val if math.isfinite(val) and val > 0.0 else fallback
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _safe_nonneg_float(raw: Any, fallback: float) -> float:
+    if raw is None or isinstance(raw, bool):
+        return fallback
+    try:
+        val = float(raw)
+        return val if math.isfinite(val) and val >= 0.0 else fallback
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _safe_nonneg_int(raw: Any, fallback: int) -> int:
+    if raw is None or isinstance(raw, bool):
+        return fallback
+    try:
+        if isinstance(raw, float) and not math.isfinite(raw):
+            return fallback
+        val = int(raw)
+        return val if val >= 0 else fallback
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+
+
+def _get_or_materialize_project_maker_suite(project_id: str) -> Dict[str, Any]:
+    """Return Maker Suite telemetry for project_id, lazily materializing missing artifacts on built projects."""
+    pdir = validate_project_dir(PROJECTS_DIR, project_id)
+    manifest = store_load_manifest(PROJECTS_DIR, project_id)
+    raw_spec_dict = manifest.get("spec") if isinstance(manifest.get("spec"), dict) else {}
+    try:
+        spec_obj, _ = _normalize_draft_spec_dict(raw_spec_dict)
+    except ValueError:
+        spec_obj, _ = _normalize_draft_spec_dict({})
+    raw_sw = manifest.get("swatches")
+    valid_swatches: List[Dict[str, Any]] = []
+    if isinstance(raw_sw, list):
+        for item in raw_sw:
+            if not isinstance(item, dict):
+                continue
+            hx = item.get("swatch_hex") or item.get("hex") or item.get("color")
+            if isinstance(hx, str):
+                try:
+                    normalize_hex_color(hx)
+                    valid_swatches.append(item)
+                except ValueError:
+                    continue
+    has_svg = _has_confined_regular_file(pdir, "cricut_joy_xtra.svg")
+    has_all_maker_files = (
+        _has_confined_regular_file(pdir, "test_cut_coupon.svg")
+        and _has_confined_regular_file(pdir, "registration_jig.svg")
+        and _has_confined_regular_file(pdir, "tsuri_heatmap.json")
+    )
+    if has_svg and (not isinstance(manifest.get("maker_suite"), dict) or not has_all_maker_files):
+        with get_project_lock(project_id, projects_dir=PROJECTS_DIR):
+            manifest = store_load_manifest(PROJECTS_DIR, project_id)
+            comp_w = _safe_pos_float(manifest.get("compiled_w_mm"), spec_obj.w_mm)
+            comp_h = _safe_pos_float(manifest.get("compiled_h_mm"), spec_obj.h_mm)
+            eff_swatches = valid_swatches or None
+            if not eff_swatches:
+                from engine.maker_suite import _synthesize_fallback_swatches
+                eff_swatches = _synthesize_fallback_swatches(spec_obj)
+            maker_res = materialize_project_maker_suite(
+                pdir,
+                project_id,
+                spec_obj,
+                swatches=eff_swatches,
+                compiled_w_mm=comp_w,
+                compiled_h_mm=comp_h,
+                est_cut_min=_safe_nonneg_float(manifest.get("est_cut_min"), 0.0),
+                mats=max(1, _safe_nonneg_int(manifest.get("mats"), max(1, len(eff_swatches)))),
+                pen_layers=_safe_nonneg_int(manifest.get("pen_layers"), 0),
+                multipiece_layers=_safe_nonneg_int(manifest.get("multipiece_layers"), 0)
+                if not isinstance(manifest.get("multipiece_layers"), (list, tuple))
+                else manifest.get("multipiece_layers"),
+                wasm_audit_fn=run_wasm_single,
+            )
+            files = dict(manifest.get("files") or {})
+            for fk, fv in (maker_res.get("extra_files") or {}).items():
+                files[fk] = fv
+            manifest["files"] = files
+            manifest["pen_layers"] = int(maker_res.get("pen_layers", _safe_nonneg_int(manifest.get("pen_layers"), 0)))
+            if maker_res.get("svg_kb"):
+                manifest["svg_kb"] = float(maker_res["svg_kb"])
+            manifest["maker_suite"] = json_safe(maker_res["maker_suite"])
+            man_tmp = pdir / "manifest.maker.tmp.json"
+            man_tmp.write_text(json.dumps(json_safe(manifest), indent=2), encoding="utf-8")
+            man_tmp.replace(pdir / "manifest.json")
+    elif not has_svg and not isinstance(manifest.get("maker_suite"), dict):
+        manifest["maker_suite"] = json_safe(
+            build_maker_suite_preview(
+                spec_obj,
+                swatches=valid_swatches or None,
+                include_svgs=False,
+            )
+        )
+    http_proj = json_safe(_attach_http_file_urls(manifest, expected_project_id=project_id))
+    return {
+        "project_id": project_id,
+        "maker_suite": http_proj.get("maker_suite"),
+        "files": http_proj.get("files") or {},
+        "project": http_proj,
+    }
+
+
+@app.post("/api/maker-suite/preview")
+async def maker_suite_preview_endpoint(req: MakerSuitePreviewRequest) -> Dict[str, Any]:
+    """Compute stateless Maker Suite preview telemetry (and optional test-coupon / stacking-jig SVGs) from a draft CraftSpec."""
+    def _compute() -> Dict[str, Any]:
+        if not isinstance(req.include_svgs, bool):
+            raise ValueError("include_svgs must be a boolean.")
+        spec_obj, spec_dict = _normalize_draft_spec_dict(req.spec)
+        preview = build_maker_suite_preview(
+            spec_obj,
+            swatches=req.swatches,
+            est_cut_min=req.est_cut_min,
+            mats=req.mats,
+            include_svgs=req.include_svgs,
+        )
+        return json_safe({
+            "spec": spec_dict,
+            "maker_suite": preview,
+        })
+
+    try:
+        return await asyncio.to_thread(_compute)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@app.get("/api/projects/{project_id}/maker-suite")
+async def get_project_maker_suite_endpoint(project_id: str) -> Dict[str, Any]:
+    """Return Maker Suite telemetry and artifact URLs for an existing project."""
+    try:
+        return await asyncio.to_thread(_get_or_materialize_project_maker_suite, project_id)
+    except ProjectNotFoundError:
+        raise HTTPException(status_code=404, detail="Project not found") from None
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid or corrupt project manifest: {exc}") from None
 
 
 if WEB_DIR.is_dir():

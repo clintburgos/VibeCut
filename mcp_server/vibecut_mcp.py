@@ -81,7 +81,12 @@ def _ui_prefs_path() -> Path:
 def _load_ui_prefs() -> Dict[str, Any]:
     path = _ui_prefs_path()
     if not path.is_file() or path.is_symlink():
-        return {"theme_pref": "system", "revealed_controls": []}
+        return {
+            "theme_pref": "system",
+            "revealed_controls": [],
+            "illumination_mode": "daylight",
+            "mat_units": "mm",
+        }
     try:
         obj = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(obj, dict):
@@ -90,10 +95,21 @@ def _load_ui_prefs() -> Dict[str, Any]:
                 if obj.get("theme_pref") in ("system", "dark", "light")
                 else "system",
                 "revealed_controls": list(obj.get("revealed_controls") or []),
+                "illumination_mode": obj.get("illumination_mode", "daylight")
+                if obj.get("illumination_mode") in ("daylight", "warm_2700k", "cool_6000k")
+                else "daylight",
+                "mat_units": obj.get("mat_units", "mm")
+                if obj.get("mat_units") in ("mm", "in", "off")
+                else "mm",
             }
     except (OSError, ValueError):
         pass
-    return {"theme_pref": "system", "revealed_controls": []}
+    return {
+        "theme_pref": "system",
+        "revealed_controls": [],
+        "illumination_mode": "daylight",
+        "mat_units": "mm",
+    }
 
 
 def _save_ui_prefs(updates: Dict[str, Any]) -> Dict[str, Any]:
@@ -102,6 +118,10 @@ def _save_ui_prefs(updates: Dict[str, Any]) -> Dict[str, Any]:
         cur["theme_pref"] = updates["theme_pref"]
     if isinstance(updates.get("revealed_controls"), list):
         cur["revealed_controls"] = [str(x) for x in updates["revealed_controls"] if str(x).strip()][:20]
+    if updates.get("illumination_mode") in ("daylight", "warm_2700k", "cool_6000k"):
+        cur["illumination_mode"] = updates["illumination_mode"]
+    if updates.get("mat_units") in ("mm", "in", "off"):
+        cur["mat_units"] = updates["mat_units"]
     path = _ui_prefs_path()
     tmp = path.with_suffix(".tmp.json")
     tmp.write_text(json.dumps(cur, indent=2), encoding="utf-8")
@@ -177,6 +197,8 @@ def _compact_project_summary(row: Dict[str, Any]) -> Dict[str, Any]:
         "perceptual_audit": row.get("perceptual_audit") if isinstance(row.get("perceptual_audit"), dict) else None,
         "severe_defect_count": len(row.get("severe_defects") or []),
         "severe_defects": list(row.get("severe_defects") or [])[:8],
+        "region_annotations": list(row.get("region_annotations") or [])[:8],
+        "maker_suite": row.get("maker_suite") if isinstance(row.get("maker_suite"), dict) else None,
         "spec": row.get("spec") if isinstance(row.get("spec"), dict) else {},
         "files": row.get("files") if isinstance(row.get("files"), dict) else {},
     }
@@ -195,6 +217,11 @@ def _artifact_paths_for_project(pdir: Path) -> Dict[str, str]:
         ("cricut_svg_path", "cricut_joy_xtra.svg"),
         ("bundle_zip_path", "bundle.zip"),
         ("perceptual_audit_path", "perceptual_audit.json"),
+        ("region_callout_path", "region_callout.png"),
+        ("region_annotations_path", "region_annotations.json"),
+        ("test_cut_coupon_path", "test_cut_coupon.svg"),
+        ("registration_jig_path", "registration_jig.svg"),
+        ("tsuri_heatmap_path", "tsuri_heatmap.json"),
     ):
         cand = pdir / fname
         if cand.is_file() and not cand.is_symlink():
@@ -204,14 +231,17 @@ def _artifact_paths_for_project(pdir: Path) -> Dict[str, str]:
 
 def _cap_call_tool_result(result: Dict[str, Any]) -> Dict[str, Any]:
     """Enforce strict <= 1 MiB (1,048,576 bytes) RFC-8259 CallToolResult JSON payload ceiling."""
-    safe_res = json_safe(result)
-    encoded = json.dumps(safe_res, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    clean_res = json_safe(result)
+    encoded = json.dumps(clean_res, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(encoded) <= MAX_CALL_TOOL_RESULT_BYTES:
-        return safe_res
+        return clean_res
 
     trimmed = json.loads(encoded.decode("utf-8"))
     sc = trimmed.get("structuredContent")
     if isinstance(sc, dict):
+        if "project_id" in sc and "files" in sc and "project" not in sc and "maker_suite" not in sc:
+            trimmed["structuredContent"] = _compact_project_summary(sc)
+            sc = trimmed["structuredContent"]
         if isinstance(sc.get("projects"), list):
             sc["projects"] = [_compact_project_summary(p) for p in sc["projects"][:25]]
         for pkey in ("project", "bundle"):
@@ -233,6 +263,8 @@ def _cap_call_tool_result(result: Dict[str, Any]) -> Dict[str, Any]:
         sc.pop("swatch_catalog", None)
         if isinstance(sc.get("project"), dict):
             sc["project"] = _compact_project_summary(sc["project"])
+        if isinstance(sc.get("bundle"), dict):
+            sc["bundle"] = _compact_project_summary(sc["bundle"])
     encoded3 = json.dumps(trimmed, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(encoded3) <= MAX_CALL_TOOL_RESULT_BYTES:
         return trimmed
@@ -309,9 +341,9 @@ def _tool_open_studio(args: Dict[str, Any]) -> Dict[str, Any]:
     converters = list_converters()
 
     msg = (
-        f"Opened VibeCut Cardstock Studio for `{active_project['project_id']}`."
+        f"Opened VibeCut Studio for `{active_project['project_id']}`."
         if active_project
-        else f"Opened VibeCut Cardstock Studio ({len(projects)} saved project(s) available)."
+        else f"Opened VibeCut Studio ({len(projects)} saved project(s) available)."
     )
     return _ok_result(
         msg,
@@ -349,7 +381,9 @@ def _tool_create_or_update_draft(args: Dict[str, Any]) -> Dict[str, Any]:
         "pack_theme", "max_layers", "custom_text", "converter_id", "adaptation_latitude",
         "allow_multipiece_applique", "enable_pen_accents", "use_semantic_adaptation",
         "custom_palette", "palette_locked", "palette_finishes", "style_profile",
-        "zone_foam_mm", "font_style", "lettering_mode", "adaptation_notes",
+        "zone_foam_mm", "font_style", "lettering_mode", "ergonomic_preset",
+        "time_budget_min", "heirloom_dedication", "heirloom_keepsake_pocket",
+        "personal_inlay_motif", "adaptation_notes",
     ):
         if key in args and args[key] is not None:
             raw_spec[key] = args[key]
@@ -434,7 +468,12 @@ def _tool_ingest_artwork(args: Dict[str, Any]) -> Dict[str, Any]:
     raw_spec: Dict[str, Any] = dict(existing_manifest.get("spec") or {}) if existing_manifest else {}
     if isinstance(args.get("spec"), dict):
         raw_spec.update(args["spec"])
-    for k in ("prompt", "mode", "size_preset", "style_profile", "font_style", "lettering_mode", "max_layers", "custom_palette", "palette_locked", "palette_finishes"):
+    for k in (
+        "prompt", "mode", "size_preset", "style_profile", "font_style", "lettering_mode",
+        "max_layers", "custom_palette", "palette_locked", "palette_finishes",
+        "ergonomic_preset", "time_budget_min", "heirloom_dedication",
+        "heirloom_keepsake_pocket", "personal_inlay_motif",
+    ):
         if k in args and args[k] is not None:
             raw_spec[k] = args[k]
     spec, spec_dict = app._normalize_draft_spec_dict(raw_spec)
@@ -1024,6 +1063,9 @@ def _tool_app_get_state(args: Dict[str, Any]) -> Dict[str, Any]:
     if action == "readiness":
         pid = str(args.get("project_id") or "").strip()
         return _ok_result(f"Readiness for {pid}", app._build_readiness_report(pid))
+    if action == "maker_suite":
+        pid = str(args.get("project_id") or "").strip()
+        return _ok_result(f"Maker Suite for {pid}", app._get_or_materialize_project_maker_suite(pid))
     return _tool_open_studio(args)
 
 
@@ -1056,8 +1098,20 @@ def _tool_app_read_artifact(args: Dict[str, Any]) -> Dict[str, Any]:
 
     if mode == "base64":
         total_bytes = len(raw_bytes)
-        offset = max(0, int(args.get("offset") or 0))
-        req_chunk = int(args.get("chunk_bytes") or 600_000)
+        raw_offset = args.get("offset")
+        if isinstance(raw_offset, bool):
+            raise ValueError("offset must be an integer, got bool.")
+        try:
+            offset = max(0, int(0 if raw_offset is None else raw_offset))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Invalid offset: {raw_offset!r}") from exc
+        raw_chunk = args.get("chunk_bytes")
+        if isinstance(raw_chunk, bool):
+            raise ValueError("chunk_bytes must be an integer, got bool.")
+        try:
+            req_chunk = int(600_000 if raw_chunk is None else raw_chunk)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Invalid chunk_bytes: {raw_chunk!r}") from exc
         chunk_bytes = max(64_000, min(req_chunk, 650_000))
         if offset > total_bytes:
             offset = total_bytes
@@ -1174,15 +1228,40 @@ def _tool_app_studio_action(args: Dict[str, Any]) -> Dict[str, Any]:
             llm_res = app._call_gemini_chat_router(
                 msg, stage_ctx, norm_draft, manifest, payload.get("history"), api_key,
                 dirty_controls=payload.get("dirty_controls"), revealed_controls=payload.get("revealed_controls"),
+                region_annotations=payload.get("region_annotations"),
             )
         res = llm_res or app._offline_chat_router(
             msg, stage_ctx, payload.get("draft_spec"), manifest, payload.get("sample_id"),
             dirty_controls=payload.get("dirty_controls"), revealed_controls=payload.get("revealed_controls"),
+            region_annotations=payload.get("region_annotations"),
         )
         if res.get("tool_call", {}).get("tool") == "inspect_cut_readiness" and pid:
             res["readiness"] = app._build_readiness_report(pid)
             res["tool_call"]["auto_run"] = False
         return _ok_result(res.get("assistant_message", "Updated draft."), res)
+
+    if action == "save_annotations":
+        if not pid:
+            raise ValueError("project_id is required for save_annotations.")
+        pdir = validate_project_dir(PROJECTS_DIR, pid)
+        with get_project_lock(pid, projects_dir=PROJECTS_DIR):
+            pins, man = app._persist_project_region_annotations(
+                pdir,
+                pid,
+                payload.get("region_annotations") or [],
+                target_artifact=str(payload.get("target_artifact") or "source_img"),
+            )
+        http_proj = app._attach_http_file_urls(man, expected_project_id=pid)
+        return _ok_result(
+            f"Saved {len(pins)} region annotation(s) for `{pid}`.",
+            {
+                "project_id": pid,
+                "region_annotations": pins,
+                "region_callout_url": (http_proj.get("files") or {}).get("region_callout"),
+                "artifacts": _artifact_paths_for_project(pdir),
+                "project": _compact_project_summary(http_proj),
+            },
+        )
 
     if action == "optimize_prompt":
         res = run_optimize_prompt(
@@ -1192,6 +1271,18 @@ def _tool_app_studio_action(args: Dict[str, Any]) -> Dict[str, Any]:
             custom_palette=payload.get("custom_palette"),
         )
         return _ok_result("Optimized prompt.", res)
+
+    if action == "maker_suite_preview":
+        from engine.maker_suite import build_maker_suite_preview
+        spec_obj, spec_dict = app._normalize_draft_spec_dict(payload.get("spec"))
+        preview = build_maker_suite_preview(
+            spec_obj,
+            swatches=payload.get("swatches"),
+            est_cut_min=payload.get("est_cut_min"),
+            mats=payload.get("mats"),
+            include_svgs=bool(payload.get("include_svgs", False)),
+        )
+        return _ok_result("Computed Maker Suite preview.", {"spec": spec_dict, "maker_suite": preview})
 
     if action == "stage":
         req = app.ProjectStageRequest(**{**payload, **({"project_id": pid} if pid else {})})
@@ -1232,8 +1323,8 @@ def _tool_app_save_ui_prefs(args: Dict[str, Any]) -> Dict[str, Any]:
 TOOLS_REGISTRY: List[Dict[str, Any]] = [
     {
         "name": "vibecut_open_studio",
-        "title": "Open VibeCut Cardstock Studio",
-        "description": "Open the interactive VibeCut Cardstock Studio Light Table UI and return current studio projects, samples, and schemas. All parameters are optional.",
+        "title": "Open VibeCut Studio",
+        "description": "Open the interactive VibeCut 1:1 Light Table & Relief Atelier UI and return current studio projects, samples, and schemas. All parameters are optional.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1278,6 +1369,11 @@ TOOLS_REGISTRY: List[Dict[str, Any]] = [
                 "palette_finishes": {"type": "object"},
                 "style_profile": {"type": "string"},
                 "zone_foam_mm": {"type": "number"},
+                "ergonomic_preset": {"type": "string", "enum": ["standard", "gentle_hands"]},
+                "time_budget_min": {"type": ["integer", "null"], "enum": [30, 45, 60, None]},
+                "heirloom_dedication": {"type": ["string", "null"]},
+                "heirloom_keepsake_pocket": {"type": "boolean"},
+                "personal_inlay_motif": {"type": "string", "enum": ["none", "family_dog", "sleeping_cat", "memorial_cardinal", "nursery_moon", "pine_crest"]},
             },
         },
         "handler": _tool_create_or_update_draft,
@@ -1547,8 +1643,8 @@ def handle_jsonrpc_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     "resources": [
                         {
                             "uri": STUDIO_RESOURCE_URI,
-                            "name": "VibeCut Cardstock Studio",
-                            "description": "Single-file interactive Cardstock Studio Light Table & Conversational UI.",
+                            "name": "VibeCut Studio",
+                            "description": "Single-file interactive VibeCut 1:1 Light Table, Multiplane Paper Theater & Relief Atelier.",
                             "mimeType": STUDIO_MIME_TYPE,
                             "_meta": {"ui": {"prefersBorder": False}},
                         }
@@ -1632,7 +1728,7 @@ def serve_stdio(in_stream: Optional[BinaryIO] = None, out_stream: Optional[Binar
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     global PROJECTS_DIR, DATA_DIR
-    parser = argparse.ArgumentParser(description="VibeCut Cardstock Studio Stdio MCP Server")
+    parser = argparse.ArgumentParser(description="VibeCut Studio Stdio MCP Server")
     parser.add_argument("--data-dir", type=Path, default=None, help="Persistent MCP plugin data directory")
     parser.add_argument("--projects-dir", type=Path, default=None, help="Projects directory (defaults to repo projects/)")
     args = parser.parse_args(argv)

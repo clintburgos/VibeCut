@@ -146,6 +146,7 @@ from concepts import (
     scene_adapter,
 )
 from engine.ai_driver import HostAgentArtifactDriver, resolve_ai_driver
+from engine.maker_suite import apply_maker_spec_constraints, apply_personal_inlay_to_ctx_masks
 from engine.progress import ProgressReporter
 from engine.store import json_safe
 from syncs.studio_syncs import (
@@ -2957,6 +2958,38 @@ def upgrade_cubic_baseline_ctx(
             _restore_best_state(ctx, pre_heal_snap)
 
     cur_svg_p = Path(ctx["svg_path"]) if ctx.get("svg_path") else (pdir / "cricut_joy_xtra.svg")
+    if (
+        ctx.get("masks")
+        and getattr(sp, "personal_inlay_motif", "none") != "none"
+        and not ctx.get("_personal_inlay_applied")
+    ):
+        pre_inlay_snap = _snapshot_best_state(ctx)
+        pre_inlay_key = (
+            1 if (ctx.get("qa", {}).get("overall") == "PASS" and bool(ctx.get("wasm", {}).get("pass"))) else 0,
+            _qa_passed_count(ctx.get("qa") or {}),
+        )
+        try:
+            inlay_tele = apply_personal_inlay_to_ctx_masks(
+                ctx,
+                frame_span=_frame_layer_span(ctx),
+                text_layer_idx=_resolve_ctx_text_layer_idx(ctx),
+            )
+            if inlay_tele and inlay_tele.get("applied"):
+                _recompile_certify_and_render(ctx)
+                _check_cancelled()
+                post_inlay_key = (
+                    1 if (ctx.get("qa", {}).get("overall") == "PASS" and bool(ctx.get("wasm", {}).get("pass"))) else 0,
+                    _qa_passed_count(ctx.get("qa") or {}),
+                )
+                if post_inlay_key >= pre_inlay_key:
+                    ctx["_personal_inlay_applied"] = True
+                else:
+                    _restore_best_state(ctx, pre_inlay_snap)
+        except GenerationCancelledError:
+            raise
+        except Exception:
+            _restore_best_state(ctx, pre_inlay_snap)
+
     need_cubic_baseline = bool(
         ctx.get("masks")
         and (
@@ -3038,6 +3071,8 @@ def orchestrate_project_ctx(
     ai_driver: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Run SyncBus baseline + LayerPeeler Hybrid synthesis + Perceptual Audit + up to 4-round LLM swarm convergence."""
+    if "spec" in ctx and ctx["spec"] is not None:
+        ctx["spec"], ctx["maker_constraints"] = apply_maker_spec_constraints(ctx["spec"])
     ctx["transport"] = transport
     if ai_driver is not None:
         ctx["ai_driver"] = ai_driver
@@ -3896,6 +3931,35 @@ def orchestrate_project_ctx(
         )
 
     # Final post-swarm / post-rollback integrity guard: never ship polyline-degraded SVGs or FLAT_GLUE outer frames
+    if (
+        ctx.get("masks")
+        and getattr(ctx["spec"], "personal_inlay_motif", "none") != "none"
+        and not ctx.get("_personal_inlay_applied")
+    ):
+        pre_inlay_f = _snapshot_best_state(ctx)
+        pre_inlay_fk = (
+            1 if (ctx["qa"].get("overall") == "PASS" and bool(ctx["wasm"].get("pass"))) else 0,
+            _qa_passed_count(ctx["qa"]),
+        )
+        try:
+            inlay_tele_f = apply_personal_inlay_to_ctx_masks(
+                ctx,
+                frame_span=_frame_layer_span(ctx),
+                text_layer_idx=_resolve_ctx_text_layer_idx(ctx),
+            )
+            if inlay_tele_f and inlay_tele_f.get("applied"):
+                _recompile_certify_and_render(ctx)
+                post_inlay_fk = (
+                    1 if (ctx["qa"].get("overall") == "PASS" and bool(ctx["wasm"].get("pass"))) else 0,
+                    _qa_passed_count(ctx["qa"]),
+                )
+                if post_inlay_fk >= pre_inlay_fk:
+                    ctx["_personal_inlay_applied"] = True
+                else:
+                    _restore_best_state(ctx, pre_inlay_f)
+        except Exception:
+            _restore_best_state(ctx, pre_inlay_f)
+
     ship_svg_p = Path(ctx["svg_path"]) if ctx.get("svg_path") else (pdir / "cricut_joy_xtra.svg")
     needs_final_upgrade = bool(
         ctx.get("masks")

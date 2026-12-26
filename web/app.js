@@ -39,6 +39,7 @@
     topbar: typeof document !== "undefined" && typeof document.querySelector === "function" ? document.querySelector(".topbar") : null,
     activeSessionPill: $("active-session-pill"),
     activeSessionPillText: $("active-session-pill-text"),
+    mcpToggleChatDeckBtn: $("mcp-toggle-chat-deck-btn"),
     newCraftBtn: $("new-craft-btn"),
     toggleProjectsBtn: $("toggle-projects-btn"),
     projectsCountBadge: $("projects-count-badge"),
@@ -281,6 +282,11 @@
       zone_foam_mm: 0.80,
       font_style: "auto",
       lettering_mode: "stencil_cutout",
+      ergonomic_preset: "standard",
+      time_budget_min: null,
+      heirloom_dedication: null,
+      heirloom_keepsake_pocket: false,
+      personal_inlay_motif: "none",
       swarm_personas: 3,
       medium_autonomy: true,
       max_orchestration_rounds: 3,
@@ -392,6 +398,22 @@
       specFields: ["adaptation_latitude", "converter_id"],
       keywords: ["faithful", "balanced", "bold", "fidelity", "converter"],
     },
+    ergonomics: {
+      key: "ergonomics",
+      label: "Gentle-Hands & Time Budget",
+      widget: "panel",
+      checkpoint: "adapted",
+      specFields: ["ergonomic_preset", "time_budget_min"],
+      keywords: ["gentle_hands", "arthritis", "low dexterity", "time budget", "30 min", "45 min", "60 min"],
+    },
+    heirloom: {
+      key: "heirloom",
+      label: "Heirloom L00 & Story Inlay",
+      widget: "panel",
+      checkpoint: "adapted",
+      specFields: ["personal_inlay_motif", "heirloom_dedication", "heirloom_keepsake_pocket"],
+      keywords: ["heirloom", "dedication", "colophon", "keepsake pocket", "inlay", "dog", "cat", "cardinal", "moon", "pine"],
+    },
   };
 
   const state = {
@@ -428,6 +450,7 @@
     messageQueue: [],
     nextQueueId: 1,
     immediateSteerMessage: null,
+    immediateSteerRegions: null,
     queueDrainTimer: null,
     activeTrace: null,
     traceExpanded: true,
@@ -443,8 +466,11 @@
     vmChatBadgeEls: [],
     vmPreflightEls: null,
     themePref: "system",
+    lightTablePeekOpen: false,
     toastTimer: null,
   };
+
+  let instruments = null;
 
   /* ------------------------------------------------------------------
    * System-Default + Toggleable Archival Dark Mode
@@ -531,9 +557,50 @@
     }
   }
 
+  function safeFocus(el) {
+    if (!el || typeof el.focus !== "function") return;
+    if (
+      typeof window !== "undefined" &&
+      window.origin === "null" &&
+      typeof navigator !== "undefined" &&
+      navigator.userActivation &&
+      !navigator.userActivation.isActive
+    ) {
+      return;
+    }
+    el.focus();
+  }
+
+  function safeStr(val, fallback = "") {
+    if (typeof val === "string") return val;
+    if (typeof val === "number" || typeof val === "boolean") return String(val);
+    return fallback;
+  }
+
+  function finiteNum(val, fallback, lo = -Infinity, hi = Infinity) {
+    const n = typeof val === "number" ? val : typeof val === "string" && val.trim() ? Number(val) : NaN;
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fallback;
+  }
+
+  function sanitizeSafeUrl(rawUrl, { allowDataRaster = false } = {}) {
+    if (typeof rawUrl !== "string") return "";
+    const trimmed = rawUrl.trim();
+    if (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)) return "";
+    if (allowDataRaster && /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
+      return trimmed;
+    }
+    if (/^(?:https?:\/\/|blob:|\/(?!\/))/i.test(trimmed)) {
+      return trimmed;
+    }
+    if (!/^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed) && !trimmed.startsWith("//")) {
+      return trimmed;
+    }
+    return "";
+  }
+
   function formatProjectTitle(proj, maxLen = 42) {
-    if (!proj || typeof proj !== "object") return "Studio Light Table";
-    const rawPrompt = String((proj.spec && proj.spec.prompt) || "").replace(/\s+/g, " ").trim();
+    if (!proj || typeof proj !== "object") return "VIBECUT // 1:1 LIGHT TABLE";
+    const rawPrompt = safeStr(proj.spec && typeof proj.spec === "object" ? proj.spec.prompt : "").replace(/\s+/g, " ").trim();
     if (rawPrompt && rawPrompt.length >= 3) {
       const cleaned = rawPrompt
         .replace(/^(?:i want to make |please |create |make |design |build )?(?:a |an )?/i, "")
@@ -548,7 +615,7 @@
         .replace(/[,.;:\s]+$/, "");
       return `${trimmed || cut.trim()}…`;
     }
-    const pid = String(proj.project_id || "").trim();
+    const pid = safeStr(proj.project_id).trim();
     if (!pid) return "Active Craft";
     const slug = pid
       .replace(/^(?:proj|craft|draft|sb)_/i, "")
@@ -601,7 +668,7 @@
 
   function showToast(msg, variant = "info", durationMs = 4200) {
     if (!els.toast) return;
-    els.toast.textContent = String(msg || "");
+    els.toast.textContent = safeStr(msg);
     els.toast.classList.remove("hidden", "toast--error", "toast--success");
     if (variant === "error") els.toast.classList.add("toast--error");
     if (variant === "success") els.toast.classList.add("toast--success");
@@ -612,26 +679,28 @@
   }
 
   function withCacheBust(url, version, nonce = state.renderNonce) {
-    if (!url) return "";
-    const sep = url.includes("?") ? "&" : "?";
-    return `${url}${sep}v=${encodeURIComponent(version || 1)}&cb=${encodeURIComponent(nonce)}`;
+    const clean = sanitizeSafeUrl(url);
+    if (!clean) return "";
+    const sep = clean.includes("?") ? "&" : "?";
+    return `${clean}${sep}v=${encodeURIComponent(safeStr(version, "1") || "1")}&cb=${encodeURIComponent(nonce)}`;
   }
 
   function withDownloadParam(url) {
-    if (!url) return "#";
-    const sep = url.includes("?") ? "&" : "?";
-    return `${url}${sep}download=1`;
+    const clean = sanitizeSafeUrl(url);
+    if (!clean) return "#";
+    const sep = clean.includes("?") ? "&" : "?";
+    return `${clean}${sep}download=1`;
   }
 
   function normalizeHex(raw) {
-    const s = String(raw || "").trim();
+    const s = safeStr(raw).trim();
     if (!HEX_RE.test(s)) return null;
     return `#${s.replace(/^#/, "").toUpperCase()}`;
   }
 
   function swatchName(hex) {
     const norm = normalizeHex(hex);
-    if (!norm) return String(hex || "");
+    if (!norm) return safeStr(hex);
     return state.swatchHexToName[norm] || norm;
   }
 
@@ -671,15 +740,20 @@
   const IS_MCP_APP_HOST =
     typeof window !== "undefined" &&
     window.location &&
-    window.location.protocol !== "http:" &&
-    window.location.protocol !== "https:" &&
+    ((window.location.protocol !== "http:" && window.location.protocol !== "https:") || window.origin === "null") &&
     typeof window.parent !== "undefined" &&
     window.parent !== null &&
     window.parent !== window;
 
+  const SAFE_HOST_CSS_VAR_NAME_RE = /^--[A-Za-z0-9_-]{1,64}$/;
+  const PROTECTED_INTERNAL_CSS_VAR_RE =
+    /^--(?:vc-|pine|crimson|danger-|brass|plum-|paper-|ink-|mat-|radius-|topbar-h|callout-|shadow-|font-|desk-|code-|toast-|svg-|drawer-|hover-|hairline-|caption-|shell-|drop-|backdrop-|stage-)/i;
+  const UNSAFE_CSS_VAR_VALUE_RE = /[;{}<>\\\r\n\u0000-\u001F]|url\s*\(|expression\s*\(|@import|javascript:|vbscript:|data:/i;
+
   const mcpBridge = {
     initialized: false,
     initPromise: null,
+    listenerAttached: false,
     nextId: 1,
     pending: new Map(),
     hostCapabilities: {},
@@ -689,20 +763,35 @@
   };
 
   function getHostCapabilities() {
-    return mcpBridge.hostCapabilities || {};
+    const caps = mcpBridge.hostCapabilities;
+    return caps && typeof caps === "object" && !Array.isArray(caps) ? caps : {};
   }
 
   function applyMcpHostContext(ctx) {
-    if (!ctx || typeof ctx !== "object") return;
+    if (!ctx || typeof ctx !== "object" || Array.isArray(ctx)) return;
     mcpBridge.hostContext = ctx;
     if (ctx.theme === "dark" || ctx.theme === "light") {
       applyThemePref(ctx.theme, false);
     }
-    const vars = ctx.styles && ctx.styles.variables;
+    const vars = ctx.styles && typeof ctx.styles === "object" ? ctx.styles.variables : null;
     const rootEl = typeof document !== "undefined" ? document.documentElement : null;
-    if (vars && typeof vars === "object" && rootEl && rootEl.style && typeof rootEl.style.setProperty === "function") {
-      Object.keys(vars).forEach((k) => {
-        if (typeof k === "string" && k.startsWith("--") && typeof vars[k] === "string") {
+    if (
+      vars &&
+      typeof vars === "object" &&
+      !Array.isArray(vars) &&
+      rootEl &&
+      rootEl.style &&
+      typeof rootEl.style.setProperty === "function"
+    ) {
+      Object.keys(vars).slice(0, 128).forEach((k) => {
+        if (
+          typeof k === "string" &&
+          SAFE_HOST_CSS_VAR_NAME_RE.test(k) &&
+          !PROTECTED_INTERNAL_CSS_VAR_RE.test(k) &&
+          typeof vars[k] === "string" &&
+          vars[k].length <= 256 &&
+          !UNSAFE_CSS_VAR_VALUE_RE.test(vars[k])
+        ) {
           rootEl.style.setProperty(k, vars[k]);
         }
       });
@@ -717,6 +806,12 @@
   function mcpRequest(method, params = {}) {
     if (!IS_MCP_APP_HOST) return Promise.reject(new Error("Not inside MCP App host"));
     const id = mcpBridge.nextId++;
+    if (mcpBridge.pending.size >= 256) {
+      const oldestKey = mcpBridge.pending.keys().next().value;
+      const stale = mcpBridge.pending.get(oldestKey);
+      mcpBridge.pending.delete(oldestKey);
+      if (stale) stale.reject(new Error("MCP RPC queue overflow — evicted stale request"));
+    }
     return new Promise((resolve, reject) => {
       mcpBridge.pending.set(id, { resolve, reject });
       mcpSendRaw({ jsonrpc: "2.0", id, method, params });
@@ -724,108 +819,155 @@
   }
 
   function handleMcpToolResultNotification(result) {
-    if (!result || typeof result !== "object") return;
+    if (!result || typeof result !== "object" || Array.isArray(result)) return;
     const sc = result.structuredContent;
-    if (!sc || typeof sc !== "object") return;
+    if (!sc || typeof sc !== "object" || Array.isArray(sc)) return;
     if (Array.isArray(sc.projects)) {
-      state.projects = sc.projects;
+      state.projects = sc.projects
+        .filter((p) => p && typeof p === "object" && !Array.isArray(p) && typeof p.project_id === "string" && p.project_id.trim())
+        .slice(0, 200);
       renderSavedProjectsList();
     }
     if (Array.isArray(sc.samples)) {
-      state.samples = sc.samples;
+      state.samples = sc.samples
+        .filter((s) => s && typeof s === "object" && !Array.isArray(s) && typeof s.id === "string" && s.id.trim())
+        .slice(0, 200);
       renderSamplesGrid();
     }
     if (Array.isArray(sc.converters)) {
-      state.converters = sc.converters;
+      state.converters = sc.converters
+        .filter((c) => c && typeof c === "object" && !Array.isArray(c) && typeof c.id === "string" && c.id.trim())
+        .slice(0, 50);
     }
-    if (sc.ui_prefs && (sc.ui_prefs.theme_pref === "dark" || sc.ui_prefs.theme_pref === "light" || sc.ui_prefs.theme_pref === "system")) {
-      applyThemePref(sc.ui_prefs.theme_pref, false);
+    if (sc.ui_prefs && typeof sc.ui_prefs === "object" && !Array.isArray(sc.ui_prefs)) {
+      if (sc.ui_prefs.theme_pref === "dark" || sc.ui_prefs.theme_pref === "light" || sc.ui_prefs.theme_pref === "system") {
+        applyThemePref(sc.ui_prefs.theme_pref, false);
+      }
+      if (instruments && typeof instruments.applySavedUiPrefs === "function") {
+        instruments.applySavedUiPrefs(sc.ui_prefs);
+      }
     }
     const proj = sc.project || sc.bundle;
-    if (proj && typeof proj === "object" && proj.project_id) {
+    if (
+      proj &&
+      typeof proj === "object" &&
+      !Array.isArray(proj) &&
+      typeof proj.project_id === "string" &&
+      proj.project_id.trim()
+    ) {
       renderProject(proj);
       hydrateChatForLoadedProject(proj);
     }
   }
 
+  function attachMcpMessageListenerOnce() {
+    if (mcpBridge.listenerAttached || typeof window === "undefined") return;
+    mcpBridge.listenerAttached = true;
+    window.addEventListener("message", (event) => {
+      try {
+        const msg = event && event.data;
+        if (!msg || typeof msg !== "object" || Array.isArray(msg) || msg.jsonrpc !== "2.0") return;
+
+        if (
+          (typeof msg.id === "number" || typeof msg.id === "string") &&
+          (Object.prototype.hasOwnProperty.call(msg, "result") || Object.prototype.hasOwnProperty.call(msg, "error"))
+        ) {
+          const entry = mcpBridge.pending.get(msg.id);
+          if (entry) {
+            mcpBridge.pending.delete(msg.id);
+            if (msg.error != null && msg.error !== false) {
+              const errMsg =
+                typeof msg.error === "object"
+                  ? safeStr(msg.error.message, "MCP host RPC error") || "MCP host RPC error"
+                  : safeStr(msg.error, "MCP host RPC error") || "MCP host RPC error";
+              const err = new Error(errMsg);
+              if (typeof msg.error === "object" && (typeof msg.error.code === "number" || typeof msg.error.code === "string")) {
+                err.code = msg.error.code;
+              }
+              entry.reject(err);
+            } else {
+              entry.resolve(msg.result);
+            }
+          }
+          return;
+        }
+
+        if ((typeof msg.id === "number" || typeof msg.id === "string") && msg.method === "ping") {
+          mcpSendRaw({ jsonrpc: "2.0", id: msg.id, result: {} });
+          return;
+        }
+
+        const paramsObj = msg.params && typeof msg.params === "object" && !Array.isArray(msg.params) ? msg.params : {};
+        if (msg.method === "ui/notifications/host-context-changed") {
+          applyMcpHostContext(paramsObj);
+        } else if (msg.method === "ui/notifications/tool-input") {
+          const args =
+            paramsObj.arguments && typeof paramsObj.arguments === "object" && !Array.isArray(paramsObj.arguments)
+              ? paramsObj.arguments
+              : {};
+          const promptTxt = safeStr(args.prompt);
+          if (promptTxt && !state.currentProject) {
+            state.draftSpec.prompt = promptTxt;
+            syncControlsFromDraftSpec(state.draftSpec);
+          }
+        } else if (msg.method === "ui/notifications/tool-result") {
+          handleMcpToolResultNotification(paramsObj);
+        }
+      } catch (_e) {
+        // Resiliently drop malformed cross-frame structured-clone fuzz payloads
+      }
+    });
+  }
+
   function initMcpAppBridge() {
     if (!IS_MCP_APP_HOST) return Promise.resolve(null);
+    attachMcpMessageListenerOnce();
     if (mcpBridge.initialized) return Promise.resolve(mcpBridge.hostContext);
     if (mcpBridge.initPromise) return mcpBridge.initPromise;
 
-    window.addEventListener("message", (event) => {
-      const msg = event && event.data;
-      if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
-
-      if (msg.id != null && (Object.prototype.hasOwnProperty.call(msg, "result") || Object.prototype.hasOwnProperty.call(msg, "error"))) {
-        const entry = mcpBridge.pending.get(msg.id);
-        if (entry) {
-          mcpBridge.pending.delete(msg.id);
-          if (msg.error) {
-            const err = new Error(msg.error.message || "MCP host RPC error");
-            err.code = msg.error.code;
-            entry.reject(err);
-          } else {
-            entry.resolve(msg.result);
-          }
-        }
-        return;
-      }
-
-      if (msg.id != null && msg.method === "ping") {
-        mcpSendRaw({ jsonrpc: "2.0", id: msg.id, result: {} });
-        return;
-      }
-
-      if (msg.method === "ui/notifications/host-context-changed") {
-        applyMcpHostContext(msg.params || {});
-      } else if (msg.method === "ui/notifications/tool-input") {
-        const args = (msg.params && msg.params.arguments) || {};
-        if (args.prompt && !state.currentProject) {
-          state.draftSpec.prompt = String(args.prompt);
-          syncControlsFromDraftSpec(state.draftSpec);
-        }
-      } else if (msg.method === "ui/notifications/tool-result") {
-        handleMcpToolResultNotification(msg.params || {});
-      }
-    });
-
     mcpBridge.initPromise = mcpRequest("ui/initialize", {
       protocolVersion: "2026-01-26",
-      appInfo: { name: "VibeCut Cardstock Studio", version: "1.0.0" },
+      appInfo: { name: "VibeCut", version: "1.0.0" },
       appCapabilities: {},
-    }).then((res) => {
-      mcpBridge.initialized = true;
-      mcpBridge.hostCapabilities = (res && res.hostCapabilities) || {};
-      applyMcpHostContext((res && res.hostContext) || {});
-      syncComposerBusyAndQueueUi();
-      mcpSendRaw({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
-      return res;
-    });
+    })
+      .then((res) => {
+        mcpBridge.initialized = true;
+        const caps = res && typeof res === "object" ? res.hostCapabilities : null;
+        mcpBridge.hostCapabilities = caps && typeof caps === "object" && !Array.isArray(caps) ? caps : {};
+        applyMcpHostContext((res && typeof res === "object" && res.hostContext) || {});
+        syncComposerBusyAndQueueUi();
+        mcpSendRaw({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
+        return res;
+      })
+      .catch((err) => {
+        mcpBridge.initPromise = null;
+        throw err;
+      });
     return mcpBridge.initPromise;
   }
 
   async function mcpCallServerTool(name, args = {}) {
     await initMcpAppBridge();
     const res = await mcpRequest("tools/call", { name, arguments: args || {} });
-    if (res && res.isError) {
-      const txt = Array.isArray(res.content) && res.content[0] ? res.content[0].text : "Tool error";
-      const err = new Error(txt || "MCP tool failed");
+    if (res && typeof res === "object" && res.isError) {
+      const firstBlock = Array.isArray(res.content) && res.content[0] && typeof res.content[0] === "object" ? res.content[0] : null;
+      const txt = safeStr(firstBlock && firstBlock.text, "Tool error") || "MCP tool failed";
+      const err = new Error(txt);
       if (res.structuredContent && typeof res.structuredContent === "object") {
         err.payload = res.structuredContent;
         if (res.structuredContent.status_code) err.status = res.structuredContent.status_code;
       }
       throw err;
     }
-    if (res && res.structuredContent !== undefined) return res.structuredContent;
-    if (res && Array.isArray(res.content) && res.content[0] && typeof res.content[0].text === "string") {
+    if (res && typeof res === "object" && res.structuredContent !== undefined) return res.structuredContent;
+    if (res && typeof res === "object" && Array.isArray(res.content) && res.content[0] && typeof res.content[0].text === "string") {
       try {
         return JSON.parse(res.content[0].text);
       } catch (_e) {
         return { text: res.content[0].text };
       }
     }
-    return res || {};
+    return res && typeof res === "object" ? res : {};
   }
 
   async function mcpSendHostMessage(text) {
@@ -858,17 +1000,18 @@
   }
 
   function applyMediaUrl(imgEl, url) {
-    if (!imgEl || !url) return;
+    const safeUrl = sanitizeSafeUrl(url, { allowDataRaster: true });
+    if (!imgEl || !safeUrl) return;
     if (!IS_MCP_APP_HOST) {
-      imgEl.src = url;
+      imgEl.src = safeUrl;
       return;
     }
-    const ref = parseApiArtifactRef(url);
+    const ref = parseApiArtifactRef(safeUrl);
     if (!ref) {
-      imgEl.src = url;
+      imgEl.src = safeUrl;
       return;
     }
-    const cacheKey = `${url}`;
+    const cacheKey = `${safeUrl}`;
     const cached = mcpBridge.artifactCache.get(cacheKey);
     if (cached) {
       imgEl.src = cached;
@@ -877,10 +1020,11 @@
     imgEl.dataset.mcpPendingUrl = cacheKey;
     mcpCallServerTool("vibecut_app_read_artifact", { ...ref, mode: "data_uri" })
       .then((res) => {
-        if (res && res.data_uri) {
-          mcpBridge.artifactCache.set(cacheKey, res.data_uri);
+        const cleanUri = sanitizeSafeUrl(res && res.data_uri, { allowDataRaster: true });
+        if (cleanUri) {
+          mcpBridge.artifactCache.set(cacheKey, cleanUri);
           if (imgEl.dataset.mcpPendingUrl === cacheKey) {
-            imgEl.src = res.data_uri;
+            imgEl.src = cleanUri;
           }
         }
       })
@@ -888,12 +1032,13 @@
   }
 
   function load3dExplorerIntoIframe(iframeEl, url) {
-    if (!iframeEl || !url) return;
+    const safeUrl = sanitizeSafeUrl(url);
+    if (!iframeEl || !safeUrl) return;
     if (!IS_MCP_APP_HOST) {
-      iframeEl.src = url;
+      iframeEl.src = safeUrl;
       return;
     }
-    const ref = parseApiArtifactRef(url);
+    const ref = parseApiArtifactRef(safeUrl);
     if (!ref) return;
     iframeEl.removeAttribute("src");
     mcpCallServerTool("vibecut_app_read_artifact", { ...ref, mode: "text" })
@@ -969,6 +1114,7 @@
     if (clean === "/api/swatches") return mcpCallServerTool("vibecut_app_get_state", { action: "swatches" });
     if (clean === "/api/chat/turn") return mcpCallServerTool("vibecut_app_studio_action", { action: "chat_turn", payload: bodyObj });
     if (clean === "/api/optimize-prompt") return mcpCallServerTool("vibecut_app_studio_action", { action: "optimize_prompt", payload: bodyObj });
+    if (clean === "/api/maker-suite/preview") return mcpCallServerTool("vibecut_app_studio_action", { action: "maker_suite_preview", payload: bodyObj });
     if (clean === "/api/cricut/status") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "status" });
     if (clean === "/api/cricut/cut-state") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "cut_state" });
     if (clean === "/api/cricut/launch-bridge") return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "launch_bridge", confirmed_by_user: true, ...bodyObj });
@@ -1019,12 +1165,20 @@
     }
     const mRead = clean.match(/^\/api\/projects\/([^/]+)\/readiness$/);
     if (mRead) return mcpCallServerTool("vibecut_app_get_state", { action: "readiness", project_id: decodeURIComponent(mRead[1]) });
+    const mMaker = clean.match(/^\/api\/projects\/([^/]+)\/maker-suite$/);
+    if (mMaker) return mcpCallServerTool("vibecut_app_get_state", { action: "maker_suite", project_id: decodeURIComponent(mMaker[1]) });
     const mSend = clean.match(/^\/api\/projects\/([^/]+)\/cricut\/send$/);
     if (mSend) return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "send_to_design_space", project_id: decodeURIComponent(mSend[1]), confirmed_by_user: true, ...bodyObj });
     const mExp = clean.match(/^\/api\/projects\/([^/]+)\/export-local$/);
     if (mExp) return mcpCallServerTool("vibecut_export_or_send_cricut", { action: "export_local", project_id: decodeURIComponent(mExp[1]), ...bodyObj });
+    const mAnn = clean.match(/^\/api\/projects\/([^/]+)\/annotations$/);
+    if (mAnn) return mcpCallServerTool("vibecut_app_studio_action", { action: "save_annotations", project_id: decodeURIComponent(mAnn[1]), payload: bodyObj });
     const mTrace = clean.match(/^\/api\/projects\/([^/]+)\/files\/([^/]+)$/);
-    if (mTrace) return mcpCallServerTool("vibecut_app_read_artifact", { project_id: decodeURIComponent(mTrace[1]), filename: decodeURIComponent(mTrace[2]), mode: "json" });
+    if (mTrace) {
+      const fn = decodeURIComponent(mTrace[2]);
+      const readMode = /\.(?:svg|html|txt)$/i.test(fn) ? "text" : "json";
+      return mcpCallServerTool("vibecut_app_read_artifact", { project_id: decodeURIComponent(mTrace[1]), filename: fn, mode: readMode });
+    }
     const mRes = clean.match(/^\/api\/projects\/([^/]+)\/resume(?:\/stream)?$/);
     if (mRes) return mcpCallServerTool("vibecut_recolor_or_resume", { project_id: decodeURIComponent(mRes[1]), ...bodyObj });
     const mRec = clean.match(/^\/api\/projects\/([^/]+)\/recolor-layers(?:\/stream)?$/);
@@ -1059,6 +1213,19 @@
     return data;
   }
 
+  async function fetchArtifactText(url, version = 1) {
+    const targetUrl = withCacheBust(url, version);
+    if (IS_MCP_APP_HOST) {
+      const res = await mcpApiFetch(targetUrl);
+      return (res && typeof res.text === "string" ? res.text : "") || "";
+    }
+    const resp = await fetch(targetUrl);
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status} loading ${url}`);
+    }
+    return await resp.text();
+  }
+
   async function copyToClipboard(text) {
     if (!text) return false;
     try {
@@ -1077,7 +1244,7 @@
         ta.style.opacity = "0";
       }
       document.body.appendChild(ta);
-      ta.focus();
+      safeFocus(ta);
       ta.select();
       const ok = typeof document.execCommand === "function" ? document.execCommand("copy") : false;
       ta.remove();
@@ -1181,7 +1348,13 @@
         } else {
           rank = Math.max(rank, 1);
         }
-      } else if (key === "size" || key === "enable_pen_accents" || key === "allow_multipiece_applique") {
+      } else if (
+        key === "size" ||
+        key === "enable_pen_accents" ||
+        key === "allow_multipiece_applique" ||
+        key === "ergonomics" ||
+        (key === "heirloom" && (cur.personal_inlay_motif || "none") !== (base.personal_inlay_motif || "none"))
+      ) {
         rank = Math.max(rank, 1);
       } else if (key === "layer_count") {
         const oldL = Number(base.max_layers || 10);
@@ -1265,6 +1438,19 @@
     if ((cur.adaptation_latitude || "balanced") !== (base.adaptation_latitude || "balanced") || (cur.converter_id || "") !== (base.converter_id || "")) {
       nextDirty.add("adaptation_fidelity");
     }
+    if (
+      (cur.ergonomic_preset || "standard") !== (base.ergonomic_preset || "standard") ||
+      (cur.time_budget_min || null) !== (base.time_budget_min || null)
+    ) {
+      nextDirty.add("ergonomics");
+    }
+    if (
+      (cur.personal_inlay_motif || "none") !== (base.personal_inlay_motif || "none") ||
+      (cur.heirloom_dedication || null) !== (base.heirloom_dedication || null) ||
+      Boolean(cur.heirloom_keepsake_pocket) !== Boolean(base.heirloom_keepsake_pocket)
+    ) {
+      nextDirty.add("heirloom");
+    }
 
     state.dirtyControls = nextDirty;
     syncSidebarApplyBar();
@@ -1297,6 +1483,8 @@
 
   function syncWorkspaceLayout() {
     const isMinimal =
+      !IS_MCP_APP_HOST &&
+      !state.lightTablePeekOpen &&
       state.chatHistory.length === 0 &&
       !state.currentProject &&
       !state.showAllControls &&
@@ -1304,7 +1492,7 @@
       !state.sidebarOpen;
     const sidebarVisible =
       !isMinimal && (state.showAllControls || state.sidebarOpen);
-    const stageVisible = Boolean(state.currentProject);
+    const stageVisible = true;
 
     if (els.atelierMain) {
       els.atelierMain.classList.toggle("atelier-main--minimal", isMinimal);
@@ -1337,10 +1525,10 @@
     }
     if (els.sidebarControlsSubtitle) {
       els.sidebarControlsSubtitle.textContent = state.showAllControls
-        ? "All studio parameters visible."
+        ? "All 15 VibeCut parameters unlocked."
         : count > 0
           ? `${count} active parameter${count === 1 ? "" : "s"} revealed.`
-          : "Controls appear as you discuss them.";
+          : "Emergent 1:1 die-cut tolerances.";
     }
     const shouldShowSidebar = state.showAllControls || state.sidebarOpen;
     if (els.controlsDrawer) {
@@ -1357,26 +1545,36 @@
     syncWorkspaceLayout();
   }
 
+  function isWideDesktopViewport() {
+    return typeof window === "undefined" || !window.innerWidth || window.innerWidth > 1100;
+  }
+
   function revealControls(keys, { openSidebar = true } = {}) {
     if (!Array.isArray(keys) || !keys.length) {
       syncEmergentSidebar();
       return;
     }
+    const freezeAnim =
+      typeof document !== "undefined" &&
+      typeof document.getElementById === "function" &&
+      Boolean(document.getElementById("__cs_freeze_css"));
     const newlyAdded = [];
     keys.forEach((rawKey) => {
       const k = String(rawKey || "").trim();
       if (!CONTROL_REGISTRY[k]) return;
       if (!state.revealedControls.has(k)) {
         state.revealedControls.add(k);
-        state.justAddedControls.add(k);
+        if (!freezeAnim) {
+          state.justAddedControls.add(k);
+        }
         newlyAdded.push(k);
       }
     });
-    if (newlyAdded.length && openSidebar) {
+    if (newlyAdded.length && openSidebar && isWideDesktopViewport()) {
       state.sidebarOpen = true;
     }
     syncEmergentSidebar();
-    if (newlyAdded.length) {
+    if (newlyAdded.length && !freezeAnim) {
       setTimeout(() => {
         newlyAdded.forEach((k) => state.justAddedControls.delete(k));
         $$(".emergent-control-card[data-control-key]").forEach((card) => {
@@ -1462,6 +1660,11 @@
         zone_foam_mm: Number(sp.zone_foam_mm || 0.8),
         font_style: sp.font_style || "auto",
         lettering_mode: sp.allow_multipiece_applique ? (sp.lettering_mode || "stencil_cutout") : "stencil_cutout",
+        ergonomic_preset: sp.ergonomic_preset || "standard",
+        time_budget_min: sp.time_budget_min != null ? Number(sp.time_budget_min) : null,
+        heirloom_dedication: sp.heirloom_dedication || null,
+        heirloom_keepsake_pocket: Boolean(sp.heirloom_keepsake_pocket),
+        personal_inlay_motif: sp.personal_inlay_motif || "none",
         converter_id: sp.converter_id,
         mode: sp.mode,
         adaptation_latitude: sp.adaptation_latitude,
@@ -1515,12 +1718,25 @@
   function openControlsDrawer(open) {
     const isOpen = Boolean(open);
     state.sidebarOpen = isOpen;
+    state.sidebarPinnedManual = isOpen;
     if (!isOpen) {
       state.showAllControls = false;
     } else if (state.revealedControls.size === 0 && !state.showAllControls) {
       state.showAllControls = true;
     }
     syncEmergentSidebar();
+  }
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("resize", () => {
+      if (!isWideDesktopViewport() && state.sidebarOpen && !state.sidebarPinnedManual && !state.showAllControls) {
+        state.sidebarOpen = false;
+        syncEmergentSidebar();
+      } else if (isWideDesktopViewport() && !state.sidebarOpen && state.revealedControls.size > 0 && !state.sidebarPinnedManual) {
+        state.sidebarOpen = true;
+        syncEmergentSidebar();
+      }
+    });
   }
 
   function syncSizeSelectForSpec(wMm, hMm) {
@@ -1660,21 +1876,25 @@
     if (!state.currentProject) {
       renderLivePaperSpecPreview(state.draftSpec);
     }
+    if (instruments && typeof instruments.onDraftSpecUpdated === "function") {
+      instruments.onDraftSpecUpdated(state.draftSpec);
+    }
   }
 
   function renderLivePaperSpecPreview(spec) {
     if (!els.liveFrameSvgWrap) return;
-    const sp = spec || state.draftSpec;
-    const wMm = Number(sp.w_mm || 127.0);
-    const hMm = Number(sp.h_mm || 177.8);
+    const sp = (spec && typeof spec === "object" ? spec : state.draftSpec) || defaultDraftSpec();
+    const wMm = finiteNum(sp.w_mm, 127.0, 20.0, 400.0);
+    const hMm = finiteNum(sp.h_mm, 177.8, 20.0, 400.0);
     const ratio = wMm / Math.max(hMm, 1);
     const svgW = ratio >= 1 ? 200 : Math.round(220 * ratio);
     const svgH = ratio >= 1 ? Math.round(200 / ratio) : 220;
-    const frame = sp.frame_shape || "none";
-    const swatches =
+    const frame = safeStr(sp.frame_shape || "none");
+    const rawSwatches =
       Array.isArray(sp.custom_palette) && sp.custom_palette.length >= 2
         ? sp.custom_palette
         : PACK_PREVIEW_SWATCHES[sp.pack_theme] || PACK_PREVIEW_SWATCHES.Custom_72_Swatch;
+    const swatches = rawSwatches.map((hx, idx) => normalizeHex(hx) || PACK_PREVIEW_SWATCHES.Custom_72_Swatch[idx % 6]);
     const bgHex = swatches[swatches.length - 1] || "#1B2A4A";
     const midHex = swatches[0] || "#1B432C";
     const accHex = swatches[1] || "#C8232C";
@@ -1720,8 +1940,8 @@
 
     if (els.draftPromptPreview) {
       els.draftPromptPreview.textContent = sp.prompt && sp.prompt.trim()
-        ? `“${sp.prompt.trim()}”`
-        : "Describe your idea in the chat to see your shadow box dimensions, frame aperture, and cardstock swatches take shape.";
+        ? `“${sp.prompt.trim().slice(0, 62)}${sp.prompt.trim().length > 62 ? "…" : ""}”`
+        : `${wMm.toFixed(1)} × ${hMm.toFixed(1)} MM · 216 GSM COLORPLAN · DRAG TO TILT`;
     }
 
     if (els.draftSpecPills) {
@@ -1915,15 +2135,15 @@
     if (typeof raw === "string" && raw.trim()) {
       return { code: "SEVERE_DEFECT", category: "hero_object", target: "craft", message: raw.trim(), severity: "SEVERE" };
     }
-    if (typeof raw !== "object") return null;
-    const message = String(raw.message || raw.detail || raw.code || "").trim();
+    if (typeof raw !== "object" || Array.isArray(raw)) return null;
+    const message = safeStr(raw.message || raw.detail || raw.code).trim();
     if (!message) return null;
     return {
-      code: String(raw.code || "SEVERE_DEFECT").trim() || "SEVERE_DEFECT",
-      category: String(raw.category || "hero_object").trim() || "hero_object",
-      target: String(raw.target || "craft").trim() || "craft",
+      code: safeStr(raw.code, "SEVERE_DEFECT").trim() || "SEVERE_DEFECT",
+      category: safeStr(raw.category, "hero_object").trim() || "hero_object",
+      target: safeStr(raw.target, "craft").trim() || "craft",
       message,
-      severity: String(raw.severity || "SEVERE").trim().toUpperCase() || "SEVERE",
+      severity: safeStr(raw.severity, "SEVERE").trim().toUpperCase() || "SEVERE",
       layer_idx: raw.layer_idx != null ? raw.layer_idx : null,
       measured: raw.measured != null ? raw.measured : null,
       threshold: raw.threshold != null ? raw.threshold : null,
@@ -2482,12 +2702,14 @@
   }
 
   function updateTraceLivePreview(preview) {
-    if (!preview || typeof preview !== "object" || !preview.data_url) return;
+    if (!preview || typeof preview !== "object") return;
+    const cleanUrl = sanitizeSafeUrl(preview.data_url, { allowDataRaster: true });
+    if (!cleanUrl) return;
     const tr = ensureActiveTrace();
     tr.latestPreview = {
-      dataUrl: String(preview.data_url),
-      label: String(preview.label || preview.slot || "Live stack"),
-      caption: String(preview.caption || ""),
+      dataUrl: cleanUrl,
+      label: safeStr(preview.label || preview.slot, "Live stack") || "Live stack",
+      caption: safeStr(preview.caption),
     };
     renderLiveTraceUi();
   }
@@ -2678,7 +2900,7 @@
       nowBtn.textContent = "Send Now";
       nowBtn.title = "Interrupt current step and run this instruction immediately";
       nowBtn.addEventListener("click", () => {
-        sendImmediatelyAndSteer(item.text, { fromQueueId: item.id });
+        sendImmediatelyAndSteer(item.text, { fromQueueId: item.id, explicitRegions: item.regions || null });
       });
 
       const editBtn = document.createElement("button");
@@ -2690,7 +2912,7 @@
         if (els.chatInput) {
           els.chatInput.value = item.text;
           autoResizeChatInput();
-          els.chatInput.focus();
+          safeFocus(els.chatInput);
         }
       });
 
@@ -2722,8 +2944,8 @@
         els.chatSendBtn.textContent = state.messageQueue.length ? `Queue (${state.messageQueue.length + 1})` : "Queue";
         els.chatSendBtn.title = "Add to message queue — runs automatically after current step (Enter)";
       } else {
-        els.chatSendBtn.textContent = "Send";
-        els.chatSendBtn.title = "Send message (Enter)";
+        els.chatSendBtn.textContent = "Cut Brief \u21B5";
+        els.chatSendBtn.title = "Submit VibeCut relief brief (Enter)";
       }
     }
     if (els.chatSendNowBtn) {
@@ -2735,17 +2957,42 @@
     }
   }
 
-  function enqueueUserMessage(rawText) {
-    const text = String(rawText != null ? rawText : (els.chatInput ? els.chatInput.value : "")).trim();
+  function snapshotRegionsList(regions) {
+    if (!Array.isArray(regions) || !regions.length) return null;
+    return regions.map((p) => ({
+      ...p,
+      bbox_1000: Array.isArray(p.bbox_1000) ? [...p.bbox_1000] : [250, 250, 550, 550],
+    }));
+  }
+
+  function enqueueUserMessage(rawText, explicitRegions = null) {
+    const rawMsg = String(rawText != null ? rawText : (els.chatInput ? els.chatInput.value : "")).trim();
+    const activeRegions = Array.isArray(explicitRegions)
+      ? explicitRegions
+      : instruments && typeof instruments.getActiveRegionAnnotations === "function"
+        ? instruments.getActiveRegionAnnotations()
+        : [];
+    const fallbackRegMsg =
+      !rawMsg && activeRegions.length
+        ? activeRegions
+            .map((r) => `Region #${r.id} (${r.label}): ${r.comment || "refine highlighted area"}`)
+            .join("; ")
+        : "";
+    const text = rawMsg || fallbackRegMsg;
     if (!text) return null;
     if (els.chatInput && rawText == null) {
       els.chatInput.value = "";
       autoResizeChatInput();
     }
+    const regionsSnap = snapshotRegionsList(activeRegions);
+    if (regionsSnap && instruments && typeof instruments.clearRegionAnnotations === "function") {
+      instruments.clearRegionAnnotations();
+    }
     hideWelcome();
     const item = {
       id: state.nextQueueId++,
       text,
+      regions: regionsSnap,
       createdAt: Date.now(),
     };
     state.messageQueue.push(item);
@@ -2792,33 +3039,62 @@
     }
   }
 
-  function sendImmediatelyAndSteer(rawText = null, { fromQueueId = null } = {}) {
+  function sendImmediatelyAndSteer(rawText = null, { fromQueueId = null, explicitRegions = null } = {}) {
     let text = "";
+    let regions = snapshotRegionsList(explicitRegions);
     if (fromQueueId != null) {
       const removed = removeQueuedMessage(fromQueueId);
       text = String(rawText != null ? rawText : (removed ? removed.text : "")).trim();
+      if (!regions && removed && removed.regions) {
+        regions = snapshotRegionsList(removed.regions);
+      }
     } else if (rawText != null) {
       text = String(rawText).trim();
     } else {
       const typed = els.chatInput ? String(els.chatInput.value || "").trim() : "";
-      if (typed) {
-        text = typed;
-        els.chatInput.value = "";
-        autoResizeChatInput();
+      const liveRegions =
+        !regions && instruments && typeof instruments.getActiveRegionAnnotations === "function"
+          ? instruments.getActiveRegionAnnotations()
+          : [];
+      if (typed || liveRegions.length) {
+        const fallbackRegMsg =
+          !typed && liveRegions.length
+            ? liveRegions
+                .map((r) => `Region #${r.id} (${r.label}): ${r.comment || "refine highlighted area"}`)
+                .join("; ")
+            : "";
+        text = typed || fallbackRegMsg;
+        if (liveRegions.length) {
+          regions = snapshotRegionsList(liveRegions);
+          if (instruments && typeof instruments.clearRegionAnnotations === "function") {
+            instruments.clearRegionAnnotations();
+          }
+        }
+        if (els.chatInput) {
+          els.chatInput.value = "";
+          autoResizeChatInput();
+        }
       } else if (state.messageQueue.length > 0) {
         const first = state.messageQueue.shift();
         renderMessageQueueTray();
         text = first ? first.text : "";
+        regions = first && first.regions ? snapshotRegionsList(first.regions) : null;
       }
     }
     if (!text) return;
 
+    if (state.queueDrainTimer) {
+      clearTimeout(state.queueDrainTimer);
+      state.queueDrainTimer = null;
+    }
+
     if (!state.busy) {
-      handleChatSend(text);
+      handleChatSend(text, regions);
       return;
     }
 
     state.immediateSteerMessage = text;
+    state.immediateSteerRegions = regions;
     abortActiveInFlightWork(`Interrupted active run to apply immediate instruction: "${text.slice(0, 72)}"`);
     const interruptedTrace = consumeActiveTraceSnapshot();
     if (interruptedTrace && els.chatMessages) {
@@ -2869,8 +3145,10 @@
       if (state.busy) return;
       if (state.immediateSteerMessage) {
         const msg = state.immediateSteerMessage;
+        const regs = state.immediateSteerRegions;
         state.immediateSteerMessage = null;
-        handleChatSend(msg);
+        state.immediateSteerRegions = null;
+        handleChatSend(msg, regs);
         return;
       }
       if (state.messageQueue.length > 0) {
@@ -2878,7 +3156,7 @@
         renderMessageQueueTray();
         syncComposerBusyAndQueueUi();
         if (nextItem && nextItem.text) {
-          handleChatSend(nextItem.text);
+          handleChatSend(nextItem.text, nextItem.regions || null);
         }
       }
     }, 10);
@@ -3110,9 +3388,10 @@
     row.className = "msg-row msg-row--user";
     const bubble = document.createElement("div");
     bubble.className = "msg-bubble msg-bubble--user";
-    if (imageUrl) {
+    const cleanImgUrl = sanitizeSafeUrl(imageUrl, { allowDataRaster: true });
+    if (cleanImgUrl) {
       const img = document.createElement("img");
-      img.src = imageUrl;
+      img.src = cleanImgUrl;
       img.alt = "Attached illustration";
       if (img.style) {
         img.style.maxWidth = "180px";
@@ -3634,11 +3913,23 @@
    * Assistant Turn + Studio Tool Execution
    * ------------------------------------------------------------------ */
 
-  async function handleChatSend(rawMessage) {
+  async function handleChatSend(rawMessage, explicitRegions = null) {
     const message = String(rawMessage != null ? rawMessage : (els.chatInput ? els.chatInput.value : "")).trim();
-    if (!message) return;
+    const activeRegions = Array.isArray(explicitRegions)
+      ? explicitRegions
+      : instruments && typeof instruments.getActiveRegionAnnotations === "function"
+        ? instruments.getActiveRegionAnnotations()
+        : [];
+    const fallbackRegMsg =
+      !message && activeRegions.length
+        ? activeRegions
+            .map((r) => `Region #${r.id} (${r.label}): ${r.comment || "refine highlighted area"}`)
+            .join("; ")
+        : "";
+    const effectiveMessage = message || fallbackRegMsg;
+    if (!effectiveMessage) return;
     if (state.busy) {
-      enqueueUserMessage(message);
+      enqueueUserMessage(effectiveMessage, activeRegions);
       if (els.chatInput && rawMessage == null) {
         els.chatInput.value = "";
         autoResizeChatInput();
@@ -3650,29 +3941,40 @@
       autoResizeChatInput();
     }
 
-    appendUserMessage(message);
-    setBusy(true, "Thinking through your craft brief…", "Consulting paper-craft & Cricut Joy Xtra studio rules");
+    appendUserMessage(effectiveMessage);
+    setBusy(
+      true,
+      activeRegions.length ? "VIBECUT // Applying Nano Banana spatial callouts…" : "VIBECUT // Analyzing relief brief…",
+      activeRegions.length ? `${activeRegions.length} spatial region callout(s) pinned` : "Consulting VibeCut 1:1 peel & Joy Xtra blade physics"
+    );
     upsertTraceStage("brief", "Brief", "active");
+    if (activeRegions.length) {
+      recordTraceStep("Reticle", `Pinned ${activeRegions.length} spatial Nano Banana callout(s)`);
+    }
 
     const seq = ++state.requestSeq;
     const turnController = typeof AbortController === "function" ? new AbortController() : null;
     state.chatTurnAbortController = turnController;
     const apiKey = (els.geminiKeyInput && els.geminiKeyInput.value.trim()) || null;
     try {
+      const turnBody = {
+        message: effectiveMessage,
+        project_id: state.currentProject ? state.currentProject.project_id : null,
+        draft_spec: state.draftSpec,
+        history: state.chatHistory.slice(-8),
+        sample_id: state.selectedSampleId,
+        api_key: apiKey,
+        dirty_controls: Array.from(state.dirtyControls),
+        revealed_controls: Array.from(state.revealedControls),
+      };
+      if (activeRegions.length) {
+        turnBody.region_annotations = activeRegions;
+      }
       const resp = await apiFetch("/api/chat/turn", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         ...(turnController ? { signal: turnController.signal } : {}),
-        body: JSON.stringify({
-          message,
-          project_id: state.currentProject ? state.currentProject.project_id : null,
-          draft_spec: state.draftSpec,
-          history: state.chatHistory.slice(-8),
-          sample_id: state.selectedSampleId,
-          api_key: apiKey,
-          dirty_controls: Array.from(state.dirtyControls),
-          revealed_controls: Array.from(state.revealedControls),
-        }),
+        body: JSON.stringify(turnBody),
       });
       if (state.chatTurnAbortController === turnController) state.chatTurnAbortController = null;
       if (seq !== state.requestSeq) return;
@@ -3709,9 +4011,16 @@
       if (tc.auto_run && tc.tool && tc.tool !== "none" && tc.tool !== "inspect_cut_readiness") {
         recordTraceStep(routerLabel, `Auto-dispatching procedure: ${tc.tool}`);
         appendAssistantMessage(resp.assistant_message, {
-          meta: resp.used_llm ? `Studio Director · ${resp.model_used}` : "Studio Assistant",
+          meta: resp.used_llm ? `VIBECUT DIRECTOR · ${resp.model_used}` : "VIBECUT // DIRECTOR",
         });
-        await executeAssistantTool(tc.tool, tc.args || {}, message, tc.label);
+        const mergedToolArgs = { ...(tc.args || {}) };
+        if (activeRegions.length && !mergedToolArgs.region_annotations) {
+          mergedToolArgs.region_annotations = activeRegions;
+        }
+        const completedOk = await executeAssistantTool(tc.tool, mergedToolArgs, effectiveMessage, tc.label);
+        if (completedOk && activeRegions.length && instruments && typeof instruments.clearRegionAnnotations === "function") {
+          instruments.clearRegionAnnotations();
+        }
       } else {
         recordTraceStep(routerLabel, tc.tool && tc.tool !== "none" ? `Completed ${tc.tool}` : "Clarifying craft intent before generating geometry");
         const completedTrace = consumeActiveTraceSnapshot();
@@ -3740,7 +4049,7 @@
             ? resp.suggested_questions
             : resp.quick_replies;
         appendAssistantMessage(resp.assistant_message, {
-          meta: resp.used_llm ? `Studio Director · ${resp.model_used}` : "Studio Assistant",
+          meta: resp.used_llm ? `VIBECUT DIRECTOR · ${resp.model_used}` : "VIBECUT // DIRECTOR",
           briefSpec: null,
           suggestedAction: resp.suggested_action,
           quickReplies: chips,
@@ -3766,8 +4075,10 @@
         return;
       }
       setBusy(true, "Checking Cricut Joy Xtra cut physics…", "Inspecting QA checks & Design Space bridge");
+      const seq = ++state.requestSeq;
       try {
         const rep = await apiFetch(`/api/projects/${encodeURIComponent(state.currentProject.project_id)}/readiness`);
+        if (seq !== state.requestSeq) return;
         setBusy(false);
         if (rep && state.currentProject) {
           const rk = readinessCacheKey(state.currentProject.project_id, state.currentProject.version || 1);
@@ -3801,6 +4112,7 @@
           ],
         });
       } catch (err) {
+        if (seq !== state.requestSeq) return;
         setBusy(false);
         showToast(err.message || "Readiness check failed.", "error");
       }
@@ -3816,11 +4128,11 @@
     };
     const stage = args.stage || stageMap[toolName] || "source";
     const defaultLabels = {
-      source: "Sketching concept mockup…",
-      adapted: "Translating into flat cardstock layers…",
-      build: "Building cut-ready shadow box & verifying Joy Xtra physics…",
+      source: "VIBECUT // Sketching concept mockup…",
+      adapted: "VIBECUT // Translating into flat cardstock strata…",
+      build: "VIBECUT // Compiling 1:1 cut paths & verifying Joy Xtra physics…",
     };
-    setBusy(true, customLabel || defaultLabels[stage] || "Working in studio…", formatBriefLine(state.draftSpec));
+    setBusy(true, customLabel || defaultLabels[stage] || "VIBECUT // Compiling…", formatBriefLine(state.draftSpec));
 
     const seq = ++state.requestSeq;
     const apiKey = (els.geminiKeyInput && els.geminiKeyInput.value.trim()) || null;
@@ -3838,6 +4150,9 @@
       api_key: apiKey,
       force_regenerate: Boolean(args.force_regenerate),
     };
+    if (Array.isArray(args.region_annotations) && args.region_annotations.length) {
+      payload.region_annotations = args.region_annotations;
+    }
 
     try {
       const done = await streamSseRequest(
@@ -3849,7 +4164,7 @@
         },
         { onEvent: handleStreamActivityEvent }
       );
-      if (seq !== state.requestSeq) return;
+      if (seq !== state.requestSeq) return false;
       const proj = done.project || done.bundle;
       const stageTrace = consumeActiveTraceSnapshot(proj);
       setBusy(false);
@@ -3866,12 +4181,13 @@
         });
         loadProjects();
       }
+      return true;
     } catch (err) {
-      if (seq !== state.requestSeq) return;
+      if (seq !== state.requestSeq) return false;
       setBusy(false);
       if (err && err.name === "AbortError") {
         showToast("Cancelled in-progress studio job.", "info");
-        return;
+        return false;
       }
       if (err && err.payload && Array.isArray(err.payload.severe_defects) && err.payload.severe_defects.length) {
         const failedBundle = err.payload.project || err.payload.bundle;
@@ -3910,8 +4226,10 @@
     fd.append("prompt", state.draftSpec.prompt || `Layered cardstock shadow box based on ${file.name}`);
     fd.append("spec_json", JSON.stringify(state.draftSpec));
 
+    const seq = ++state.requestSeq;
     try {
       const res = await apiFetch("/api/chat/upload", { method: "POST", body: fd });
+      if (seq !== state.requestSeq) return;
       setBusy(false);
       if (res.draft_spec) {
         state.draftSpec = { ...state.draftSpec, ...res.draft_spec };
@@ -3932,6 +4250,7 @@
         loadProjects();
       }
     } catch (err) {
+      if (seq !== state.requestSeq) return;
       setBusy(false);
       showToast(err.message || "Upload failed.", "error");
     }
@@ -3944,11 +4263,11 @@
   function syncLightTableHeader(proj = state.currentProject) {
     if (!proj) {
       if (els.projectIdLabel) {
-        els.projectIdLabel.textContent = "Studio Light Table";
+        els.projectIdLabel.textContent = "01 // 1:1 CALIBRATED LIGHT TABLE";
         els.projectIdLabel.title = "";
       }
       if (els.stageSubtitle) {
-        els.stageSubtitle.textContent = "Live cardstock preview & physical inspection surface";
+        els.stageSubtitle.textContent = "1:1 Joy Xtra optical mat · 6-strata 3D specimen · spatial Nano Banana reticle";
       }
       return;
     }
@@ -3994,6 +4313,9 @@
       } else {
         renderExportVmPreflight(null, "Virtual Cricut: Pending");
       }
+    }
+    if (instruments && typeof instruments.onTabSwitched === "function") {
+      instruments.onTabSwitched(tabId);
     }
   }
 
@@ -4091,6 +4413,9 @@
     }
 
     renderArtifactFlipStrip(proj);
+    if (instruments && typeof instruments.onArtifactFocused === "function") {
+      instruments.onArtifactFocused();
+    }
   }
 
   function renderArtifactFlipStrip(proj) {
@@ -4122,7 +4447,7 @@
   }
 
   function renderProject(bundle, { autoFocusStage = null } = {}) {
-    if (!bundle || typeof bundle !== "object") return;
+    if (!bundle || typeof bundle !== "object" || Array.isArray(bundle)) return;
     const prevProjectId = state.currentProject ? state.currentProject.project_id : null;
     state.currentProject = bundle;
     state.renderNonce += 1;
@@ -4130,14 +4455,17 @@
     state.activeSwapLayerIdx = null;
 
     const stage = inferProjectStage(bundle);
-    const files = bundle.files || {};
-    const ver = bundle.version || 1;
-    const spec = bundle.spec || {};
+    const files = bundle.files && typeof bundle.files === "object" && !Array.isArray(bundle.files) ? bundle.files : {};
+    const ver = finiteNum(bundle.version, 1, 1, 100000);
+    const spec = bundle.spec && typeof bundle.spec === "object" && !Array.isArray(bundle.spec) ? bundle.spec : {};
 
     state.draftSpec = {
       ...defaultDraftSpec(),
       ...spec,
-      size_preset: sizePresetFromDims(spec.w_mm || 127.0, spec.h_mm || 177.8),
+      w_mm: finiteNum(spec.w_mm, 127.0, 20.0, 400.0),
+      h_mm: finiteNum(spec.h_mm, 177.8, 20.0, 400.0),
+      max_layers: finiteNum(spec.max_layers, 10, 1, 32),
+      size_preset: sizePresetFromDims(finiteNum(spec.w_mm, 127.0, 20.0, 400.0), finiteNum(spec.h_mm, 177.8, 20.0, 400.0)),
     };
     state.committedSpec = { ...state.draftSpec };
     state.dirtyControls.clear();
@@ -4205,15 +4533,18 @@
     }
 
     // BOM Metrics
-    if (els.bomLayers) els.bomLayers.textContent = bundle.layers ? String(bundle.layers) : "—";
-    if (els.bomMats) els.bomMats.textContent = bundle.mats ? String(bundle.mats) : "—";
-    if (els.bomCutTime) els.bomCutTime.textContent = bundle.est_cut_min ? `${bundle.est_cut_min} min` : "—";
-    if (els.bomSvgKb) els.bomSvgKb.textContent = bundle.svg_kb ? `${bundle.svg_kb} KB` : "—";
-    if (els.bomCost) els.bomCost.textContent = bundle.est_cost_usd ? `$${Number(bundle.est_cost_usd).toFixed(2)}` : "—";
-    if (els.bomPenLayers) {
-      els.bomPenLayers.textContent = bundle.pen_layers > 0 ? `${bundle.pen_layers} Pen` : "Cut-Only";
+    if (els.bomLayers) els.bomLayers.textContent = bundle.layers ? safeStr(bundle.layers, "—") : "—";
+    if (els.bomMats) els.bomMats.textContent = bundle.mats ? safeStr(bundle.mats, "—") : "—";
+    if (els.bomCutTime) els.bomCutTime.textContent = bundle.est_cut_min ? `${safeStr(bundle.est_cut_min)} min` : "—";
+    if (els.bomSvgKb) els.bomSvgKb.textContent = bundle.svg_kb ? `${safeStr(bundle.svg_kb)} KB` : "—";
+    if (els.bomCost) {
+      const costNum = Number(bundle.est_cost_usd);
+      els.bomCost.textContent = Number.isFinite(costNum) && costNum > 0 ? `$${costNum.toFixed(2)}` : "—";
     }
-    if (els.penLayerCount) els.penLayerCount.textContent = String(bundle.pen_layers || 0);
+    if (els.bomPenLayers) {
+      els.bomPenLayers.textContent = Number(bundle.pen_layers) > 0 ? `${Number(bundle.pen_layers)} Pen` : "Cut-Only";
+    }
+    if (els.penLayerCount) els.penLayerCount.textContent = String(finiteNum(bundle.pen_layers, 0, 0, 99));
 
     renderSwatchesList(bundle);
     renderQaChecks(bundle);
@@ -4221,8 +4552,9 @@
     // Downloads & Export Buttons
     const setLink = (el, url) => {
       if (!el) return;
-      if (url) {
-        el.href = withDownloadParam(withCacheBust(url, ver));
+      const dlHref = url ? withDownloadParam(withCacheBust(url, ver)) : "#";
+      if (dlHref && dlHref !== "#") {
+        el.href = dlHref;
         el.classList.remove("disabled");
         el.setAttribute("aria-disabled", "false");
       } else {
@@ -4250,11 +4582,17 @@
       renderExportVmPreflight(null, "Virtual Cricut: Pending");
     }
     renderSavedProjectsList();
+    if (instruments && typeof instruments.onProjectRendered === "function") {
+      instruments.onProjectRendered(bundle, { prevProjectId });
+    }
   }
 
   function renderQaChecks(bundle) {
     if (!els.qaChecksGrid) return;
-    const checks = (bundle && bundle.qa_checks) || {};
+    const checks =
+      bundle && bundle.qa_checks && typeof bundle.qa_checks === "object" && !Array.isArray(bundle.qa_checks)
+        ? bundle.qa_checks
+        : {};
     const keys = Object.keys(checks);
     els.qaChecksGrid.innerHTML = "";
     if (!keys.length) {
@@ -4281,9 +4619,13 @@
   function renderSwatchesList(bundle) {
     if (!els.swatchesList) return;
     els.swatchesList.innerHTML = "";
-    const swatches = (bundle && bundle.swatches) || [];
+    const swatches =
+      bundle && Array.isArray(bundle.swatches)
+        ? bundle.swatches.filter((s) => s && typeof s === "object" && !Array.isArray(s))
+        : [];
     const stage = inferProjectStage(bundle);
-    const overrides = (bundle && bundle.spec && bundle.spec.layer_color_overrides) || {};
+    const rawOv = bundle && bundle.spec && typeof bundle.spec === "object" ? bundle.spec.layer_color_overrides : null;
+    const overrides = rawOv && typeof rawOv === "object" && !Array.isArray(rawOv) ? rawOv : {};
     const specFinishes = normalizePaletteFinishesMap(bundle && bundle.spec && bundle.spec.palette_finishes) || {};
     const showAllFinishBadges = Boolean(
       (bundle && bundle.spec && bundle.spec.palette_locked) ||
@@ -4303,12 +4645,12 @@
       return;
     }
 
-    swatches.forEach((sw) => {
-      const lidx = Number(sw.layer_idx);
+    swatches.forEach((sw, fallbackIdx) => {
+      const lidx = finiteNum(sw.layer_idx, fallbackIdx, 0, 99);
       const pending = Object.prototype.hasOwnProperty.call(state.pendingLayerSwaps, lidx)
         ? state.pendingLayerSwaps[lidx]
         : undefined;
-      const displayHex = pending !== undefined && pending !== null ? pending : sw.swatch_hex;
+      const displayHex = normalizeHex(pending !== undefined && pending !== null ? pending : sw.swatch_hex) || "#808080";
 
       const row = document.createElement("div");
       row.className = "swatch-row";
@@ -4334,7 +4676,9 @@
       info.className = "swatch-info";
       const nameEl = document.createElement("div");
       nameEl.className = "swatch-name";
-      nameEl.textContent = `L${String(lidx).padStart(2, "0")} · ${swatchName(displayHex)}${sw.role ? ` (${sw.role.replace(/_/g, " ")})` : ""}`;
+      const roleStr = safeStr(sw.role);
+      const swDisplayName = safeStr(sw.swatch_name) || swatchName(displayHex);
+      nameEl.textContent = `L${String(lidx).padStart(2, "0")} · ${pending !== undefined ? swatchName(displayHex) : swDisplayName}${roleStr ? ` (${roleStr.replace(/_/g, " ")})` : ""}`;
       const subEl = document.createElement("div");
       subEl.className = "swatch-sub";
       subEl.textContent = `${displayHex}${pending !== undefined ? " · pending swap" : ""}`;
@@ -4342,7 +4686,7 @@
       info.appendChild(subEl);
 
       const bond = document.createElement("span");
-      const bStr = String(sw.bonding || "FOAM_TAPE").toUpperCase();
+      const bStr = safeStr(sw.bonding, "FOAM_TAPE").toUpperCase();
       bond.className = `bond-badge${bStr === "FLAT_GLUE" ? " bond-badge--flat" : bStr === "FOAM_TAPE" ? " bond-badge--foam" : ""}`;
       bond.textContent =
         bStr === "BASE_SHEET"
@@ -4524,7 +4868,9 @@
       showToast("Layer swatches updated.", "success");
       loadProjects();
     } catch (err) {
+      if (seq !== state.requestSeq) return;
       setBusy(false);
+      if (err && err.name === "AbortError") return;
       showToast(err.message || "Recolor failed.", "error");
     }
   }
@@ -4703,18 +5049,22 @@
   }
 
   function renderSamplesGrid() {
+    const validSamples = Array.isArray(state.samples)
+      ? state.samples.filter((s) => s && typeof s === "object" && !Array.isArray(s))
+      : [];
     if (els.samplesGrid) {
       els.samplesGrid.innerHTML = "";
-      state.samples.forEach((s) => {
+      validSamples.forEach((s) => {
+        const titleTxt = safeStr(s.title, safeStr(s.id, "Sample"));
         const card = document.createElement("button");
         card.type = "button";
         card.className = `sample-card${state.selectedSampleId === s.id ? " active" : ""}`;
         const img = document.createElement("img");
         applyMediaUrl(img, s.thumb_url);
-        img.alt = s.title;
+        img.alt = titleTxt;
         const t = document.createElement("div");
         t.className = "sample-card-title";
-        t.textContent = s.title;
+        t.textContent = titleTxt;
         card.appendChild(img);
         card.appendChild(t);
         card.addEventListener("click", () => selectSample(s));
@@ -4724,21 +5074,22 @@
 
     if (els.welcomeSamplesStrip) {
       els.welcomeSamplesStrip.innerHTML = "";
-      state.samples.forEach((s) => {
+      validSamples.forEach((s) => {
+        const titleTxt = safeStr(s.title, safeStr(s.id, "Sample"));
         const chip = document.createElement("button");
         chip.type = "button";
         chip.className = "welcome-sample-chip";
         const img = document.createElement("img");
         applyMediaUrl(img, s.thumb_url);
-        img.alt = s.title;
+        img.alt = titleTxt;
         const lbl = document.createElement("span");
-        lbl.textContent = s.title;
+        lbl.textContent = titleTxt;
         chip.appendChild(img);
         chip.appendChild(lbl);
         chip.addEventListener("click", () => {
           selectSample(s);
-          appendUserMessage(`Start from studio artwork: ${s.title}`);
-          executeAssistantTool("generate_concept_mockup", { stage: "source", sample_id: s.id }, s.prompt);
+          appendUserMessage(`Start from studio artwork: ${titleTxt}`);
+          executeAssistantTool("generate_concept_mockup", { stage: "source", sample_id: s.id }, safeStr(s.prompt));
         });
         els.welcomeSamplesStrip.appendChild(chip);
       });
@@ -4746,23 +5097,26 @@
   }
 
   function renderSavedProjectsList() {
-    if (els.projectsCountBadge) els.projectsCountBadge.textContent = String(state.projects.length);
+    const validProjects = Array.isArray(state.projects)
+      ? state.projects.filter((p) => p && typeof p === "object" && !Array.isArray(p) && typeof p.project_id === "string" && p.project_id.trim())
+      : [];
+    if (els.projectsCountBadge) els.projectsCountBadge.textContent = String(validProjects.length);
     if (!els.savedProjectsList) return;
     const isStripOpen = !els.savedProjectsStrip || !els.savedProjectsStrip.classList.contains("hidden");
     if (!isStripOpen) return;
 
     const q = ((els.savedProjectsFilter && els.savedProjectsFilter.value) || "").trim().toLowerCase();
-    const filtered = state.projects.filter((p) => {
+    const filtered = validProjects.filter((p) => {
       if (!q) return true;
-      const pr = String((p.spec && p.spec.prompt) || "").toLowerCase();
-      return String(p.project_id || "").toLowerCase().includes(q) || pr.includes(q);
+      const pr = safeStr(p.spec && typeof p.spec === "object" ? p.spec.prompt : "").toLowerCase();
+      return safeStr(p.project_id).toLowerCase().includes(q) || pr.includes(q);
     });
 
     els.savedProjectsList.innerHTML = "";
     if (!filtered.length) {
       const p = document.createElement("p");
       p.className = "empty-hint";
-      p.textContent = state.projects.length ? "No crafts match that filter." : "No saved crafts yet.";
+      p.textContent = validProjects.length ? "No crafts match that filter." : "No saved crafts yet.";
       els.savedProjectsList.appendChild(p);
       return;
     }
@@ -4834,7 +5188,7 @@
         els.serverStatusPill.classList.add("status-pill--ok");
       }
       if (els.serverStatusText) {
-        els.serverStatusText.textContent = state.hasGeminiKey ? "Studio Ready · Gemini Live" : "Studio Ready · Offline";
+        els.serverStatusText.textContent = state.hasGeminiKey ? "Studio Ready · Gemini" : "Studio Ready · Local";
       }
       if (els.geminiKeyHint) {
         els.geminiKeyHint.textContent = state.hasGeminiKey
@@ -4994,7 +5348,9 @@
         appendStageMockupCard("built", bundle, { summary: `Certified **${bundle.qa_score}** (${bundle.layers} layers, ~${bundle.est_cut_min} min).` });
         loadProjects();
       } catch (err) {
+        if (seq !== state.requestSeq) return;
         setBusy(false);
+        if (err && err.name === "AbortError") return;
         showToast(err.message || "Generation failed.", "error");
       }
       return;
@@ -5052,7 +5408,9 @@
       appendStageMockupCard("built", bundle, { summary: `Re-converted on locked source — certified **${bundle.qa_score}**.` });
       loadProjects();
     } catch (err) {
+      if (seq !== state.requestSeq) return;
       setBusy(false);
+      if (err && err.name === "AbortError") return;
       showToast(err.message || "Re-convert failed.", "error");
     }
   }
@@ -5103,6 +5461,11 @@
         zone_foam_mm: Number(sp.zone_foam_mm || 0.8),
         font_style: sp.font_style || "auto",
         lettering_mode: sp.allow_multipiece_applique ? (sp.lettering_mode || "stencil_cutout") : "stencil_cutout",
+        ergonomic_preset: sp.ergonomic_preset || "standard",
+        time_budget_min: sp.time_budget_min != null ? Number(sp.time_budget_min) : null,
+        heirloom_dedication: sp.heirloom_dedication || null,
+        heirloom_keepsake_pocket: Boolean(sp.heirloom_keepsake_pocket),
+        personal_inlay_motif: sp.personal_inlay_motif || "none",
         converter_id: sp.converter_id,
         mode: sp.mode,
         adaptation_latitude: sp.adaptation_latitude,
@@ -5137,7 +5500,9 @@
       });
       loadProjects();
     } catch (err) {
+      if (seq !== state.requestSeq) return;
       setBusy(false);
+      if (err && err.name === "AbortError") return;
       if (err && err.payload && Array.isArray(err.payload.severe_defects) && err.payload.severe_defects.length) {
         const failedBundle = err.payload.bundle || err.payload.project;
         if (failedBundle) {
@@ -5399,8 +5764,14 @@
 
   function startNewCraftSession() {
     if (state.busy) return;
+    if (state.queueDrainTimer) {
+      clearTimeout(state.queueDrainTimer);
+      state.queueDrainTimer = null;
+    }
+    setCricutCutPanelOpen(false);
     clearMessageQueue();
     state.immediateSteerMessage = null;
+    state.immediateSteerRegions = null;
     state.activeTrace = null;
     state.currentProject = null;
     state.selectedSampleId = null;
@@ -5416,6 +5787,7 @@
     state.heroObjects = [];
     state.showAllControls = false;
     state.sidebarOpen = false;
+    state.lightTablePeekOpen = false;
     clearUploadedFile(false);
     clearOptimizedPrompt();
     syncControlsFromDraftSpec(state.draftSpec);
@@ -5425,7 +5797,7 @@
 
     if (els.chatMessages) els.chatMessages.innerHTML = "";
     if (els.chatWelcome) els.chatWelcome.classList.remove("hidden");
-    setSessionPill("New Craft Session", "New Craft Session");
+    setSessionPill("JOB // VC-001 · SPECIMEN DESK", "VIBECUT // NEW SPECIMEN");
     state.compareSplitMode = false;
     syncLightTableHeader(null);
     if (els.projectVersionBadge) els.projectVersionBadge.classList.add("hidden");
@@ -5451,8 +5823,11 @@
     if (els.openBlueprintFullLink) els.openBlueprintFullLink.classList.add("hidden");
     switchPreviewTab("25d");
     renderLivePaperSpecPreview(state.draftSpec);
+    if (instruments && typeof instruments.onProjectRendered === "function") {
+      instruments.onProjectRendered(null);
+    }
     syncEmergentSidebar();
-    if (els.chatInput) els.chatInput.focus();
+    safeFocus(els.chatInput);
   }
 
   function autoResizeChatInput() {
@@ -5580,9 +5955,20 @@
       });
     }
 
-    // Chat composer (supports Queue while busy + Send Now / Cmd+Ctrl+Enter immediate steering)
+    // Chat composer (supports Queue while busy + Send Now / Cmd+Ctrl+Enter immediate steering;
+    // also intercepts click on submit button so sandbox="allow-scripts" MCP iframes without allow-forms never block!)
     if (els.chatForm) {
       els.chatForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (state.busy) {
+          enqueueUserMessage();
+        } else {
+          handleChatSend();
+        }
+      });
+    }
+    if (els.chatSendBtn) {
+      els.chatSendBtn.addEventListener("click", (e) => {
         e.preventDefault();
         if (state.busy) {
           enqueueUserMessage();
@@ -5594,6 +5980,7 @@
     if (els.chatInput) {
       els.chatInput.addEventListener("input", autoResizeChatInput);
       els.chatInput.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
           e.preventDefault();
           sendImmediatelyAndSteer();
@@ -5606,6 +5993,53 @@
           } else {
             handleChatSend();
           }
+        }
+      });
+    }
+
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape" || e.defaultPrevented) return;
+        if (instruments && typeof instruments.dismissTopOverlay === "function" && instruments.dismissTopOverlay()) {
+          e.preventDefault();
+          return;
+        }
+        if (state.activeSwapLayerIdx !== null) {
+          state.activeSwapLayerIdx = null;
+          renderSwatchesList(state.currentProject);
+          e.preventDefault();
+          return;
+        }
+        if (els.swatchPickerDrawer && !els.swatchPickerDrawer.classList.contains("hidden")) {
+          els.swatchPickerDrawer.classList.add("hidden");
+          if (els.toggleSwatchPickerBtn) els.toggleSwatchPickerBtn.setAttribute("aria-expanded", "false");
+          e.preventDefault();
+          return;
+        }
+        if (els.resumeDrawer && !els.resumeDrawer.classList.contains("hidden")) {
+          state.activeResumeCheckpoint = null;
+          els.resumeDrawer.classList.add("hidden");
+          e.preventDefault();
+          return;
+        }
+        if (els.cricutCutPanel && !els.cricutCutPanel.classList.contains("hidden")) {
+          setCricutCutPanelOpen(false);
+          e.preventDefault();
+          return;
+        }
+        if (els.savedProjectsStrip && !els.savedProjectsStrip.classList.contains("hidden")) {
+          els.savedProjectsStrip.classList.add("hidden");
+          if (els.toggleProjectsBtn) els.toggleProjectsBtn.setAttribute("aria-expanded", "false");
+          e.preventDefault();
+          return;
+        }
+        if (els.controlsDrawer && !els.controlsDrawer.classList.contains("hidden")) {
+          openControlsDrawer(false);
+          e.preventDefault();
+          return;
+        }
+        if (instruments && typeof instruments.dismissInlinePanel === "function" && instruments.dismissInlinePanel()) {
+          e.preventDefault();
         }
       });
     }
@@ -5660,7 +6094,7 @@
       els.draftSketchBtn.addEventListener("click", () => {
         if (!state.draftSpec.prompt.trim()) {
           showToast("Describe your idea in the chat first (or click a holiday starter).", "info");
-          if (els.chatInput) els.chatInput.focus();
+          safeFocus(els.chatInput);
           return;
         }
         appendUserMessage("Sketch a concept mockup");
@@ -5671,7 +6105,7 @@
       els.draftBuildBtn.addEventListener("click", () => {
         if (!state.draftSpec.prompt.trim()) {
           showToast("Describe your idea in the chat first (or click a holiday starter).", "info");
-          if (els.chatInput) els.chatInput.focus();
+          safeFocus(els.chatInput);
           return;
         }
         appendUserMessage("Build full cut-ready shadow box");
@@ -5894,10 +6328,41 @@
     }
     if (els.clearUploadBtn) els.clearUploadBtn.addEventListener("click", () => clearUploadedFile(true));
 
-    // Drawer form submit / reconvert / edit / resume
-    if (els.generateForm) els.generateForm.addEventListener("submit", handleOneShotGenerateSubmit);
+    // Drawer form submit / reconvert / edit / resume (click/Enter intercepted for sandbox="allow-scripts" MCP safety)
+    if (els.generateForm) {
+      els.generateForm.addEventListener("submit", handleOneShotGenerateSubmit);
+      els.generateForm.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Enter" && e.target && e.target.tagName === "INPUT") {
+          e.preventDefault();
+          if (e.target === els.customHexInput) {
+            addCustomPaletteColor(els.customHexInput.value);
+          }
+        }
+      });
+    }
+    if (els.generateBtn) {
+      els.generateBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        handleOneShotGenerateSubmit(e);
+      });
+    }
     if (els.reconvertBtn) els.reconvertBtn.addEventListener("click", handleReconvert);
     if (els.editForm) els.editForm.addEventListener("submit", handleDirectEditSubmit);
+    if (els.applyEditBtn) {
+      els.applyEditBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        handleDirectEditSubmit(e);
+      });
+    }
+    if (els.editPromptInput) {
+      els.editPromptInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          handleDirectEditSubmit(e);
+        }
+      });
+    }
     $$(".quick-pill").forEach((pill) => {
       pill.addEventListener("click", () => handleDirectEditSubmit(null, pill.dataset.editPrompt));
     });
@@ -5922,13 +6387,147 @@
    * Boot
    * ------------------------------------------------------------------ */
 
+  function initWorkbenchInstruments() {
+    const mod = typeof window !== "undefined" ? window.VibeCutInstruments : null;
+    if (!mod || typeof mod.createController !== "function") return;
+    instruments = mod.createController({
+      getCurrentProject: () => state.currentProject,
+      getDraftSpec: () => state.draftSpec,
+      getSwatchCatalog: () => state.swatchCatalog || [],
+      getFocusedArtifactKey: () => state.focusedArtifactKey,
+      getActiveTab: () => state.activePreviewTab,
+      isCompareSplit: () => Boolean(state.compareSplitMode),
+      hasDirtyControls: () => state.dirtyControls.size > 0,
+      applyPendingSpecChanges: () => handleSidebarApplyChanges(),
+      apiFetch: (url, opts) => apiFetch(url, opts),
+      fetchArtifactText: (url, ver) => fetchArtifactText(url, ver),
+      downloadSvgArtifact: async (url, fallbackFilename, rawSvgText) => {
+        if (rawSvgText && typeof Blob !== "undefined" && typeof URL !== "undefined") {
+          const blob = new Blob([rawSvgText], { type: "image/svg+xml;charset=utf-8" });
+          const blobUrl = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = blobUrl;
+          a.download = fallbackFilename || "vibecut_artifact.svg";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+          return true;
+        }
+        const safeUrl = sanitizeSafeUrl(url);
+        if (!safeUrl || !/^(?:blob:|\/(?!\/))/i.test(safeUrl)) return false;
+        if (IS_MCP_APP_HOST) {
+          await triggerMcpDownload(safeUrl, fallbackFilename || "vibecut_artifact.svg");
+          return true;
+        }
+        const dlHref = withDownloadParam(safeUrl);
+        if (!dlHref || dlHref === "#") return false;
+        const a = document.createElement("a");
+        a.href = dlHref;
+        a.download = fallbackFilename || "vibecut_artifact.svg";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return true;
+      },
+      quickRecolorMulti: (overridesMap) => {
+        if (!overridesMap || typeof overridesMap !== "object") return;
+        state.pendingLayerSwaps = { ...overridesMap };
+        applyPendingLayerSwaps(false);
+      },
+      switchTab: (tabId) => switchPreviewTab(tabId),
+      toast: (msg, kind) => showToast(msg, kind),
+      openLightTablePreview: () => {
+        state.lightTablePeekOpen = true;
+        renderLivePaperSpecPreview(state.draftSpec);
+        syncWorkspaceLayout();
+      },
+      toggleLightTablePeek: () => {
+        state.lightTablePeekOpen = !state.lightTablePeekOpen;
+        renderLivePaperSpecPreview(state.draftSpec);
+        syncWorkspaceLayout();
+      },
+      patchDraftSpec: (patch, dirtyKey = null) => {
+        const next = { ...state.draftSpec, ...(patch || {}) };
+        if (patch && patch.size_preset && SIZE_PRESETS[patch.size_preset]) {
+          next.w_mm = SIZE_PRESETS[patch.size_preset].w;
+          next.h_mm = SIZE_PRESETS[patch.size_preset].h;
+        }
+        state.draftSpec = next;
+        clearOptimizedPrompt();
+        syncControlsFromDraftSpec(state.draftSpec);
+        if (dirtyKey) recomputeDirtyControls(dirtyKey);
+        if (IS_MCP_APP_HOST) {
+          mcpUpdateModelContext([
+            {
+              type: "text",
+              text: `Updated VibeCut Light-Table CraftSpec: ${formatBriefLine(state.draftSpec)}`,
+              _meta: { "com.google.antigravity/ui": { label: formatBriefLine(state.draftSpec) } },
+            },
+          ]).catch(() => {});
+        }
+      },
+      quickRecolorLayer: (layerIdx, hexColor) => {
+        state.pendingLayerSwaps = { [layerIdx]: hexColor };
+        applyPendingLayerSwaps(false);
+      },
+      saveRegionAnnotations: (projectId, pins, targetArtifact) =>
+        apiFetch(`/api/projects/${encodeURIComponent(projectId)}/annotations`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ region_annotations: pins, target_artifact: targetArtifact }),
+        }),
+      syncHostContextForRegions: (pins, calloutUrl) => {
+        if (!IS_MCP_APP_HOST) return;
+        if (!Array.isArray(pins) || !pins.length) {
+          mcpUpdateModelContext([]).catch(() => {});
+          return;
+        }
+        const pid = state.currentProject && state.currentProject.project_id;
+        const summary = pins
+          .map((p) => `#${p.id} ${p.label} bbox_1000=[${p.bbox_1000.join(",")}]: "${p.comment || "highlighted"}"`)
+          .join("; ");
+        mcpUpdateModelContext([
+          {
+            type: "text",
+            text: `VibeCut Spatial Region Highlights on ${pid || "draft"} (${calloutUrl || "region_callout.png"}): ${summary}. Pass both source.png and region_callout.png to Nano Banana (image-generator) for localized editing.`,
+            _meta: {
+              "com.google.antigravity/ui": {
+                label: `${pins.length} Mockup Highlight${pins.length === 1 ? "" : "s"}`,
+                description: summary,
+              },
+            },
+          },
+        ]).catch(() => {});
+      },
+      applyHighlightedRegionsWithNanoBanana: async (commentedPins) => {
+        const msg = commentedPins
+          .map((p) => `Highlighted Region #${p.id} (${p.label}): ${p.comment}`)
+          .join(" · ");
+        await handleChatSend(msg, commentedPins);
+      },
+      saveUiPrefs: (prefs) => {
+        if (IS_MCP_APP_HOST) {
+          mcpCallServerTool("vibecut_app_save_ui_prefs", prefs || {}).catch(() => {});
+        }
+      },
+    });
+    instruments.init();
+  }
+
   function init() {
     if (IS_MCP_APP_HOST) {
+      if (typeof document !== "undefined" && document.documentElement && document.documentElement.classList) {
+        document.documentElement.classList.add("is-mcp-host");
+      }
+      if (els.mcpToggleChatDeckBtn) els.mcpToggleChatDeckBtn.classList.remove("hidden");
+      state.lightTablePeekOpen = true;
       initMcpAppBridge().catch(() => {});
     }
     initThemeSync();
     initTopbarResizeSync();
     ensureExportVmPreflightCard();
+    initWorkbenchInstruments();
     bindEvents();
     syncControlsFromDraftSpec(state.draftSpec);
     syncEmergentSidebar();
