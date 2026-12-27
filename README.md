@@ -6,7 +6,7 @@ Local studio that adapts prompts, photos, or samples into certified multi-layer 
 
 Cardstock Studio treats physical paper craft like a **Book-to-Movie adaptation**, not a lossy raster trace:
 
-- **Paper carries silhouette and depth**; physical `1.6 mm` foam spacers cast real shadows.
+- **Paper carries whole constructive objects and depth**: underlying layers synthesize whole amodal backing silhouettes (`0.45 mm` anti-peek setback) beneath foreground overlays while cutting open only true lower-Z see-through apertures; physical `1.6 mm` foam spacers cast real shadows.
 - **Fine-point pen carries micro-detail** (eyes, whiskers, lettering, mullions) inside solid host sheets.
 - **Minimal tech layer**: pure stdlib contracts, isolated concepts, deterministic geometry guards, and a declarative sync bus—no unnecessary frameworks.
 
@@ -56,9 +56,9 @@ source  ──▶  adapted  ──▶  layers  ──▶  compile & certify
 
 ## Cricut Joy Xtra Export & CDP Bridge
 
-- **Native `AttachedGraphic` SVG**: [`engine/cricut_bridge.py`](engine/cricut_bridge.py) writes `http://developer.cricut.com/schemas/svg/v1` metadata (`cricut:graphicContainerSubtypeName="'AttachedGraphic'"`, `cricut:layerOutputType`, `cricut:layerFillColorOriginal`) and snaps all `Draw` paths to official Joy Xtra `0.40 mm` Fine-Point Pens (`stroke-width: 1.1338582677165354pt`, exact IEEE-754 conversion for `CriCanvas.wasm`).
+- **Native `AttachedGraphic` SVG & Import Validator**: [`vendor/py/svg_design_space_validator.py`](vendor/py/svg_design_space_validator.py) and [`engine/cricut_bridge.py`](engine/cricut_bridge.py) enforce `http://developer.cricut.com/schemas/svg/v1` metadata (`cricut:displayName`, `AttachedGraphic`, `*_Cut` before `*_Pen_*`), sequential `L00..LNN` layer ordering, unlocked cut-hex separation so Design Space never merges distinct Z-layers onto one mat, and exact `1.1338582677165354pt` (`0.40 mm` IEEE-754) Joy Fine-Point Pen strokes.
 - **Manual Import**: Upload `cricut_joy_xtra.svg` (or extract from `bundle.zip`) in Cricut Design Space → **Ungroup** → verify `Pen` attachments → **Make** on **Cricut Joy Xtra**.
-- **Optional CDP Bridge (`:9222`)**: `/api/cricut/status`, `/api/cricut/launch-bridge`, `/api/projects/{id}/cricut/send`, `/api/cricut/cut-state`, `/api/cricut/select-material`, and `/api/cricut/mat-action`. Sending and material selection **never** click physical **Go**—every mat cut requires explicit human confirmation.
+- **Sanctioned CDP Bridge (`:9222`)**: `/api/cricut/status`, `/api/cricut/launch-bridge`, `/api/projects/{id}/cricut/send`, `/api/cricut/verify-layers`, `/api/cricut/cut-state`, `/api/cricut/select-material`, and `/api/cricut/mat-action` (see [`docs/vibecut_cricut_driving_assessment.md`](docs/vibecut_cricut_driving_assessment.md)). Sending and material selection **never** click physical **Go**—triggering `go` requires explicit human confirmation, 3-point mat readiness (`mat_loaded`, `tool_clamped`, `area_clear`), verified layers/material, and zero active modals.
 
 ## Verification
 
@@ -73,7 +73,10 @@ node --check web/app.js
 .venv/bin/python3 -u qa/fuzz_ui_and_mcp_app.py --quick
 .venv/bin/python3 -u qa/fuzz_cross_feature_interactions.py --quick
 
-# 3. End-to-end smoke, custom finishes, chat/reticle UX, UI goldens & live iterative journeys
+# 3. Design Space SVG import, :9222 bridge safety, object-native layering, smoke, UI goldens & E2E
+.venv/bin/python3 -u qa/test_cricut_ds_import_validation.py
+.venv/bin/python3 -u qa/test_cricut_bridge_automation.py
+.venv/bin/python3 -u qa/test_object_native_amodal.py
 .venv/bin/python3 -u qa/smoke_test.py
 .venv/bin/python3 -u qa/test_custom_colors_and_finishes_e2e.py
 .venv/bin/python3 -u qa/test_chat_studio_ux.py

@@ -20,6 +20,9 @@ Concise architectural contract for humans and coding agents working in Cardstock
 - [`engine/heirloom_and_inlay.py`](engine/heirloom_and_inlay.py): Augments `L00` rear backplates with `0.40 mm` Joy Pen dedication colophons and `4-corner` keepsake tuck-slots, and welds single-piece personal silhouette inlays onto foreground masks.
 - [`engine/ergonomics_and_time_budget.py`](engine/ergonomics_and_time_budget.py): Enforces Gentle-Hands (`>= 1.60 mm` necks, `<= 8` high-`ΔL*` strata) accessibility and models end-to-end kitchen-table evening session time budgets (`30/45/60 min`).
 - [`engine/tsuri_heatmap_and_jig.py`](engine/tsuri_heatmap_and_jig.py): Computes morphological `Tsuri` bridge stress heatmaps for `1:1` Joy Xtra SVGs and compiles `0.000 mm` calibrated `90°` corner registration stacking jigs.
+- [`engine/cricut_bridge.py`](engine/cricut_bridge.py) (`CricutDesignSpaceBridge`): Orchestrates sanctioned `:9222` loopback Design Space SVG ingestion, phase-aware layer verification, material selection, and 3-point human-confirmed mat actions.
+- [`vendor/py/svg_design_space_validator.py`](vendor/py/svg_design_space_validator.py): Enforces Design Space `L00..LNN` import ordering, unlocked layer hex separation, `*_Cut`-before-`*_Pen_*` group topology, and `cricut:*` schema invariants.
+- [`vendor/py/object_native_amodal.py`](vendor/py/object_native_amodal.py): Completes occluded higher-Z support regions into whole constructive backing silhouettes (`0.45 mm` setback) while keeping true lower-Z see-through apertures open.
 
 ## 2. Isolation Rules (`qa/check_architecture.py`)
 
@@ -36,11 +39,12 @@ All 7 checks must pass before merging:
 ## 3. Physical Cardstock & Cricut Joy Xtra Invariants
 
 - **Cut envelope**: `JOY_XTRA_MAX_W_MM = 208.13`, `JOY_XTRA_MAX_H_MM = 271.63` (`590.0 × 770.0 pt`), `SVG_MAX_KB = 650.0`, `CUT_TIME_MAX_MIN = 35.0`, `BLADE_LIFTS_MAX = 1200`.
-- **Peel necks & micro-features**: Structural necks stay `>= 1.0 mm` to survive mat peel; `QualityGate` checks `max_pieces == 1` on non-banner sheets unless explicit appliqué is enabled.
+- **Peel necks & object-native backing**: Structural necks stay `>= 1.0 mm` to survive mat peel; `semantic_adaptation` synthesizes whole amodal backing silhouettes (`0.45 mm` anti-peek setback) under higher-Z overlays while cutting open true lower-Z apertures; `QualityGate` checks `max_pieces == 1` on non-banner sheets unless explicit appliqué or amodal subpart metadata applies.
+- **Design Space SVG import fidelity**: Top-level layers emit sequential `L00..LNN` IDs (`cricut:displayName`), disambiguate colliding unlocked cut hexes (preserving `palette_locked=True` and `4×4"` monochrome packing), and place `*_Cut` before `*_Pen_*` inside `*_PenGroup`.
 - **Foam spacers**: Perimeter strips `>= 3.0 mm` wide and anti-spin pads `>= 4.0 × 4.0 mm`; zero interior micro-dots in backlit windows or framed shadowboxes.
 - **Scale accuracy**: `CriCanvas.wasm` audit targets `0.000 mm` scale error (hard ceiling `SCALE_ERR_MAX_MM = 0.05 mm`).
 - **Joy Fine-Point Pen**: Snap `Draw` paths to the 31 `JOY_XTRA_FINE_PENS` hexes with exact stroke `1.1338582677165354pt` (`0.40 mm` IEEE-754).
-- **Physical safety**: `send_svg_to_design_space` and `select_material_and_continue` on the `:9222` CDP bridge must **never** trigger physical **Go**; every mat action requires explicit human confirmation via `/api/cricut/mat-action`.
+- **Physical safety**: `send_svg_to_design_space` and `select_material_and_continue` on the `:9222` CDP bridge must **never** trigger physical **Go**; `trigger_mat_action("go")` via `/api/cricut/mat-action` requires strict `confirmed_by_user=True`, `mat_readiness_confirmed=True`, all 3 `readiness_checklist` flags (`mat_loaded`, `tool_clamped`, `area_clear`), verified material/layers, and zero blocking modals.
 
 ## 4. Gemini 4 Tiering, API Keys & Safe Logging
 
@@ -66,6 +70,9 @@ node --check web/app.js
 .venv/bin/python3 -u qa/fuzz_maker_suite.py --quick
 .venv/bin/python3 -u qa/fuzz_ui_and_mcp_app.py --quick
 .venv/bin/python3 -u qa/fuzz_cross_feature_interactions.py --quick
+.venv/bin/python3 -u qa/test_cricut_ds_import_validation.py
+.venv/bin/python3 -u qa/test_cricut_bridge_automation.py
+.venv/bin/python3 -u qa/test_object_native_amodal.py
 .venv/bin/python3 -u qa/smoke_test.py
 .venv/bin/python3 -u qa/test_custom_colors_and_finishes_e2e.py
 .venv/bin/python3 -u qa/test_chat_studio_ux.py
